@@ -1,1 +1,1 @@
-from .visualization import StockVis
+from .visualization import Vis

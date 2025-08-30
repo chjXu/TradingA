@@ -4,9 +4,9 @@ import matplotlib.pyplot as plt
 
 
 
-class StockVis:
+class Vis:
     def __init__(self):
-        super(StockVis).__init__()
+        super(Vis).__init__()
         self.fig = plt.figure(figsize=(12, 8))
 
         self.mean_line = dict()

@@ -3,8 +3,9 @@ sys.path.append("/workspace/stock_a")
 
 from datetime import datetime
 import time
-from lib.api.api import API 
+from lib.api import API
 from lib.visualization.visualization import Vis
+from lib.core import MomentumStrategy
 
 from qstock import plot
 
@@ -133,9 +134,13 @@ def main():
         # basics_res.sort_values(by='净利率', ascending=False, inplace=True)
         # print(basics_res)
 
-        df = api.get_wencai('100日新高, 非ST, 非*ST, 沪深A, 上市时间超过250天')
-        df = df[['代码','名称','最新价','涨跌幅','技术形态','买入信号inter']]
-        print(df)
+        # df = api.get_wencai('100日新高, 非ST, 非*ST, 沪深A, 上市时间超过250天')
+        # df = df[['代码','名称','最新价','涨跌幅','技术形态','买入信号inter']]
+        # print(df)
+
+        mon = MomentumStrategy(code_list=['创业板ETF','纳指科技ETF','黄金ETF'], days=20, api=api)
+        # mon.run()
+        mon.backtest(initial_cash=100000, start_date='20150101', end_date='20250926')
 
     except Exception as e:
         print(f"严重错误: {str(e)}，等待30秒后重试")

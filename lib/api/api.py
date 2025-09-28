@@ -1,9 +1,9 @@
 import requests
 import pandas as pd
-try:
-    import tushare as ts
-except:
-    pass
+# try:
+    # import tushare as ts
+# except:
+#     pass
 
 import qstock as qs
 
@@ -18,10 +18,10 @@ class API:
         self.token = token
 
         # 设置 Token
-        ts.set_token(self.token)
+        # ts.set_token(self.token)
 
         # 初始化 Pro 接口
-        self.pro = ts.pro_api()
+        # self.pro = ts.pro_api()
 
         self.INTERVAL  = 3
 

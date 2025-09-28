@@ -1,5 +1,5 @@
 import sys
-sys.path.append("/workspaces/sock_a")
+sys.path.append("/workspace/stock_a")
 
 from datetime import datetime
 import time

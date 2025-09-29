@@ -138,9 +138,9 @@ def main():
         # df = df[['代码','名称','最新价','涨跌幅','技术形态','买入信号inter']]
         # print(df)
 
-        mon = MomentumStrategy(code_list=['创业板ETF','纳指科技ETF','黄金ETF'], days=20, api=api)
+        mon = MomentumStrategy(code_list=['创业板ETF','纳指科技ETF','黄金ETF', '恒生科技ETF'], days=20, api=api)
         # mon.run()
-        mon.backtest(initial_cash=100000, start_date='20150101', end_date='20250926')
+        mon.backtest(initial_cash=100000, start_date='20250101', end_date='20250929')
 
     except Exception as e:
         print(f"严重错误: {str(e)}，等待30秒后重试")

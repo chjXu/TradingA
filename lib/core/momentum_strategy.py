@@ -1,5 +1,6 @@
 from datetime import datetime
 import pandas as pd
+import numpy as np
 
 from lib.api import API
 import matplotlib.pyplot as plt
@@ -58,6 +59,12 @@ class MomentumStrategy:
     
     def get_yield(self, open, close):
         return (close - open) / open * 100
+    
+    def calc_max_drawdown(self, values):
+        values = np.array(values)
+        cummax = np.maximum.accumulate(values)
+        drawdowns = (values - cummax) / cummax
+        return drawdowns.min()
 
     def backtest(self, initial_cash, start_date, end_date):
         # Implement backtesting logic here
@@ -91,6 +98,8 @@ class MomentumStrategy:
             if hs300_cash and date in hs300_cash:
                 hs300_yield[date] = yield_accum
                 print(f"{date} holding hs300etf, today yield: {yield_today}%, accum yield: {yield_accum}%, total cash: {hs300_cash[date]}")
+
+        # 计算最大回撤等指标可以在这里添加
 
         print(f"HS300 accum yield: {yield_accum}%")
 
@@ -126,6 +135,7 @@ class MomentumStrategy:
                 # 计算动量指标
                 monmentum_rates = {}
                 price_cur = row['close']    # 当天收盘价
+                price_20_total = df['close'].loc[:date] if len(df.loc[:date]) >= self.days else None # 取前N天的收盘价序列
                 price_20 = df['close'].loc[:date].iloc[-self.days] if len(df.loc[:date]) >= self.days else None # 取前N天的收盘价
                 if price_20 is None:    # 数据不够N天，跳过
                     # print(f"Not enough data for {code} on {date} to calculate {self.days}-day momentum.")
@@ -133,6 +143,30 @@ class MomentumStrategy:
                     monmentum_cash[date] = prev_cash
                     continue
                 else:
+                    # 计算20日价格斜率
+                    x = np.arange(len(price_20_total))  # 生成索引作为x轴
+
+                    # 线性回归拟合
+                    slope, intercept = np.polyfit(x, price_20_total, 1)
+
+                    # 计算预测值
+                    y_pred = slope * x + intercept
+                    
+                    # 计算总平方和
+                    ss_tot = np.sum((price_20_total - np.mean(price_20_total))**2)
+                    
+                    # 计算残差平方和
+                    ss_res = np.sum((price_20_total - y_pred)**2)
+                    
+                    # 计算R²
+                    r_squared = 1 - (ss_res / ss_tot)
+
+                    # 计算EWMA
+                    ewma = price_20_total.ewm(span=self.days, adjust=False).mean().iloc[-1]
+
+                    # monmentum_rate = slope * r_squared / ewma  # 斜率乘以R²作为动量指标
+                    # print(price_20_total)
+                    # embed()
                     # print(f"Processing stock code: {code} on {date}")
                     monmentum_rate = (price_cur - price_20) / price_20 * 100
                     monmentum_rates[code] = monmentum_rate
@@ -210,6 +244,11 @@ class MomentumStrategy:
         monmentum_yield_dates = list(monmentum_yield.keys())
         monmentum_yield = list(monmentum_yield.values())
         
+        hs300_max_drawdown = self.calc_max_drawdown(hs300_values)
+        monmentum_max_drawdown = self.calc_max_drawdown(monmentum_values)
+        print(f"HS300ETF最大回撤率: {hs300_max_drawdown:.2%}")
+        print(f"Monmentum最大回撤率: {monmentum_max_drawdown:.2%}")
+
         # 两张图放在一起
         fig, axes = plt.subplots(2, 1, figsize=(14, 10), sharex=True)
 

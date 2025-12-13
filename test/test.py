@@ -1,11 +1,11 @@
 import sys
-sys.path.append("/workspace/stock_a")
+sys.path.append("/workspace/sock_a/")
 
 from datetime import datetime
 import time
 from lib.api import API
 from lib.visualization.visualization import Vis
-from lib.core import MomentumStrategy
+from lib.core import MomentumStrategy, Diversification
 
 from qstock import plot
 
@@ -138,9 +138,20 @@ def main():
         # df = df[['代码','名称','最新价','涨跌幅','技术形态','买入信号inter']]
         # print(df)
 
-        mon = MomentumStrategy(code_list=['创业板ETF','纳指科技ETF','黄金ETF', '恒生科技ETF'], days=20, api=api)
+        # mon = MomentumStrategy(code_list=['创业板ETF','纳指科技ETF','黄金ETF', '恒生科技ETF'], days=20, api=api)
         # mon.run()
-        mon.backtest(initial_cash=100000, start_date='20250101', end_date='20250929')
+        # mon.backtest(initial_cash=100000, start_date='20250101', end_date='20250929')
+
+
+        # ['红利低波ETF', '标普500ETF', '黄金ETF'，'纳斯达克100ETF'， '纳指科技ETF', '标普科技ETF'， '恒生科技ETF'， '创业板ETF'， '沪深300ETF'， '银行ETF']
+        diver = Diversification(
+            code_list=['纳斯达克100ETF', '纳指科技ETF', '标普500ETF', '标普生物科技ETF', '黄金ETF基金'],
+            percent_list=[0.20, 0.20, 0.20, 0.20, 0.20],
+            init_money=200000.0,
+            cycle='yearly',
+            api=api
+        )
+        diver.run(start_date='20200101', end_date='20251130')
 
     except Exception as e:
         print(f"严重错误: {str(e)}，等待30秒后重试")

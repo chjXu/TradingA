@@ -14,16 +14,20 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import signal
 import subprocess
 import sys
 import textwrap
+import threading
+import types
 
 import pandas as pd
 import pytest
 
 from quant.data.sources import HttpQuoteSource, SinaTransport, TencentTransport
-from quant.data.sources.qstock_source import QstockSource
+from quant.data.sources.qstock_source import _tolerate_signal_in_worker, QstockSource
 from quant.data.sources.web_source import (
     _decode,
     _secid,
@@ -270,6 +274,57 @@ class TestTencentPagination:
         assert ends[0] == "2025-06-30"
         # 后一页的 end 严格早于前一页的 end。
         assert all(pd.Timestamp(a) > pd.Timestamp(b) for a, b in zip(ends, ends[1:]))
+
+
+class TestTheReasonForAnEmptyPage:
+    """★ 「没有这只标的」和「没有它的复权价」是两件事，报错不能混。
+
+    实测 `sz159655`（标普500ETF华夏，2026-09-13）：请求 `qfq` 回来的节点里
+    **没有** `qfqday`，只有不复权的 `day`。旧写法只看 `qfqday`，取空就报
+    「没有 159655 的行情」—— 把前者说成了后者，使用者会去查代码写错没有，
+    而真正该做的是换标的或换口径。同批另外 7 只 ETF 都正常，所以这不是普遍现象。
+    """
+
+    #: 腾讯对 159655 的**真实**返回形态：只有 `day`，没有 `qfqday` / `hfqday`。
+    _UNADJUSTED_ONLY = {"data": {"sz159655": {"day": _ROWS, "qt": {}, "prec": "0"}}}
+
+    @staticmethod
+    def _transport(payload):
+        return TencentTransport(fetch_json=_Recorder(lambda *_: payload))
+
+    def test_it_says_the_instrument_has_no_adjusted_series(self):
+        transport = self._transport(self._UNADJUSTED_ONLY)
+
+        with pytest.raises(NoDataError) as excinfo:
+            transport.fetch("159655", _START, _END, fqt=1)
+
+        msg = str(excinfo.value)
+        assert "没有它的前复权序列" in msg
+        assert "没有 159655 的行情" not in msg      # ★ 就是这句在误导
+
+    def test_it_does_not_quietly_hand_back_the_unadjusted_series(self):
+        """★ 空节点不能被当成兜底数据：那是不复权价，除权日的跳空会被当成真实跌幅。
+
+        所以这里照样抛 `NoDataError`，异常类型不变——只把话说准。
+        """
+        transport = self._transport(self._UNADJUSTED_ONLY)
+
+        with pytest.raises(NoDataError):
+            transport.fetch("159655", _START, _END, fqt=1)
+
+    def test_it_names_the_right_adjustment_kind(self):
+        """后复权也要说"后复权"，不能笼统说成"复权"。"""
+        transport = self._transport(self._UNADJUSTED_ONLY)
+
+        with pytest.raises(NoDataError, match="没有它的后复权序列"):
+            transport.fetch("159655", _START, _END, fqt=2)
+
+    def test_a_real_absence_still_says_there_is_no_data(self):
+        """两个节点都没有，才是真的没数据——这句不能跟着改掉。"""
+        transport = self._transport({"data": {"sz000001": {}}})
+
+        with pytest.raises(NoDataError, match="没有 000001 的行情"):
+            transport.fetch("000001", _START, _END, fqt=1)
 
 
 # --------------------------------------------------------------------------- 新浪通道
@@ -603,6 +658,105 @@ class TestTheImportStaysLazy:
         from quant.data import sources
 
         assert sources.QstockSource is QstockSource
+
+
+class TestSignalInAWorkerThread:
+    """`import qstock` 在非主线程必炸：`qstock/data/trade.py:25` 是**模块级**的
+    `signal.signal(signal.SIGINT, multitasking.killall)`，而它只能主线程调。
+
+    ★ 这条在 Streamlit 里**必然**触发（脚本跑在 ScriptRunner 的工线程里），
+    跟东财、跟 pyfolio 是**互相独立的三道坎**，症状却都是"qstock 不可用"。
+    `_tolerate_signal_in_worker` 是绕开它的那一层。
+
+    **全部离线**：只碰 stdlib 的 signal，不 import 真 qstock、不联网。
+    """
+
+    def test_a_worker_thread_can_register_a_handler_inside_the_patch(self):
+        """★ 这条在打补丁之前会抛 ValueError —— 就是用户碰到的那个。"""
+        got: dict = {}
+
+        def work():
+            try:
+                with _tolerate_signal_in_worker():
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                got["ok"] = True
+            except ValueError as exc:                     # pragma: no cover
+                got["err"] = str(exc)
+
+        thread = threading.Thread(target=work)
+        thread.start()
+        thread.join()
+
+        assert got.get("ok"), got.get("err", "工线程没跑起来")
+
+    def test_the_real_signal_module_is_restored(self):
+        """★ 补丁只在 with 里活着。留着不还原会污染整个进程。"""
+        real = signal.signal
+
+        with _tolerate_signal_in_worker():
+            assert signal.signal is not real
+
+        assert signal.signal is real
+
+    def test_it_restores_even_when_the_body_raises(self):
+        """import 炸了也得还原——那正是最需要还原的时候。"""
+        real = signal.signal
+
+        with pytest.raises(RuntimeError):
+            with _tolerate_signal_in_worker():
+                raise RuntimeError("炸了")
+
+        assert signal.signal is real
+
+    def test_it_forwards_to_the_real_one_on_the_main_thread(self):
+        """主线程里必须**原样转发**——这正是它敢无条件包住 import 的理由。"""
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            with _tolerate_signal_in_worker():
+                signal.signal(signal.SIGINT, previous)
+
+            assert signal.getsignal(signal.SIGINT) is previous   # 真的装上了
+        finally:
+            signal.signal(signal.SIGINT, previous)
+
+    def test_load_imports_qstock_inside_the_patch(self, monkeypatch):
+        """★ 光有补丁不够 —— `_load` 得真把它用上，否则 UI 里照样炸。
+
+        用一个假的 `qstock` **复刻那次模块级的 `signal.signal`**：没套补丁时
+        `_load` 抛 `DataSourceUnavailable`，套上就正常返回。**全程离线**。
+        """
+        module = types.ModuleType("qstock")
+
+        class _Loader:
+            def create_module(self, spec):
+                return module
+
+            def exec_module(self, target):
+                # ★ 就是 `qstock/data/trade.py:25` 那一句的复刻
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+        class _Finder:
+            def find_spec(self, name, path=None, target=None):
+                if name == "qstock":
+                    return importlib.util.spec_from_loader(name, _Loader())
+                return None
+
+        monkeypatch.delitem(sys.modules, "qstock", raising=False)
+        monkeypatch.setattr(sys, "meta_path", [_Finder(), *sys.meta_path])
+
+        got: dict = {}
+
+        def work():
+            try:
+                got["module"] = QstockSource._load()
+            except Exception as exc:                      # pragma: no cover
+                got["err"] = type(exc).__name__
+
+        thread = threading.Thread(target=work)
+        thread.start()
+        thread.join()
+
+        assert got.get("module") is module, got.get("err", "没导进来")
 
 
 # --------------------------------------------------------------------------- 按名字搜代码

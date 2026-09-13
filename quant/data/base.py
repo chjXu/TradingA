@@ -25,14 +25,14 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Iterable, Sequence
+from typing import Iterable, NoReturn, Sequence
 
 import pandas as pd
 
 from ..exceptions import DataError, NoDataError
 from ..utils import normalize_date
 
-__all__ = ["DataSource", "standardize_bars", "REQUIRED_COLUMNS"]
+__all__ = ["DataSource", "standardize_bars", "raise_all_channels_failed", "REQUIRED_COLUMNS"]
 
 REQUIRED_COLUMNS = ("open", "high", "low", "close", "volume")
 
@@ -99,6 +99,27 @@ def standardize_bars(df: pd.DataFrame, code: str = "") -> pd.DataFrame:
         raise NoDataError(f"{code or '标的'} 的行情数据在清洗后为空")
 
     return frame
+
+
+def raise_all_channels_failed(
+    code: str, failures: Sequence[tuple[str, Exception]]
+) -> NoReturn:
+    """所有通道都失败时，抛**最说明问题的那一个**。
+
+    全是 `NoDataError`（都返回空）→ 抛 `NoDataError`；只要有一个是硬故障
+    （通道不通、响应无法解析），就抛它——那才是用户要修的东西。消息里带上
+    全部通道的原因，免得用户换了个通道又撞一次。
+
+    ★ 放在这里而不是某个源文件里：这是**"通道们全挂了怎么办"的政策**，
+    `HttpQuoteSource`（腾讯 / 新浪之间）与 `FallbackSource`（qstock / 腾讯
+    之间）是同一层决策，两处各写一份的话，改了一边就会有两种报错风格。
+    """
+    detail = "；".join(f"{name}：{exc}" for name, exc in failures) or "没有任何通道"
+    hard = [(name, exc) for name, exc in failures if not isinstance(exc, NoDataError)]
+    if hard:
+        _, first = hard[0]
+        raise type(first)(f"{code} 取数失败。所有通道的结果——{detail}") from first
+    raise NoDataError(f"{code} 在所有通道里都没有行情——{detail}")
 
 
 class DataSource(ABC):

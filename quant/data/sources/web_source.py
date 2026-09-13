@@ -55,7 +55,7 @@ import pandas as pd
 
 from ...exceptions import DataError, DataSourceUnavailable, NoDataError
 from ...utils import normalize_date
-from ..base import DataSource, standardize_bars
+from ..base import DataSource, raise_all_channels_failed, standardize_bars
 
 __all__ = ["HttpQuoteSource", "QuoteTransport", "SinaTransport", "TencentTransport",
            "SearchHit", "is_quote_code", "search_instruments"]
@@ -223,6 +223,10 @@ class TencentTransport(QuoteTransport):
     #: 表示不复权，而不是 `none`。
     _FQ = {0: ("", "day"), 1: ("qfq", "qfqday"), 2: ("hfq", "hfqday")}
 
+    #: 复权口径的中文名，**只用来写报错**。键就是 `_FQ` 的键（fqt），新增一种复权时
+    #: 这里会跟着缺一项——那是故意的：缺了会 `KeyError`，而不是悄悄回退成一句含糊话。
+    _FQ_NAMES = {1: "前复权", 2: "后复权"}
+
     def __init__(self, fetch_json: Fetcher | None = None, timeout: float = _DEFAULT_TIMEOUT):
         self._fetch = fetch_json or _http_json
         self._timeout = timeout
@@ -241,8 +245,10 @@ class TencentTransport(QuoteTransport):
         # 首根的前一天。实测 end=2022-05-17 时精确回到 2022-05-17 收尾。
         pages: list[list[list]] = []
         cursor = end_ts
+        last_node: dict = {}
         for _ in range(self.max_pages):
-            rows = self._page(secid, start_ts, cursor, suffix, node_key)
+            last_node = self._page(secid, start_ts, cursor, suffix)
+            rows = list(last_node.get(node_key) or [])
             if not rows:
                 break
             pages.append(rows)
@@ -251,19 +257,51 @@ class TencentTransport(QuoteTransport):
                 break
             cursor = first - pd.Timedelta(days=1)
         if not pages:
-            raise NoDataError(f"{self.name}通道在 {start}~{end} 没有 {code} 的行情")
+            raise self._empty(last_node, fqt, code, start, end)
 
         return self._parse([row for page in pages for row in page], code, start_ts, end_ts)
 
-    def _page(self, secid, start: pd.Timestamp, end: pd.Timestamp,
-              suffix: str, node_key: str) -> list:
+    def _empty(self, node: dict, fqt: int, code: str, start, end) -> NoDataError:
+        """取空了，**先说清楚到底是哪种空**。
+
+        ★ 腾讯对少数标的根本不维护复权序列：请求 `qfq` 回去的节点里**没有**
+        `qfqday`，只有不复权的 `day`（实测 `sz159655` 标普500ETF华夏，
+        2026-09-13；同批另外 7 只 ETF 都正常，所以这不是普遍现象）。
+
+        原来的写法只看 `qfqday`，取空就报「没有 159655 的行情」——把
+        **"这只标的没有复权价"** 说成了 **"这只标的没数据"**。两句话对使用者
+        的意思完全不同：前者该换口径或换标的，后者该去查代码写错没有。
+        `docs/semantics.md` 那条"不许把猜测写成事实"说的就是这种事。
+
+        ★ `day` 在这里**只用来分辨原因，绝不拿它当兜底数据**：那是不复权价，
+        除权日的跳空会被策略当成真实跌幅。所以照样抛 `NoDataError`——
+        异常类型不变，只把话说准（换类型会动到 `FallbackSource` /
+        `DataPortal` 的分支语义，那是另一件事）。
+        """
+        unadjusted = self._FQ[0][1]
+        if node.get(unadjusted):
+            kind = self._FQ_NAMES[fqt]
+            return NoDataError(
+                f"{self.name}通道**有** {code} 的行情，但**没有它的{kind}序列**："
+                f"请求 {kind} 时接口只回了不复权数据，所以 {start}~{end} 取不到。"
+                "★ 这不是数据缺口，是该标的在腾讯没有复权数据。"
+                "改用不复权口径能取到，但那是**不复权**价，除权日的跳空会被策略"
+                "当成真实跌幅——跑之前先想清楚这一点。"
+            )
+        return NoDataError(f"{self.name}通道在 {start}~{end} 没有 {code} 的行情")
+
+    def _page(self, secid, start: pd.Timestamp, end: pd.Timestamp, suffix: str) -> dict:
+        """取一页，返回响应里那只标的的**整个节点**（不是只挑好的那一列）。
+
+        返回整个节点是 `_empty` 需要的：它得看见 `qfqday` 之外还有没有 `day`，
+        才能分辨"没数据"和"没复权数据"。挑完再返回就看不出来了。
+        """
         payload = self._fetch(
             self.url,
             {"param": f"{secid},day,{start:%Y-%m-%d},{end:%Y-%m-%d},{self.page_rows},{suffix}"},
             self._timeout,
         )
-        node = ((payload or {}).get("data") or {}).get(secid) or {}
-        return list(node.get(node_key) or [])
+        return ((payload or {}).get("data") or {}).get(secid) or {}
 
     @staticmethod
     def _parse(rows: Sequence, code: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
@@ -438,18 +476,12 @@ class HttpQuoteSource(DataSource):
 
 
 def _raise_all_failed(code: str, failures: Sequence[tuple[str, Exception]]) -> NoReturn:
-    """所有通道都失败时，抛**最说明问题的那一个**。
+    """所有通道都失败时，抛**最说明问题的那一个**。见 `base.raise_all_channels_failed`。
 
-    全是 `NoDataError`（都返回空）→ 抛 `NoDataError`；只要有一个是硬故障
-    （通道不通、响应无法解析），就抛它——那才是用户要修的东西。消息里带上
-    全部通道的原因，免得用户换了个通道又撞一次。
+    这里留一层薄壳只是为了不改动本文件里已有的调用点；政策本身已经上移到
+    `data/base.py`，因为 `FallbackSource` 要按同一条规矩报错。
     """
-    detail = "；".join(f"{name}：{exc}" for name, exc in failures) or "没有任何通道"
-    hard = [(name, exc) for name, exc in failures if not isinstance(exc, NoDataError)]
-    if hard:
-        _, first = hard[0]
-        raise type(first)(f"{code} 取数失败。所有通道的结果——{detail}") from first
-    raise NoDataError(f"{code} 在所有通道里都没有行情——{detail}")
+    raise_all_channels_failed(code, failures)
 
 
 # ------------------------------------------------------------------ 名字搜索

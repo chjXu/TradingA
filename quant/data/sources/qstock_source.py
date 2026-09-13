@@ -23,6 +23,42 @@
    ★ 那个 ValueError 把"通道不通"和"代码不存在"**混成同一个异常**，而本框架
    对两者的处理天差地别（前者必须吵，后者允许被 `DataPortal` 吞掉当成"尚未上市"）
    —— 所以这里一律按**通道不通**处理，宁可吵也不要静默少一只标的。
+5. **第 3 条之外还有一道坎，但它和东财无关：`pyfolio` 的 pandas 钉版本。**
+   `qstock/__init__.py` 连带走 `qstock/backtest/bt_backtest.py:14` 的
+   `import pyfolio as pf`。旧 `requirment.txt` 里靠 `pyfolio-reloaded` 满足它，
+   P10′ 重写 requirements 时**漏了这一行**（只搬了 backtrader），于是即使东财通了，
+   `import qstock` 也停在 `ModuleNotFoundError: No module named 'pyfolio'`。
+   现在已经补回来了，装法见 `requirements-qstock.txt`（**不是**一条 `pip install`
+   能搞定的，下面说为什么）。
+
+   两条路，只有第二条走得通：
+   - 上游 `pyfolio`（2019 年停更）：**装不上**。它的 `versioneer.py` 还在用
+     `configparser.SafeConfigParser`（3.12 已移除），3.14.7 上直接
+     `Failed to build 'pyfolio'`。
+   - `pyfolio-reloaded`（维护分支，旧 requirements 用的就是它）：装得上，但它的
+     METADATA 写着 `Requires-Dist: pandas<3.0,>=1.5.0`，而本仓库跑的是
+     **pandas 3.x**。★ 实测这个 pin 是**保守过头**的——`--no-deps` 绕开它、
+     配 pandas 3.0.5，`import pyfolio` 与 `import qstock` 都正常（后者随后才撞上
+     东财那道坎）。所以不是真不兼容，是声明档着。
+
+   ★ 因此**别写 `pip install pyfolio-reloaded`**：那条命令会让 pip 把 pandas
+   降级到 2.x，整个框架跟着塌。装法固定为 `--no-deps` + 单独补依赖，
+   `requirements-qstock.txt` 里逐条写着。pip 每次安装都会为此吵一句
+   `pyfolio-reloaded 0.9.9 requires pandas<3.0 ... which is incompatible`——
+   **那是预期内的，不要"修"它。**
+6. 2026-09-13 复查：东财行情域名**仍是 RST 稳态**（`push2his` 连打 6 次，
+   0 命中，0.35~1.1 秒 `RemoteDisconnected`）。中途有过一次成功的窗口，
+   但不可复现——**不要**据此认为"东财已经通了"。
+   实测顺序也印证了第 5 条：补上 pyfolio 之后 `import qstock` 从
+   `ModuleNotFoundError` 变成了 `ConnectionError`，卡点确实前移到了东财。
+7. **第三道坎：`import qstock` 在非主线程必炸。** `qstock/data/trade.py:25` 是
+   一句模块级的 `signal.signal(signal.SIGINT, multitasking.killall)`，而
+   `signal.signal()` 只能主线程调 → `ValueError: signal only works in main
+   thread of the main interpreter`。**Streamlit 的脚本跑在工作线程里**，所以
+   这条在 UI 里必然触发 —— 东财通不通都一样。绕法见 `_tolerate_signal_in_worker`
+   （import 期间把 `signal.signal` 换成工线程下跳过的版本，出栈还原）。
+   ★ 1 / 5 / 7 三条的症状都是"qstock 不可用"，**排查时要按顺序分开验**，
+   别把其中一条的结论安到另一条头上。
 
 想用真实行情且不依赖 qstock 时，用 `web_source.HttpQuoteSource`：它走标准库，
 本机实测可用。
@@ -30,6 +66,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import signal
+import threading
 from typing import Any, Iterable, Mapping
 
 import pandas as pd
@@ -45,6 +84,45 @@ __all__ = ["QstockSource"]
 #: 唯一一个"frame 里多几列"的数据源，下游任何一个 `frame.columns` 的断言都要
 #: 分支。`成交额` 例外：它映射成 amount，是真有用的信息，留着。
 _DROP_COLUMNS = ("name", "code", "名称", "代码", "涨幅", "涨跌", "换手率")
+
+
+@contextlib.contextmanager
+def _tolerate_signal_in_worker():
+    """让 `import qstock` 在**非主线程**里也能过。
+
+    ★ 为什么需要：`qstock/data/trade.py:25` 是一句**模块级**的
+
+        signal.signal(signal.SIGINT, multitasking.killall)
+
+    而 `signal.signal()` 只能主线程调，工线程里直接
+    `ValueError: signal only works in main thread of the main interpreter`。
+
+    ★ 这条**跟东财、跟 pyfolio 都是独立的第三道坎**，三者的症状还长得像
+    （都表现为"qstock 不可用"），别混。它在 **Streamlit 里必然触发**——脚本
+    跑在 ScriptRunner 的工作线程里，所以不管东财通不通，UI 里的 qstock 都会
+    先炸在 import 这一步。
+
+    ★ 绕法：import 期间把 `signal.signal` 换成"非主线程就跳过"的版本，出栈
+    立刻还原。不碰 qstock 的安装文件，也不影响 import 之外任何代码。
+    主线程里 `guarded` 原样转发给真货，行为**逐字节相同**，所以这个包装
+    无条件使用是安全的、不需要先探测线程。
+
+    ★ 代价：工线程里 qstock 装不上它的 Ctrl-C 钩子（那个钩子只是收尾
+    `multitasking.killall`）。Streamlit 下 Ctrl-C 本来就由服务器接管，
+    实际没有损失。
+    """
+    real = signal.signal
+
+    def guarded(signalnum, handler):
+        if threading.current_thread() is threading.main_thread():
+            return real(signalnum, handler)
+        return None
+
+    signal.signal = guarded
+    try:
+        yield
+    finally:
+        signal.signal = real
 
 
 class QstockSource(DataSource):
@@ -79,7 +157,8 @@ class QstockSource(DataSource):
     @staticmethod
     def _load() -> Any:
         try:
-            import qstock  # noqa: PLC0415  —— 就是要延迟到这个时刻
+            with _tolerate_signal_in_worker():
+                import qstock  # noqa: PLC0415  —— 就是要延迟到这个时刻
         except Exception as exc:  # noqa: BLE001  —— 见模块顶部实测第 3 条
             raise DataSourceUnavailable(
                 f"qstock 不可用：{type(exc).__name__}: {exc}。"

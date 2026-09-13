@@ -1,0 +1,128 @@
+"""按顺序回退的通道容器：**qstock 优先，不行就换下一个**。
+
+## 为什么需要这一层
+
+`HttpQuoteSource` 内部已经有一套"腾讯→新浪"的回退（`web_source.py:406`）。
+但那两个是**同一族**通道——都是本仓库自己写的 stdlib HTTP，共用
+`QuoteTransport` 协议和 `standardize_bars`。
+
+qstock 是另一族：它是个 SDK，自己封装了接口与列名（见 `qstock_source.py`）。
+要把它排在腾讯前面，需要一层**比 `QuoteTransport` 更高**的抽象，
+也就是这个类——内层退化成完整的 `DataSource`，于是 `QstockSource` 原样复用，
+`_strip()` / 中文列名 / `code` 列拆表那些都不用重写一遍。
+
+于是实际链路是：
+
+    qstock  ──失败──▶  HttpQuoteSource ──失败──▶  （它自己再退到新浪）
+
+## 本机的实际情况（2026-09-13 实测，见 `qstock_source.py` 顶部）
+
+东财行情域名被 RST，而 `import qstock` 自己就联网 —— 所以第一条**每次都
+不可用**，实际走的仍是腾讯。这不是降级失败，正是这个类存在的意义：
+换到东财可达的机器上，qstock 那一格就会自己生效，代码不用改。
+
+## 回退的判据
+
+只认 `DataSourceUnavailable` / `DataError` / `NoDataError` 三种，**其余异常
+一律放行**：`KeyError` 那种是框架 bug，需要一个完整调用栈，而不是被这里
+翻译成"换个通道再试试"——那会把一个真 bug 藏成一次偶发的取数失败。
+"""
+
+from __future__ import annotations
+
+from typing import Sequence
+
+import pandas as pd
+
+from ...exceptions import DataError, DataSourceUnavailable, NoDataError
+from ..base import DataSource, raise_all_channels_failed
+
+__all__ = ["FallbackSource"]
+
+#: 可以触发回退的异常。★ 顺序无关，都是 `DataError` 的兄弟类。
+_FALLBACK_ON = (DataSourceUnavailable, DataError, NoDataError)
+
+
+class FallbackSource(DataSource):
+    """一串数据源，按顺序试，第一个成功的说了算。
+
+    ★ 它把"这次到底是谁给的数据"记在 `last_source` / `last_transport` 上。
+    后者这个名字是有意的：`data/cache.py:242` 就是从上游的 `last_transport`
+    读通道名写进缓存元数据的，所以回退这一层插进去之后，**缓存里记的仍然是
+    真正取数的那条通道**，而不是笼统的 "fallback"。
+    """
+
+    name = "fallback"
+
+    def __init__(self, sources: Sequence[DataSource]) -> None:
+        self.sources = tuple(sources)
+        if not self.sources:
+            raise ValueError("至少要有一个数据源")
+        #: 最近一次取数真正用上的那个内层源的名字。
+        self.last_source: str | None = None
+        #: 同一次取数里那条源实际用的通道（腾讯 / 新浪 / qstock…）。
+        self.last_transport: str | None = None
+        #: 要给用户看的话——目前只有"某条通道跳过"这一类。
+        self.notes: list[str] = []
+
+    def get_bars(self, code: str, start=None, end=None,
+                 freq: str = "d", fqt: int = 1) -> pd.DataFrame:
+        self.last_source = None
+        self.last_transport = None
+        self.notes = []
+
+        failures: list[tuple[str, Exception]] = []
+        for inner in self.sources:
+            label = getattr(inner, "name", type(inner).__name__)
+            try:
+                bars = inner.get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
+            except _FALLBACK_ON as exc:
+                failures.append((label, exc))
+                if not isinstance(exc, NoDataError):
+                    # ★ 一律记下来。用户看到的"为什么不是 qstock"的答案就在
+                    #   这一行里——没有它，界面只会显示"用的是腾讯"，
+                    #   而没人知道 qstock 那条为什么没走。
+                    self.notes.append(f"{label} 通道不可用，已跳过：{exc}")
+                continue
+
+            self.last_source = label
+            self.last_transport = getattr(inner, "last_transport", None) or label
+            self.notes.extend(getattr(inner, "notes", None) or ())
+            return bars
+
+        raise_all_channels_failed(code, failures)
+
+    def get_panel(self, codes, start=None, end=None, freq="d", fqt=1):
+        """逐只走 `self.get_bars`——**不**直接转发给第一个内层源。
+
+        转发的话，一只标的失败就整批失败，回退那一层就白写了；逐只走才能
+        "qstock 这只没有、换腾讯再问一次"。
+        """
+        return {
+            str(c): self.get_bars(c, start=start, end=end, freq=freq, fqt=fqt)
+            for c in codes
+        }
+
+    def list_symbols(self, market: str = "沪深A") -> pd.DataFrame:
+        """名字搜索：用**第一条支持它**的源——这类请求与行情是两回事，
+        没有必要为它跑一遍回退（qstock 不可用时腾讯的搜索接口照样好使）。"""
+        for inner in self.sources:
+            if hasattr(inner, "list_symbols"):
+                try:
+                    return inner.list_symbols(market)
+                except _FALLBACK_ON:
+                    continue
+        raise NotImplementedError(f"{type(self).__name__} 的各个通道都不支持 list_symbols")
+
+    def index_members(self, index: str = "hs300") -> pd.DataFrame:
+        """同 `list_symbols`。"""
+        for inner in self.sources:
+            if hasattr(inner, "index_members"):
+                try:
+                    return inner.index_members(index)
+                except _FALLBACK_ON:
+                    continue
+        raise NotImplementedError(f"{type(self).__name__} 的各个通道都不支持 index_members")
+
+    def __repr__(self) -> str:
+        return f"FallbackSource({[getattr(s, 'name', type(s).__name__) for s in self.sources]})"

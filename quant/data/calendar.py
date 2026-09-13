@@ -29,6 +29,7 @@ __all__ = [
     "A_SHARE_HOLIDAYS",
     "TradingCalendar",
     "make_calendar",
+    "latest_closed_session",
     "PUBLISHED_SESSION_COUNTS",
 ]
 
@@ -288,3 +289,32 @@ def make_calendar(mode: str = "a_share", sessions: pd.DatetimeIndex | None = Non
             raise DateFormatError("mode='union' 需要传入 sessions")
         return TradingCalendar.from_sessions(sessions)
     raise ValueError(f"未知的日历模式 {mode!r}，可选：a_share/union/weekday")
+
+
+def latest_closed_session(
+    today=None,
+    calendar: TradingCalendar | None = None,
+) -> pd.Timestamp:
+    """最近一个**已收盘**的交易日，即严格早于 `today` 的最后一个交易日。
+
+    真实行情取到这个日期为止。★ 口径就是 `prev_session(today)` —— 它本来
+    就写明"dt 本身是交易日时从**前一日**算起"，所以**不需要**新的日历方法；
+    这里只是把"口径"固定成一个名字，将来要改成"含今天"也只有这一处可改。
+
+    为什么取"严格早于今天"而不是"含今天"：
+
+    * 当天盘中那根 K 线的"收盘价"其实是**当前价**。把它喂给回测，等于让策略
+      用一根还没走完的 bar 做决策——这是前视的一种，而且是随运行时刻漂移的。
+    * 同一天里无论 09:00 还是 20:00 跑，目标日期都是同一个。落盘缓存的判据
+      因此稳定，不会因为"下午跑一次"就把上午那份缓存判成过期。
+
+    代价：当天收盘后想立刻用当天的数据，得等到第二天。这是刻意选的。
+
+    ⚠️ 默认日历用的是 `A_SHARE_HOLIDAYS`，那张表只覆盖到 **2026-10-07**，
+    之后所有工作日都会被当成交易日（见模块顶部"维护型常量"一节）。
+    表过期不会让这个函数报错，只会让日期算偏一天——**每年要记得更新那张表**。
+    """
+    cal = calendar if calendar is not None else TradingCalendar()
+    if today is None:
+        today = pd.Timestamp.today()
+    return cal.prev_session(normalize_date(today))

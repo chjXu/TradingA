@@ -1016,6 +1016,241 @@ class TestBrowseMode:
         assert not _stderr_noise(capsys), "浏览这条路吐了噪声"
 
 
+class TestRealSourceMode:
+    """侧栏「数据源：真实行情」这条线。**全程离线**：通道被换掉，缓存落到 `tmp_path`。
+
+    ★ 这里测的**不是**取数（那是 `test_data_web_source.py`，联网、`SOXA_LIVE=1`
+    才收集），而是**接线**：切到真实模式之后侧栏换控件、不误用中文简称、
+    落盘真的发生、浏览页那一行不再说"停牌"。真实通道换成 `SyntheticSource`
+    之后，这条路径在离线环境下与联网时**走的是同一份代码**。
+    """
+
+    @staticmethod
+    def _fake_channel(inner):
+        """顶替 `HttpQuoteSource`：构造不联网，`get_bars` 转给内存里的合成源。"""
+
+        class _Fake:
+            name = "fake-quote"
+
+            def __init__(self, *args, **kwargs):
+                self.calls = 0
+
+            def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
+                self.calls += 1
+                assert fqt == 1, "真实模式固定前复权——退到别的口径会让两次运行不可比"
+                return inner.get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
+
+        return _Fake
+
+    @pytest.fixture
+    def offline_real(self, monkeypatch, tmp_path):
+        """把真实通道和缓存目录都换成离线的，返回 (AppTest 工厂用的缓存, 内存源)。"""
+        from quant.data.cache import DiskBarCache
+        from quant.data.synthetic import SyntheticSource
+        from quant.ui import runner
+
+        # 覆盖默认回测区间（2022-2023）往前的那 420 天补量与往后到 2026 的
+        # 那段：真实模式会把结束日自动拨到"最近已收盘交易日"，而那是 2026 年。
+        # ★ 必须覆盖**侧栏真实模式的默认三个代码**（`REAL_CODE_PRESETS`）
+        # 加上基准。少一个的话 `DataPortal` 会（正确地）把那只标的当成
+        # "尚未上市"吞掉——回测照跑，但策略只剩一只标的可挑，那是个
+        # 与真实使用完全不同的形态，而屏幕上看不出任何区别。
+        inner = SyntheticSource(
+            ["600519", "000001", "510300", "510500"], "2020-06-01", "2026-12-31"
+        )
+        cache = DiskBarCache(self._fake_channel(inner)(), root=tmp_path)
+
+        monkeypatch.setattr(runner, "real_cache", lambda: cache)
+        return cache
+
+    def _real(self, cache) -> AppTest:
+        """切到真实模式。**不碰日期**——那正是用户第一次点运行时的样子。"""
+        at = _app().run()
+        at.radio(key=keys.SOURCE).set_value("real").run()
+        return at
+
+    def test_switching_to_real_swaps_the_code_widget(self, offline_real):
+        """★ 合成模式下是 multiselect（只能选预设），真实模式下是文本框。
+
+        两个控件**必须用不同的 key**（`REAL_CODES` ≠ `CODES`）：同一个 key
+        上换控件类型时，Streamlit 会拿上一个类型存的值去初始化新控件，而
+        `["600519", …]` 这种列表喂给 text_input 就是一片乱码/异常。
+        """
+        at = self._real(offline_real)
+
+        assert not at.exception, [str(e) for e in at.exception]
+        assert at.text_input(key=keys.REAL_CODES)
+        assert at.radio(key=keys.SOURCE).value == "real"
+        assert not [m for m in at.multiselect if m.key == keys.CODES], \
+            "真实模式下不该还渲染着合成的 multiselect"
+
+    def test_the_end_date_is_pulled_to_the_last_closed_session(self, offline_real):
+        """切到真实时结束日**自动**拨到最近已收盘交易日。
+
+        用户要的就是"取到最近有效交易日"，不该每天手改一次日期。今天
+        （2026-09-13，周日）的口径是 09-11。
+        """
+        from quant.data.calendar import latest_closed_session
+
+        at = self._real(offline_real)
+        assert at.date_input(key=keys.END).value == latest_closed_session().date()
+
+    def test_a_chinese_name_is_refused_and_the_button_is_disabled(self, offline_real):
+        """★ 中文简称在真实模式下必须**当场**被拦下，而不是等几十秒网络往返。
+
+        `_preflight` 是最后一道防线，侧栏这一层给的是**更早、更近**的反馈：
+        按钮禁用 + 一行红字。两者都要在，因为 AppTest 里按钮禁用不代表
+        runner 会拒绝（用户可以直接改 `session_state`）。
+        """
+        at = self._real(offline_real)
+        at.text_input(key=keys.REAL_CODES).set_value("沪深300ETF").run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        # 侧栏的校验信息走 `st.warning`（`_render_errors`），不是 `st.error`
+        # ——后者留给"跑挂了"那种更硬的失败。
+        assert any("6 位" in w.value for w in at.warning), \
+            [w.value[:60] for w in at.warning]
+        assert _run_button(at).disabled
+
+    def test_a_real_run_produces_metrics_and_writes_the_cache(self, offline_real):
+        """★ 真实模式跑得通，而且**真的落盘**了。
+
+        "跑出指标"证明数据从通道经缓存进了引擎；"盘上有文件"证明那次取数
+        不是只在内存里过了一遍——没有落盘的话，同一天里每跑一次都要重新
+        联网，而界面上完全看不出来。
+
+        通道是内存里的合成源，所以这一段与联网时走的是同一条代码路径。
+        """
+        at = self._real(offline_real)
+        _run_button(at).click().run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        assert not at.error, [e.value for e in at.error]
+        outcome = at.session_state["q_outcome"]
+        assert outcome.ok, outcome.failure
+        assert outcome.spec.source == "real"
+        assert len(at.metric) >= 4
+
+        files = sorted(p.name for p in offline_real.root.rglob("*.csv"))
+        assert files, f"缓存目录里一个 CSV 都没有：{list(offline_real.root.rglob('*'))}"
+        assert "_meta.json" in {p.name for p in offline_real.root.rglob("_meta.json")}
+
+    def test_the_real_run_says_where_the_data_came_from(self, offline_real):
+        """取数口径必须写在屏幕上——"这是合成的还是真的"不能靠猜。"""
+        at = self._real(offline_real)
+        _run_button(at).click().run()
+
+        text = " ".join(str(m.value) for m in at.markdown) + " ".join(
+            str(c.value) for c in at.caption)
+        assert "前复权" in text, text[:200]
+
+    def test_browsing_real_data_does_not_call_it_a_suspension(self, offline_real):
+        """★ 跨页一致：真实模式下浏览页那一行说的是「数据缺口」。
+
+        同一个缺口在合成数据里只有一种成因（生成器只在停牌时整行不造），
+        在真实行情里至少有三种。这一页是用户唯一能"看见数据"的地方，
+        在这里把猜测写成事实，比不给数据更坏。
+        """
+        at = self._real(offline_real)
+        at.radio(key=keys.MODE).set_value("数据浏览").run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        line = _counts_line(at)
+        assert "数据缺口" in line
+        assert "停牌" not in line
+
+    def test_switching_back_leaves_the_synthetic_page_alone(self, offline_real):
+        """★ 反面：切回合成之后，说法必须**跟着回去**——"数据缺口"不能粘住。"""
+        at = self._real(offline_real)
+        at.radio(key=keys.SOURCE).set_value("synthetic").run()
+        at.radio(key=keys.MODE).set_value("数据浏览").run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        line = _counts_line(at)
+        assert "停牌" in line
+        assert "数据缺口" not in line
+
+
+    def test_searching_by_name_lists_candidates_and_fills_the_code_box(
+            self, offline_real, monkeypatch):
+        """★ 中文名 → 代码这条线：**列出候选让用户点**，绝不自动取第一个。
+
+        「沪深300ETF」在沪市和深市各有一只（510300 / 159919）。静默替他挑一只
+        的后果是：屏幕上那串代码和他敲的名字对不上，而数字看着完全正常——
+        正是这个项目一路在防的那种失败。所以这里断言两件事：候选**都在**，
+        而且点之前代码框**没有**变。
+
+        搜索通道被换掉了，所以这一段离线也在跑。
+        """
+        from quant.data.sources.web_source import SearchHit
+        from quant.ui import widgets
+
+        monkeypatch.setattr(widgets, "search_instruments", lambda q, **kw: [
+            SearchHit(code="510300", name="沪深300ETF华泰柏瑞", kind="ETF", market="sh"),
+            SearchHit(code="159919", name="沪深300ETF嘉实", kind="ETF", market="sz"),
+        ])
+
+        at = self._real(offline_real)
+        before = at.text_input(key=keys.REAL_CODES).value
+        at.text_input(key=keys.REAL_SEARCH).set_value("沪深300ETF").run()
+        at.button(key=keys.REAL_SEARCH_RUN).click().run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        assert at.button(key=keys.real_search_hit_key("510300"))
+        assert at.button(key=keys.real_search_hit_key("159919"))
+        assert at.text_input(key=keys.REAL_CODES).value == before,             "光搜索不该动代码框——要等用户点某一个候选"
+
+        at.button(key=keys.real_search_hit_key("159919")).click().run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        value = at.text_input(key=keys.REAL_CODES).value
+        assert "159919" in value, value
+        assert "600519" in value, f"是**追加**，不是替换：{value}"
+        assert not _run_button(at).disabled
+
+    def test_an_already_listed_code_is_not_added_twice(self, offline_real, monkeypatch):
+        """★ 重复追加会让 `_preflight` 报「标的不能重复」——而用户什么都没做错，
+        他只是点了自己刚才已经填过的那一只。"""
+        from quant.data.sources.web_source import SearchHit
+        from quant.ui import widgets
+
+        monkeypatch.setattr(widgets, "search_instruments", lambda q, **kw: [
+            SearchHit(code="510300", name="沪深300ETF华泰柏瑞", kind="ETF", market="sh"),
+        ])
+
+        at = self._real(offline_real)
+        at.text_input(key=keys.REAL_SEARCH).set_value("hs300").run()
+        at.button(key=keys.REAL_SEARCH_RUN).click().run()
+        before = at.text_input(key=keys.REAL_CODES).value
+        at.button(key=keys.real_search_hit_key("510300")).click().run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        assert at.text_input(key=keys.REAL_CODES).value == before
+        assert any("已经在" in str(c.value) for c in at.caption),             [str(c.value)[:40] for c in at.caption]
+
+    def test_a_dead_search_channel_does_not_break_the_page(self, offline_real, monkeypatch):
+        """★ 搜不动只是一句话，不是崩溃：代码框里已经填好的东西照常能跑。
+
+        把"通道不通"和"没搜到"混成同一句话，或者让它炸成 traceback，都会让
+        用户以为是自己填错了——而其实只是网络抖了一下。
+        """
+        from quant.exceptions import DataSourceUnavailable
+        from quant.ui import widgets
+
+        def dead(q, **kw):
+            raise DataSourceUnavailable("连不上")
+
+        monkeypatch.setattr(widgets, "search_instruments", dead)
+
+        at = self._real(offline_real)
+        at.text_input(key=keys.REAL_SEARCH).set_value("贵州茅台").run()
+        at.button(key=keys.REAL_SEARCH_RUN).click().run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        assert any("搜索失败" in str(c.value) for c in at.caption),             [str(c.value)[:40] for c in at.caption]
+        assert not _run_button(at).disabled
+
+
 def _counts_line(at: AppTest) -> str:
     """主页面上那行计数（含 0 的那行）。
 

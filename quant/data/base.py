@@ -4,10 +4,14 @@
 装在 `sources/qstock_source.py` 里，且是延迟导入——没装 qstock 时
 `import quant` 和全部离线测试都不受影响。
 
-这么做不是为了洁癖：本机上 qstock 会拖进 `py-mini-racer`(2019 年的 V8 二进制)、
-`func-timeout`(仅 sdist)、`pywencai`(拉 ipykernel) 等一批装不动的包，
-而 numpy/pandas/matplotlib 都有现成的 cp314 wheel。把数据源隔离出去，
-引擎、成本模型、绩效分析、参数扫描就都能用合成数据在本机真实跑通并验证。
+这么做不是为了洁癖。★ 实测（2026-09-13）更正过一次判断：qstock 与它那条
+重依赖链（`pywencai` 拉 ipykernel、`py-mini-racer` 2019 年的 V8 二进制、
+`sdist` 的 func-timeout 等）在本机其实**都装得动**；真正不成立的是取数——
+`import qstock` 自己就会联网，而本机东财行情域名被拒（详见
+`requirements-qstock.txt` 与 `sources/qstock_source.py` 顶部）。
+零依赖的真实行情通道是 `sources/web_source.py`。把数据源隔离出去的收益是实打实的：
+引擎、成本模型、绩效分析、参数扫描都能用合成数据在本机真实跑通并验证，
+核心只依赖 numpy/pandas/matplotlib。见 `quant/data/sources/__init__.py`。
 
 数据源的约定
 ------------

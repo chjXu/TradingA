@@ -7,21 +7,35 @@
 """
 
 from .base import DataSource, standardize_bars
-from .calendar import A_SHARE_HOLIDAYS, PUBLISHED_SESSION_COUNTS, TradingCalendar, make_calendar
+from .cache import DEFAULT_CACHE_ROOT, DiskBarCache
+from .calendar import (
+    A_SHARE_HOLIDAYS,
+    PUBLISHED_SESSION_COUNTS,
+    TradingCalendar,
+    latest_closed_session,
+    make_calendar,
+)
 from .instrument import AssetClass, Instrument
 from .portal import DataPortal, HistoryView
+from .sources.web_source import HttpQuoteSource
 from .synthetic import SyntheticConfig, SyntheticSource
 
 __all__ = [
     # 接口
     "DataSource",
     "standardize_bars",
+    # 真实行情（标准库实现，不依赖任何 SDK）
+    "HttpQuoteSource",
+    # 真实行情的落盘缓存（装饰器，包住上面那条）
+    "DiskBarCache",
+    "DEFAULT_CACHE_ROOT",
     # 标的
     "AssetClass",
     "Instrument",
     # 日历
     "TradingCalendar",
     "make_calendar",
+    "latest_closed_session",
     "A_SHARE_HOLIDAYS",
     "PUBLISHED_SESSION_COUNTS",
     # 前视防护

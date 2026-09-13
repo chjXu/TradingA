@@ -112,10 +112,13 @@ def _current_spec(ui: dict) -> RunSpec:
         fill=ui["fill"],
         seed=ui["seed"],
         warmup=ui["warmup"],
+        # 真实模式下 `widgets` 已经把四个开关强制回默认值了（见那边的注释）；
+        # 这里原样传，让 `_preflight` 那条检查继续当最后一道防线。
         listing_jitter=ui["listing_jitter"],
         with_gaps=ui["with_gaps"],
         with_limits=ui["with_limits"],
         with_zero_volume=ui["with_zero_volume"],
+        source=ui["source"],
     )
 
 

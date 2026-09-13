@@ -22,6 +22,7 @@ import pytest
 
 from quant.backtest.engine import BacktestEngine
 from quant.data.calendar import TradingCalendar
+from quant.data.instrument import Instrument
 from quant.data.synthetic import SyntheticSource
 from quant.exceptions import ConfigError, NoDataError
 from quant.strategy.registry import build
@@ -34,7 +35,7 @@ from quant.ui.browse import (
     build_browse,
     mark_self_check,
 )
-from quant.ui.presets import cost_model_for
+from quant.ui.presets import SOURCE_REAL, cost_model_for
 from quant.ui.runner import RunSpec, build_source
 
 START, END = "2022-01-01", "2024-12-31"
@@ -218,11 +219,19 @@ class TestLimits:
         assert len(_at_limit(data.bars.index, move, 0.10)) > 0
         assert len(_at_limit(data.bars.index, move, 0.05)) == 0
 
-    def test_the_limit_comes_from_the_source_config(self, monkeypatch):
-        """★ 而且取的是 `source.config.limit_pct`——造源时真正用的那个字段。
+    def test_the_limit_comes_from_the_instrument_not_the_generator(
+        self, monkeypatch
+    ):
+        """★ 幅度取**标的自己的**规则，**不**取生成器造板的那个字段。
 
-        换一个用 5% 造板的源，标记必须跟着变成 5% 的那一批。写死 0.10 的话
-        这里会一个都找不到（这一整条就是冲那个写法去的）。
+        换一个用 5% 造板的源：那 15 天的开盘价精确落在 ±5% 上，但 `"A"` 这个
+        代码对应的涨跌停是 ±10%——所以它们**一个都不该被标成贴板**，因为在
+        回测里那 15 天全都成交得了。
+
+        ★ 判据本来就是这样（`BrowseData.locked` 一直用 `Instrument`），只有
+        画标记这一处曾经读生成器配置，于是同一页上"画着贴板标记"和"回测里
+        没拒单"自相矛盾。把 `Instrument.from_code` 换回 `source.config.limit_pct`
+        这条立刻红——那正是这条测试守着的东西。
         """
         source = SyntheticSource(["A"], "2020-11-08", END, seed=GAP_SEED,
                                  limit_pct=0.05)
@@ -233,7 +242,10 @@ class TestLimits:
         five = data.bars.index[np.abs(np.abs(move) - 0.05) < 1e-6]
 
         assert len(five) > 0, "这份数据确实是按 5% 造的"
-        assert data.at_limit.equals(five)
+        assert Instrument.from_code("A").limit_pct == 0.10, (
+            "这条测试的全部意义在于两个幅度**不一样**"
+        )
+        assert len(data.at_limit) == 0, "5% 的板不是这只标的的涨跌停"
         assert data.self_check is None
 
     def test_at_limit_matches_the_generators_signature_exactly(self):
@@ -405,6 +417,145 @@ class TestSameDataAsTheEngine:
         assert first.bars.equals(second.bars)
         assert first.suspended.equals(second.suspended)
         assert first.one_word.equals(second.one_word)
+
+
+# ------------------------------------------------------------ 真实行情（离线）
+
+class TestRealSource:
+    """真实模式在这一页的**三处必要的分叉**。全部离线：源是内存造的，
+    外面套一层落盘缓存（`tmp_path`），`build_source` 被换掉。
+
+    ★ 这里能测的不是"数取回来了没有"（那是 `test_data_web_source.py` 的
+    事），而是**这一页对真实数据的说法**：涨跌停幅度取自哪里、缺口该不该
+    被叫做停牌、自检会不会对着健康数据报警。
+    """
+
+    #: 有缺口的真实行情：2024-01-02 起连续 5 个交易日，然后**跳过一周**，
+    #: 再接 3 天。缺的那一周就是"数据缺口"。
+    _GAP_DAYS = ("2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05",
+                 "2024-01-08", "2024-01-16", "2024-01-17", "2024-01-18")
+
+    @staticmethod
+    def _frame() -> pd.DataFrame:
+        idx = pd.to_datetime(list(TestRealSource._GAP_DAYS))
+        price = pd.Series(np.arange(10.0, 10.0 + len(idx)), index=idx)
+        return pd.DataFrame({
+            "open": price, "high": price + 0.10,
+            "low": price - 0.10, "close": price + 0.05,
+            "volume": 1000.0,
+        }, index=idx)
+
+    @pytest.fixture
+    def real_source(self, monkeypatch, tmp_path):
+        from quant.data.cache import DiskBarCache
+        from quant.data.sources import MemorySource
+
+        src = DiskBarCache(MemorySource({"600519": self._frame()}), root=tmp_path)
+        monkeypatch.setattr(browse, "build_source", lambda spec: (src, []))
+        return src
+
+    @staticmethod
+    def _real_spec(**kwargs) -> RunSpec:
+        kwargs.setdefault("start", "2024-01-01")
+        kwargs.setdefault("end", "2024-01-31")
+        kwargs.setdefault("codes", ("600519",))
+        return RunSpec(strategy="buy_and_hold", source=SOURCE_REAL, **kwargs)
+
+    def test_the_disk_cache_source_has_no_config_and_no_codes(self, real_source):
+        """★ 这条是**其它几条的前提**，所以单独钉住。
+
+        `DiskBarCache` 既没有 `.config` 也没有 `.codes`——旧代码那两行
+        （读 `source.config.limit_pct`、查 `code not in source.codes`）在
+        真实模式下是 `AttributeError`，也就是**这一页根本打不开**。这一条
+        保证下面那些测试真的在覆盖那个分叉，而不是被某个恰好有这个属性的
+        假源蒙混过去。
+        """
+        assert not hasattr(real_source, "config")
+        assert not hasattr(real_source, "codes")
+
+    def test_the_page_builds_at_all(self, real_source):
+        data = build_browse(self._real_spec(), "600519")
+        assert data.is_real
+        assert data.n_bars == len(self._GAP_DAYS)
+        assert len(data.suspended) > 0, "这份数据里确实缺了一周"
+
+    def test_the_limit_comes_from_the_instrument_not_a_generator(self, real_source):
+        """★ 幅度取自标的代码，不取自生成器配置——真实源**没有**配置可读。
+
+        把 `Instrument.from_code(code)` 换回 `source.config.limit_pct`，
+        `test_the_page_builds_at_all` 会以 `AttributeError` 变红。
+        """
+        data = build_browse(self._real_spec(), "600519")
+        assert data.limit_pct == Instrument.from_code("600519").limit_pct
+        assert data.limit_pct == 0.10
+        assert data.limit_rule_text() == "涨跌停 ±10%"
+
+    def test_a_gap_is_not_reported_as_a_suspension(self, real_source):
+        """★ 真实模式下**不下"停牌"结论**。
+
+        同一个缺口可能是真停牌、可能还没上市、也可能只是通道那天没拿到。
+        在合成数据里"日历减 frame"只有一种成因，所以那里可以叫停牌；真实
+        数据里这么叫就是把一个猜测写成事实。所以：
+        计数行、图例、明细表三处**同时**换说法，而且**一处都不许留下
+        「停牌」**（留下任何一处都意味着屏幕上自相矛盾）。
+        """
+        data = build_browse(self._real_spec(), "600519")
+
+        assert data.gap_label == "数据缺口"
+        assert "数据缺口" in data.counts_text()
+        assert "停牌" not in data.counts_text()
+        assert data.mark_labels() == {"suspended": "数据缺口"}
+
+        rows = data.mark_rows()
+        gaps = [row for row in rows if row["类别"] != "一字板"]
+        assert gaps, "缺口的明细行必须真的存在——否则这条测试是空的"
+        assert all(row["类别"] == "数据缺口" for row in gaps)
+        assert any("成因未知" in row["说明"] for row in gaps), (
+            "说明里必须写明成因未知，不能只换个名字"
+        )
+
+    def test_the_marks_still_line_up_with_the_gaps(self, real_source):
+        """换说法**不改判据**：缺口天数与图上标记仍然一一对应。"""
+        data = build_browse(self._real_spec(), "600519")
+        positions = data.marks_for_chart()["suspended"]
+        assert len(positions) == len(data.suspended)
+        assert sorted(positions) == sorted(data.x_of(data.suspended))
+
+    def test_the_self_check_is_silent_for_real_data(self, real_source):
+        """★ 真实模式下不做"一个涨跌停标记都没有"那条自检。
+
+        它的前提是"合成器一定会造涨跌停"；真实行情里一只宽基 ETF 一年真的
+        可以一天板都没有。那时报警就是对着健康数据大喊大叫——正是
+        `mark_self_check` 自己 docstring 里说要防的那种检查。
+        """
+        data = build_browse(self._real_spec(), "600519")
+        assert len(data.one_word) == 0 and len(data.at_limit) == 0
+        assert data.self_check is None
+
+    def test_the_notes_say_the_gap_may_not_be_a_suspension(self, real_source):
+        data = build_browse(self._real_spec(), "600519")
+        assert any("成因未知" in note or "停牌" in note for note in data.notes)
+
+    @pytest.mark.parametrize("bad", ["沪深300ETF", "60051", ""])
+    def test_a_name_that_the_channel_cannot_take_is_refused_here(
+        self, real_source, bad, monkeypatch
+    ):
+        """★ 浏览模式**不走 `_preflight`**，所以这条校验必须在 `build_browse` 里。
+
+        中文简称只在合成模式里有意义；真实通道要 6 位数字。放过它的话，
+        错误会一路走到 `web_source._secid` 才炸，报出来的是给开发者看的
+        前缀规则说明。
+        """
+        with pytest.raises(ConfigError, match="6 位"):
+            build_browse(self._real_spec(codes=(bad,) if bad else ()), bad)
+
+    def test_the_synthetic_page_is_unchanged(self):
+        """★ 分叉不能把默认那条路带偏：合成模式照旧说「停牌」。"""
+        data = _browse()
+        assert not data.is_real
+        assert data.gap_label == "停牌"
+        assert "停牌" in data.counts_text()
+        assert data.mark_labels() == {}
 
 
 # ------------------------------------------------------------------ 自检与展示

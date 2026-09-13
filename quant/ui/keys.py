@@ -35,6 +35,9 @@ __all__ = [
     "CODES", "STRATEGY", "START", "END", "CASH", "BENCHMARK",
     "COST", "FILL", "JITTER", "GAPS", "LIMITS", "ZERO_VOLUME",
     "SEED", "WARMUP", "RUN", "MODE",
+    # 控件键 · 真实行情
+    "SOURCE", "REAL_CODES", "REAL_BENCHMARK", "CACHE_CLEAR",
+    "REAL_SEARCH", "REAL_SEARCH_RUN", "real_search_hit_key",
     # 控件键 · 数据浏览
     "BROWSE_CODE",
     # 控件键 · 扫描
@@ -42,10 +45,16 @@ __all__ = [
     "SWEEP_METRIC",
     # 状态键（非控件）
     "OUTCOME", "RESULT_KEY", "FAILURE", "SWEEP_RESULT", "PENDING_LOAD",
-    "BROWSE_TARGET",
+    "BROWSE_TARGET", "SOURCE_SEEN", "REAL_SEARCH_HITS",
 ]
 
 PREFIX = "q_"
+
+#: ★ 真实模式的代码/基准用**独立的 key**（`REAL_CODES` / `REAL_BENCHMARK`），
+#: 不复用 `CODES` / `BENCHMARK`：同一个 key 上换控件类型（multiselect ↔
+#: text_input）时，Streamlit 会拿着上一个类型存下的值去初始化新控件，而
+#: `"600519, 000001"` 这种字符串喂给 multiselect 的默认值会直接抛异常。
+#: 两者是不同的东西，就该有不同的 key。
 
 
 def global_key(name: str) -> str:
@@ -108,6 +117,29 @@ RUN = global_key("run")
 #: 模式开关。**是控件键**——「载入」要把它切回单次回测。
 MODE = global_key("mode")
 
+# --------------------------------------------------------- 控件键 · 真实行情
+
+#: 数据源开关（合成 / 真实）。
+SOURCE = global_key("source")
+#: 真实模式的代码文本框与基准文本框。见模块顶部关于"换控件类型"的注释。
+REAL_CODES = global_key("real_codes")
+REAL_BENCHMARK = global_key("real_benchmark")
+#: 「清空行情缓存」按钮。
+CACHE_CLEAR = global_key("cache_clear")
+
+#: 「按名字搜索」的输入框与按钮。真实通道**取数**只认代码，名字要靠 suggest
+#: 接口查——这两件东西就是那条路的入口。
+REAL_SEARCH = global_key("real_search")
+REAL_SEARCH_RUN = global_key("real_search_run")
+#: 候选按钮的 key 前缀。一个命中一个按钮，所以 key 里必须含代码；否则两个
+#: 候选会撞成同一个 key，Streamlit 直接抛 `StreamlitDuplicateElementKey`。
+REAL_SEARCH_HIT = global_key("real_search_hit")
+
+
+def real_search_hit_key(code: str) -> str:
+    """某个候选标的的按钮 key：`q_real_search_hit_<code>`。"""
+    return f"{REAL_SEARCH_HIT}_{code}"
+
 # --------------------------------------------------------- 控件键 · 数据浏览
 
 #: 数据浏览看哪一只标的。
@@ -156,3 +188,18 @@ PENDING_LOAD = global_key("pending_load")
 #: 它必须能跨模式活下来：切到参数扫描再切回来，用户期待的还是刚才那只。
 #: 控件键做不到这件事（不渲染就被清理），所以值单独存一份。
 BROWSE_TARGET = global_key("browse_target")
+
+#: 上一次搜索的 `{"query": ..., "hits": [...]}`。**非控件键**。
+#:
+#: ★ 为什么要存下来而不是当场渲染：Streamlit 每次交互都重跑整个脚本，点了
+#: 一个候选之后要重跑一次才轮到「把代码写进代码框」，那一轮里输入框还是
+#: 原来那几个字——不存的话候选列表会当场消失，用户点了个空。
+#:
+#: ★ 也不能只存 `hits`：还要能区分"搜过了但没匹配"和"还没搜过"。前者要给出
+#: 一句「没有匹配」，后者什么都不该显示。
+REAL_SEARCH_HITS = global_key("real_search_hits")
+
+#: 上一次渲染时数据源是哪个。**非控件键**——`SOURCE` 自己就是那个 radio，
+#: 而我们要的是"**这一轮刚刚切过去**"这个事件（切换时把结束日自动拨到最近
+#: 已收盘交易日）。记在控件键上读不出"变化"，只能另存一份。
+SOURCE_SEEN = global_key("source_seen")

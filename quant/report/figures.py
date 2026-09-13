@@ -302,6 +302,7 @@ def kline_figure(
     volumes: Sequence[float],
     ma: Mapping[int, Sequence[float]] = {},
     marks: Mapping[str, Sequence[int]] = {},
+    mark_labels: Mapping[str, str] = {},
     title: str | None = None,
     empty_note: str | None = None,
 ) -> Figure:
@@ -324,6 +325,10 @@ def kline_figure(
       ——它是按有行情的 bar 算的，跨缺口直接连过去（见 `BrowseData.ma`）。
     * `marks` —— 类别 → **格子下标**。键必须是 `MARK_STYLES` 里的 `key`；
       未知的键和越界的下标都**直接抛**，因为它们唯一的下场是"静默不画"。
+    * `mark_labels` —— 类别 → **图例上换一个说法**。只改文字，不改画法。
+      `MARK_STYLES` 的 `label` 是**合成数据**的口径（「停牌」是"日历减
+      frame"推出来的）；真实行情里同一类缺口未必是停牌，把图例说死就是
+      在替数据下结论。数据源比这里更清楚该怎么说，所以由调用方传。
 
     ★ **不画涨跌停价位线。** 那需要前收盘价，而前收盘是分析的输入、不是画图的
     输入；把它塞进来等于在这里重算一遍判定。涨跌停的事实由标记表达。
@@ -376,7 +381,7 @@ def kline_figure(
         _draw_candles(ax, bar_x, o, h, low, c)
         _draw_volume(axv, bar_x, v, up=c >= o)
         _draw_ma(ax, bar_x, ma)
-        _draw_marks(ax, axv, marks, len(slots))
+        _draw_marks(ax, axv, marks, len(slots), mark_labels)
         _fit_price_lim(ax, h, low)
         volume_bounds = _span(v)
         axv.set_ylim(0.0, volume_bounds[1] * 1.1 if volume_bounds and volume_bounds[1] > 0 else 1.0)
@@ -481,11 +486,23 @@ def _draw_ma(ax, bar_x, ma: Mapping[int, Sequence[float]]) -> None:
                 label=f"MA{window}", zorder=4)
 
 
-def _draw_marks(ax, axv, marks: Mapping[str, Sequence[int]], n_slots: int) -> None:
+def _draw_marks(
+    ax, axv,
+    marks: Mapping[str, Sequence[int]],
+    n_slots: int,
+    labels: Mapping[str, str] = {},
+) -> None:
     unknown = sorted(set(marks) - set(_MARK_BY_KEY))
     if unknown:
         raise ValueError(
             f"未知的标记类别 {unknown}，可选：{sorted(_MARK_BY_KEY)}"
+        )
+    # ★ 图例文字按 `labels` 覆盖，但**类别键本身**不跟着改：`marks` 的键是
+    #   `MARK_STYLES` 的定义，改它等于让同一天的标记有两种叫法。
+    unknown_labels = sorted(set(labels) - set(_MARK_BY_KEY))
+    if unknown_labels:
+        raise ValueError(
+            f"未知的标记类别 {unknown_labels}，可选：{sorted(_MARK_BY_KEY)}"
         )
 
     for style in MARK_STYLES:
@@ -500,7 +517,7 @@ def _draw_marks(ax, axv, marks: Mapping[str, Sequence[int]], n_slots: int) -> No
             transform=target.get_xaxis_transform(),
             marker=style.marker, ls="none", ms=style.size,
             mfc=style.color if style.filled else "none",
-            mec=style.color, label=style.label, zorder=6,
+            mec=style.color, label=labels.get(style.key, style.label), zorder=6,
         )
 
 

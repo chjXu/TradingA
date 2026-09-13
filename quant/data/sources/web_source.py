@@ -1,0 +1,572 @@
+"""真实行情数据源：走公开行情接口，**只用标准库**（urllib + json）。
+
+为什么不直接用 qstock
+---------------------
+`qstock/stock/ths_em_pool.py:15` 在**模块级**调用 `latest_trade_date()`，也就是
+说 `import qstock` 这一件事本身就会向 `push2.eastmoney.com` 发一次请求。
+本机实测（2026-09-13）东财的行情域名已经被拒（连接 0.1 秒被 RST），于是
+`import qstock` 直接抛 `ConnectionError`——**连 import 都过不去**，更别说取数。
+所以真实行情这条路上，qstock 在这台机器上暂时不是一个选项（见 `qstock_source.py`
+的实测记录）。这个模块提供的是不依赖任何 SDK 的那条路。
+
+三个通道的实测差异（2026-09-13 逐条跑过）
+-----------------------------------------
+===================  ==================  =========  ==================  ==============
+通道                 域名可用性          复权        任意起止区间        单次上限
+===================  ==================  =========  ==================  ==============
+东财 `push2his`      ✗ 0.1s 被拒         前/后/无    ✅                  —
+东财 `push2delay`    ✅ 200 但**不给 K 线**（`klines` 为空数组）
+腾讯 `ifzq`          ✅                  前/后/无    ✅                  ≈640 根
+新浪 `getKLineData`  ✅                  只有不复权  ✗（只有 datalen）   ≤1023 根
+===================  ==================  =========  ==================  ==============
+
+（东财 `1.push2his` / `7.push2his` 分片域名同样被拒。`quote.eastmoney.com`
+和 `datacenter-web.eastmoney.com` 是通的——**被拦的是行情域名，不是这台机器没网**。）
+
+★ 两个通道的字段顺序**不一样**，且弄反了不会报错
+--------------------------------------------------
+2024-12-18 贵州茅台，同一天两个通道：
+
+* 腾讯 `['2024-12-18', '1557.970', '1571.500', '1577.000', '1547.100', '41162.000']`
+  列序是 `date, open, **close**, high, low` —— **不是 OHLC**。
+* 新浪 `{'open': '1557.970', 'high': '1577.000', 'low': '1547.100', 'close': '1571.500'}`
+  列序是标准 OHLC。
+
+按 OHLC 读腾讯的返回值，会把开盘与收盘、最高与最低全部对调，而**两边都不报错**、
+画出来的 K 线还是一根像模像样的蜡烛。`tests/test_data_web_source.py` 里用这一对
+**同一天的真实返回值**做成成对夹具钉死它。
+
+★ 成交量单位也不一样：腾讯是**手**（41162），新浪是**股**（4116226）——实测比值
+100.0（手是整数，4,116,200 与 4,116,226 的差是取整）。本模块统一换算成**股**，
+这样两个通道的同一根 bar 可以直接逐位比对，也免得下游拿两个量纲去比。
+"""
+
+from __future__ import annotations
+
+import json
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable, Mapping, NoReturn, Sequence
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+import pandas as pd
+
+from ...exceptions import DataError, DataSourceUnavailable, NoDataError
+from ...utils import normalize_date
+from ..base import DataSource, standardize_bars
+
+__all__ = ["HttpQuoteSource", "QuoteTransport", "SinaTransport", "TencentTransport",
+           "SearchHit", "is_quote_code", "search_instruments"]
+
+#: 行情接口对 UA 挑剔：默认的 `Python-urllib/3.14` 会被拒。这不是伪装，
+#: 是不少接口用 UA 做第一道拦截，缺了它连 403 都拿不到、只有一个空响应。
+_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) quant-backtest/0.1"
+_DEFAULT_TIMEOUT = 12.0
+
+#: 腾讯的成交量单位是手。换算成股是为了与新浪（股）可直接比对。
+_LOTS_PER_HAND = 100
+
+#: `fetch_json(url, params, timeout) -> 解析好的 JSON`。
+#: 这是整个模块**唯一**碰网络的地方，也是测试的注入点：测试传一个假函数进来，
+#: 既不联网也不需要 requests。
+Fetcher = Callable[[str, Mapping[str, Any], float], Any]
+
+
+def _http_raw(url: str, params: Mapping[str, Any], timeout: float = _DEFAULT_TIMEOUT) -> bytes:
+    """发一次 GET，返回**原始响应体**。失败一律抛 `DataSourceUnavailable`。
+
+    ★ 失败**绝不能**变成 `NoDataError`：`DataPortal` 只吞 `NoDataError`
+    （`portal.py:150-160`，语义是"这只标的尚未上市"）。网络故障若被翻译成
+    它，那只标的会**从回测里静默消失**——净值少了一条线，界面一字不报。
+    """
+    query = urlencode({k: v for k, v in params.items() if v is not None})
+    request = Request(f"{url}?{query}", headers={"User-Agent": _USER_AGENT})
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return response.read()
+    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        raise DataSourceUnavailable(
+            f"请求 {url} 失败：{type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _decode(raw: bytes) -> str:
+    """两家通道的编码不保证一致（腾讯行情是 GBK），先 utf-8 再 gbk。
+
+    比 `errors="replace"` 好：后者会"成功"解出一串乱码名字，而乱码名字
+    在界面上看着像一只真标的。
+    """
+    for encoding in ("utf-8", "gbk"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError as exc:
+            last = exc
+    raise DataError(f"响应既不是 utf-8 也不是 gbk：{last}") from last
+
+
+def _http_json(url: str, params: Mapping[str, Any], timeout: float = _DEFAULT_TIMEOUT) -> Any:
+    """默认取数实现：标准库 urllib。失败一律抛 `DataSourceUnavailable`。"""
+    raw = _http_raw(url, params, timeout)
+
+    last: Exception | None = None
+    for encoding in ("utf-8", "gbk"):
+        # 这里**不**复用 `_decode`：解码与 json 解析要放在同一个 try 里一起
+        # 重试——`_decode` 认了 utf-8 而 JSON 解不出时，还是得回退 gbk。
+        try:
+            return json.loads(raw.decode(encoding))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            last = exc
+    raise DataError(f"{url} 的响应无法解析为 JSON：{last}") from last
+
+
+def _secid(code: str) -> str:
+    """`'600519'` → `'sh600519'`。已经带前缀的原样返回。
+
+    ★ 代码段有**真实歧义**：`000001` 既是深市股票（平安银行）也是沪市指数
+    （上证指数），`000300` 是沪深300指数而深市没有这只股票。规则猜不出来，
+    所以指数请**显式带前缀**传 `'sh000300'`；不带的按首位数字当股票处理，
+    猜错了会得到一个 `NoDataError`（而不是默默画出另一只标的的行情）。
+
+    手敲代码容易踩这个歧义，`search_instruments` 给的是**带前缀**的那一个，
+    所以"搜出来的代码"永远比"凭记忆敲的代码"可靠。
+    """
+    text = str(code).strip().lower()
+    if text[:2] in ("sh", "sz", "bj"):
+        return text
+    if not (len(text) == 6 and text.isdigit()):
+        raise DataError(
+            f"{code!r} 不是 6 位数字代码。真实行情通道**取数**只认代码"
+            "（合成数据源可以按名字取——名字是它自己造的）。"
+            "中文名先用 `search_instruments` 查成代码，或用 '510300' 这样的代码，"
+            "指数请显式带前缀，如 'sh000300'。"
+        )
+    if text.startswith("920"):          # 北交所新代码段，首位是 9 但不是沪市
+        return "bj" + text
+    head = text[0]
+    if head in "569":                   # 沪市：60/68 股票、51x/56x/58x ETF、90x B 股
+        return "sh" + text
+    if head in "0123":                  # 深市：00/30 股票、12x 转债、15x/16x ETF、39 指数
+        return "sz" + text
+    if head in "48":                    # 北交所：43/83/87/88
+        return "bj" + text
+    raise DataError(f"认不出 {code!r} 属于哪个市场（首位是 {head!r}）。")
+
+
+def is_quote_code(code: str) -> bool:
+    """这个字符串是不是真实行情通道取得到的代码。
+
+    界面用它做即时提示。**规则只有一处**——就是上面的 `_secid`，这里不重抄
+    一遍前缀表，否则两边迟早会各说各话。
+
+    ★ 中文简称（旧代码大量使用的 `'沪深300ETF'`）在这里仍然是 `False`：这个
+    函数判的是"**取数**认不认"。名字走的是另一条路——先用
+    `search_instruments` 换成代码，再回到这里。
+    """
+    try:
+        _secid(code)
+    except DataError:
+        return False
+    return True
+
+
+def _clamp_range(frame: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    """只留 `[start, end]` 内的行。两个通道都可能给多。"""
+    return frame[(frame["date"] >= start) & (frame["date"] <= end)]
+
+
+# --------------------------------------------------------------------------- 通道
+
+
+class QuoteTransport(ABC):
+    """一个行情通道。注入点就是它——测试传一个假的进来，全程不联网。
+
+    `fetch` 返回的表**不需要**是标准形态（列名可以是通道自己的），
+    规整交给 `standardize_bars` 收口；但 `date` 必须是可解析的日期、
+    `open/high/low/close/volume` 必须齐全且是同一套语义——★ 列序
+    最容易在这里弄错，且弄错了不会报错（见模块顶部）。
+    """
+
+    name: str = "unknown"
+
+    @abstractmethod
+    def supports(self, fqt: int) -> bool:
+        """这个通道给不给得了 `fqt`（0 不复权 / 1 前复权 / 2 后复权）。"""
+
+    @abstractmethod
+    def fetch(self, code: str, start, end, fqt: int = 1) -> pd.DataFrame:
+        """取 `[start, end]` 的日线。空 → `NoDataError`；通道不通 → `DataSourceUnavailable`。"""
+
+
+class TencentTransport(QuoteTransport):
+    """腾讯行情通道。★ 本机实测**唯一**同时给「前复权 + 任意起止区间」的通道。
+
+    业务上这一点很要紧：跨分红送股的区间如果只有不复权价，除权日那根跳空会被
+    回测当成真实跌幅，策略会在那天"看到"一个并不存在的下跌。
+    """
+
+    name = "腾讯"
+
+    url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+    #: 单次请求的根数。实测：请求 700 会**真的给 700**，请求 1000 / 2000 会被
+    #: **悄悄**截回 640（没有报错、没有提示）。所以固定按 640 分页，不去试探上限
+    #: ——那条边界的行为不可靠，而少给了不会响。
+    page_rows = 640
+    #: 分页的圈数上限。按 640 根/圈算，够 1000 年日线；只是为了不让任何意外
+    #: （比如通道开始"永远返回同一页"）变成一个死循环。
+    max_pages = 400
+
+    #: fqt → (请求里的复权后缀, 响应里的节点名)。两处**不同名**：请求是
+    #: `qfq`，响应回来的是 `qfqday`。写成一个字典而不是两处 if，是为了让
+    #: "新增一种复权"只有一个地方要改。0 的请求后缀是空串——接口用"没有后缀"
+    #: 表示不复权，而不是 `none`。
+    _FQ = {0: ("", "day"), 1: ("qfq", "qfqday"), 2: ("hfq", "hfqday")}
+
+    def __init__(self, fetch_json: Fetcher | None = None, timeout: float = _DEFAULT_TIMEOUT):
+        self._fetch = fetch_json or _http_json
+        self._timeout = timeout
+
+    def supports(self, fqt: int) -> bool:
+        return int(fqt) in self._FQ
+
+    def fetch(self, code: str, start, end, fqt: int = 1) -> pd.DataFrame:
+        if not self.supports(fqt):
+            raise DataError(f"{self.name}通道不支持 fqt={fqt}（可选 0 不复权 / 1 前复权 / 2 后复权）")
+        suffix, node_key = self._FQ[int(fqt)]
+        secid = _secid(code)
+        start_ts, end_ts = normalize_date(start), normalize_date(end)
+
+        # 返回的是**区间末尾**的连续 N 根，所以往前翻页：把 end 挪到上一页
+        # 首根的前一天。实测 end=2022-05-17 时精确回到 2022-05-17 收尾。
+        pages: list[list[list]] = []
+        cursor = end_ts
+        for _ in range(self.max_pages):
+            rows = self._page(secid, start_ts, cursor, suffix, node_key)
+            if not rows:
+                break
+            pages.append(rows)
+            first = normalize_date(rows[0][0])
+            if first <= start_ts:
+                break
+            cursor = first - pd.Timedelta(days=1)
+        if not pages:
+            raise NoDataError(f"{self.name}通道在 {start}~{end} 没有 {code} 的行情")
+
+        return self._parse([row for page in pages for row in page], code, start_ts, end_ts)
+
+    def _page(self, secid, start: pd.Timestamp, end: pd.Timestamp,
+              suffix: str, node_key: str) -> list:
+        payload = self._fetch(
+            self.url,
+            {"param": f"{secid},day,{start:%Y-%m-%d},{end:%Y-%m-%d},{self.page_rows},{suffix}"},
+            self._timeout,
+        )
+        node = ((payload or {}).get("data") or {}).get(secid) or {}
+        return list(node.get(node_key) or [])
+
+    @staticmethod
+    def _parse(rows: Sequence, code: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+        records = []
+        for row in rows:
+            # 正常的行是 6 个字段；偶尔会多一个 dict（除权除息信息，例如
+            # `{'cqr': '2024-12-20', 'FHcontent': '10派238.82元'}`）。取前 6 个。
+            if not isinstance(row, (list, tuple)) or len(row) < 6:
+                continue
+            records.append({
+                "date": normalize_date(row[0]),
+                "open": float(row[1]),
+                # ★ 第 2 列是**收盘**，第 3 列才是最高。见模块顶部实测。
+                "close": float(row[2]),
+                "high": float(row[3]),
+                "low": float(row[4]),
+                "volume": float(row[5]) * _LOTS_PER_HAND,
+            })
+        if not records:
+            raise NoDataError(f"腾讯通道返回的 {code} 行情为空或格式无法识别")
+        frame = pd.DataFrame.from_records(records)
+        frame = _clamp_range(frame, start, end)
+        # ★ 翻页是**从后往前**取的（先要区间末尾那一页），所以把几页拼起来是
+        #   **倒序**的。不在这里排一次，交给下游的就是一张时间倒流的表——
+        #   `standardize_bars` 确实会排序，但通道层的输出不该指望下游替它收拾：
+        #   任何直接用通道返回值的地方都会踩到（这一条是被分页测试抓出来的）。
+        frame = frame.sort_values("date").drop_duplicates("date", keep="last")
+        return frame.reset_index(drop=True)
+
+
+class SinaTransport(QuoteTransport):
+    """新浪行情通道：**只有不复权价**，单次最多约 1023 根，作为兜底。
+
+    它存在的理由只有一个：腾讯那条路不通时，至少还能看到真实的价格与成交量。
+    代价要写在使用者看得见的地方——不复权价在除权日会有一个真实存在的跳空，
+    那不是行情，是分红。
+    """
+
+    name = "新浪"
+
+    url = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
+    #: 实测：一次最多给 1023 根（`datalen` 再大也只有这些）。
+    max_rows = 1023
+
+    def __init__(self, fetch_json: Fetcher | None = None, timeout: float = _DEFAULT_TIMEOUT):
+        self._fetch = fetch_json or _http_json
+        self._timeout = timeout
+
+    def supports(self, fqt: int) -> bool:
+        return int(fqt) == 0
+
+    def fetch(self, code: str, start, end, fqt: int = 1) -> pd.DataFrame:
+        if not self.supports(fqt):
+            raise DataSourceUnavailable(
+                f"{self.name}通道只有**不复权**价（fqt=0），给不了 fqt={fqt}。"
+                "要复权请用腾讯通道。"
+            )
+        symbol = _secid(code)
+        start_ts, end_ts = normalize_date(start), normalize_date(end)
+        # ★ 接口**没有起止日期**，只认"最近 N 根"——它给的是"到今天为止的最后
+        #   N 根"。所以 N 必须按 start 到**今天**来估，不能按 start→end：
+        #   实测请求 2024-12-16~2024-12-20 时，按窗口估出 22 根，拿回来的却是
+        #   最近的 22 根（2026 年的），裁完一个字都不剩 → 报 NoDataError，
+        #   而请求的窗口**明明有数据**。这个 bug 是联网冒烟测试抓出来的，
+        #   离线夹具当时给的是固定几行，看不出来。
+        today = pd.Timestamp.today().normalize()
+        span = max(int((today - start_ts).days * 5 / 7) + 20, 1)
+        payload = self._fetch(
+            self.url,
+            {"symbol": symbol, "scale": 240, "ma": "no",
+             "datalen": min(span, self.max_rows)},
+            self._timeout,
+        )
+        if not isinstance(payload, list) or not payload:
+            raise NoDataError(f"{self.name}通道在 {start}~{end} 没有 {code} 的行情")
+
+        frame = pd.DataFrame(payload)
+        missing = [c for c in ("day", "open", "high", "low", "close", "volume") if c not in frame.columns]
+        if missing:
+            raise DataError(f"{self.name}通道返回的字段缺少 {missing}，实际为 {list(frame.columns)}")
+        frame = frame.rename(columns={"day": "date"})
+        frame["date"] = [normalize_date(v) for v in frame["date"]]
+        for col in ("open", "high", "low", "close", "volume"):
+            frame[col] = pd.to_numeric(frame[col], errors="coerce")
+        # 新浪的成交量本来就是**股**，不换算——换算过的和没换算的混在一起，
+        # 正是那种"看着都对"的静默错误。
+        return _clamp_range(frame[["date", "open", "high", "low", "close", "volume"]],
+                            start_ts, end_ts)
+
+
+# --------------------------------------------------------------------------- 数据源
+
+
+class HttpQuoteSource(DataSource):
+    """把上面的通道拼成一个可用的 `DataSource`，按顺序回退。
+
+    契约与别处一致，但有三条额外约束：
+
+    * **必须给 `start` 与 `end`**。合成数据源能"从上市那天开始"，真实行情没有
+      这个边界，无界请求等于把整个历史拉下来。
+    * 只支持日线（`freq='d'`）。周线/分钟线的接口行为没有实测过，不写没验证的代码。
+    * 通道回退**只回退到下一个通道**，绝不把失败翻译成 `NoDataError`
+      ——理由见 `_http_json` 的注释。
+    """
+
+    name = "http"
+
+    def __init__(self, transports: Iterable[QuoteTransport] | None = None, *,
+                 fetch_json: Fetcher | None = None, timeout: float = _DEFAULT_TIMEOUT):
+        #: 顺序即优先级。腾讯在前：它给前复权，而回测要的正是复权价。
+        #: 传 `fetch_json` 时两个通道共用它——测试只需要注入一次。
+        if transports is None:
+            transports = (TencentTransport(fetch_json, timeout), SinaTransport(fetch_json, timeout))
+        self.transports = tuple(transports)
+        if not self.transports:
+            raise ValueError("至少要有一个行情通道")
+        #: 上一次取数真正用到的通道名，以及需要告诉用户的话（例如"区间被截断了"）。
+        self.last_transport: str | None = None
+        self.notes: list[str] = []
+
+    def get_bars(self, code: str, start=None, end=None, freq: str = "d", fqt: int = 1) -> pd.DataFrame:
+        if freq != "d":
+            raise NotImplementedError(
+                f"真实行情源目前只支持日线（freq='d'），收到 {freq!r}。"
+                "周线与分钟线的接口行为没有实测过。"
+            )
+        if start is None or end is None:
+            raise DataError(
+                "真实行情源必须同时给出 start 与 end——它没有「上市那天」这种自然边界，"
+                "无界请求等于把整个历史拉下来。"
+            )
+        start_ts, end_ts = normalize_date(start), normalize_date(end)
+        if start_ts > end_ts:
+            raise DataError(f"起始日期 {start_ts:%Y-%m-%d} 晚于结束日期 {end_ts:%Y-%m-%d}。")
+
+        fqt = int(fqt)
+        self.last_transport = None
+        self.notes = []
+        failures: list[tuple[str, Exception]] = []
+        for transport in self.transports:
+            try:
+                raw = transport.fetch(code, start_ts, end_ts, fqt=fqt)
+                bars = standardize_bars(raw, code)
+            except NoDataError as exc:
+                failures.append((transport.name, exc))
+                continue
+            except (DataSourceUnavailable, DataError) as exc:
+                # 通道不通 / 数据坏了：换下一个通道，但**记住**原因，
+                # 全都失败时要把这些原因原样报给用户。
+                failures.append((transport.name, exc))
+                continue
+
+            bars = bars.loc[start_ts:end_ts]
+            if len(bars) == 0:
+                failures.append((transport.name, NoDataError(f"{transport.name}通道没给出 {start_ts:%Y-%m-%d} 之后的行情")))
+                continue
+
+            self.last_transport = transport.name
+            if bars.index[0] > start_ts:
+                # 通道有能力上限（新浪 1023 根），拿不到更早的数据时**要说出来**：
+                # 否则用户以为回测跑了五年，其实只有四年。
+                self.notes.append(
+                    f"{transport.name}通道只能取到 {bars.index[0]:%Y-%m-%d} 及之后的数据，"
+                    f"你请求的起点 {start_ts:%Y-%m-%d} 更早。回测区间被前面截掉了一截。"
+                )
+            return bars
+
+        _raise_all_failed(code, failures)
+
+    def __repr__(self) -> str:
+        return f"HttpQuoteSource({[t.name for t in self.transports]})"
+
+
+def _raise_all_failed(code: str, failures: Sequence[tuple[str, Exception]]) -> NoReturn:
+    """所有通道都失败时，抛**最说明问题的那一个**。
+
+    全是 `NoDataError`（都返回空）→ 抛 `NoDataError`；只要有一个是硬故障
+    （通道不通、响应无法解析），就抛它——那才是用户要修的东西。消息里带上
+    全部通道的原因，免得用户换了个通道又撞一次。
+    """
+    detail = "；".join(f"{name}：{exc}" for name, exc in failures) or "没有任何通道"
+    hard = [(name, exc) for name, exc in failures if not isinstance(exc, NoDataError)]
+    if hard:
+        _, first = hard[0]
+        raise type(first)(f"{code} 取数失败。所有通道的结果——{detail}") from first
+    raise NoDataError(f"{code} 在所有通道里都没有行情——{detail}")
+
+
+# ------------------------------------------------------------------ 名字搜索
+
+#: `fetch_text(url, params, timeout) -> 响应文本`。与 `Fetcher` 分开：搜索接口
+#: 返回的不是 JSON，而是 `v_hint="..."` 这样一段 JS 赋值。测试注入点同样是它。
+TextFetcher = Callable[[str, Mapping[str, Any], float], str]
+
+#: 腾讯 suggest 接口。它返回 `市场~代码~名称~拼音~类型` 五段，条目之间用 `^`。
+#:
+#: ★ 为什么不用东财的 `searchapi`：实测**两个都通**（2026-09-13），但腾讯这个
+#: 与本模块的行情主通道同源——同一家一旦通就一起通、一起不通，运维上只有
+#: 一个变量。东财的行情域名在本机是被拒的（见模块顶部那张表），把搜索挂在
+#: 它身上会出现"搜索能用、取数不能用"这种更难解释的状态。
+_SEARCH_URL = "https://smartbox.gtimg.cn/s3/"
+
+#: 类型代号 → 人话。**认不出来就原样显示代号**，不猜：这张表漏了一个类型，
+#: 显示成 `QZ` 只是不好看，而"猜成股票"会让用户按错误的手续费规则去读结果。
+_KINDS = {
+    "ZS": "指数",
+    "ETF": "ETF",
+    "LOF": "LOF",
+    "GP": "股票",
+    "GP-A": "股票",          # 实测：A 股就是 `GP-A`，不是裸的 `GP`
+    "GP-B": "股票",
+    "ZQ": "债券",
+    "QZ": "权证",
+    "FJ": "分级",
+}
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    """一条搜索命中。`code` 已经是**本模块认的代码形式**（见 `_quote_code`）。"""
+
+    code: str
+    name: str
+    kind: str
+    market: str
+
+    @property
+    def label(self) -> str:
+        """侧栏上那一行。**代码在前**——用户最终要往代码框里填的就是它。"""
+        return f"{self.code} · {self.name} · {self.kind}"
+
+
+def _quote_code(market: str, code: str) -> str:
+    """搜索命中 → 取数通道认的代码形式。
+
+    ★ 能裸写就裸写（`510300`），**只在裸写会被读成另一个市场时**加前缀。
+    `000001` 裸着是深市平安银行，而上证指数也是 `000001`；`000300` 是沪深300
+    指数，深市没有这只股票。判据直接**复用 `_secid`**，不另抄一张前缀表——
+    抄一份就会在两处不一致时给出一个"搜索给的代码取不到数"的死结。
+    """
+    try:
+        if _secid(code) == market + code:
+            return code
+    except DataError:
+        pass
+    return market + code
+
+
+def _parse_hits(text: str, limit: int) -> list[SearchHit]:
+    """`v_hint="..."` → 命中列表。
+
+    ★ 格式是五段制，**段数不对的条目直接丢**，不去猜缺了哪一段：猜错一段的
+    后果是把拼音当成名称显示出来（看着像一串乱码名字，用户会以为通道坏了）。
+    """
+    prefix = "v_hint="
+    start = text.find(prefix)
+    if start < 0:
+        return []
+    body = text[start + len(prefix):].strip().strip(";").strip().strip('"')
+    if not body:
+        return []
+
+    hits: list[SearchHit] = []
+    for entry in body.split("^"):
+        parts = entry.split("~")
+        if len(parts) < 5:
+            continue
+        market, code, name, _pinyin, raw_kind = parts[0], parts[1], parts[2], parts[3], parts[4]
+        market = market.strip().lower()
+        code = code.strip()
+        if market not in ("sh", "sz", "bj") or not code:
+            continue
+        hits.append(SearchHit(
+            code=_quote_code(market, code), name=name.strip(), market=market,
+            kind=_KINDS.get(raw_kind.strip().upper(), raw_kind.strip().upper() or "?"),
+        ))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def search_instruments(
+    query: str,
+    *,
+    limit: int = 8,
+    fetch_text: TextFetcher | None = None,
+    timeout: float = _DEFAULT_TIMEOUT,
+) -> list[SearchHit]:
+    """按名字/拼音/代码搜标的 → 候选列表。**顺序即接口给的顺序**（相关度）。
+
+    这是"中文简称取不到"那个限制的解药：通道按名字取不了数，但能按名字
+    **查到代码**，之后一切照旧。
+
+    ★ 返回**列表**而不是某一个：`'沪深300ETF'` 在沪市和深市各有一只以上，
+    挑哪一只是用户的事，不是这里的事。静默取第一个的后果是屏幕上的代码和
+    他敲的名字对不上，而数字看着完全正常——正是本模块一直在防的那种失败。
+
+    空列表 = 确实没匹配（正常结果，不是错误）；通道不通 → `DataSourceUnavailable`。
+    """
+    text = (fetch_text or _http_text)(_SEARCH_URL, {"v": 2, "q": query, "t": "all"}, timeout)
+    return _parse_hits(text, limit)
+
+
+def _http_text(url: str, params: Mapping[str, Any], timeout: float = _DEFAULT_TIMEOUT) -> str:
+    """默认搜索实现：同一个 urllib，返回文本（搜索接口不是 JSON）。"""
+    return _decode(_http_raw(url, params, timeout))

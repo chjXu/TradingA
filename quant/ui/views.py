@@ -447,12 +447,24 @@ def _render_sweep_table(result: "sweep.SweepResult", on_load: LoadCell) -> None:
 #: 图下面那句口径说明。三件事都要写出来，因为**图上都看不出来**：
 #: 停牌是"日历减行情"推的（不是公告）、涨跌停是生成器的 10%（不是标的的
 #: 交易所规则）、均线数的是有行情的 bar（所以跨停牌不断开，看着像有数据）。
+#: 合成数据的口径说明。
 _BROWSE_CALIBER = (
     "口径：**停牌** = 交易日历上有、这份行情里没有（由数据推出来的，"
     "不是交易所公告）；**涨跌停**按合成器的 ±10% 判定，那是**生成规则**，"
     "不是标的自己的交易所规则——所以旁边还单独报了「回测里真拒单」的天数；"
     "**均线**按**有行情的 bar 数**算（与策略同口径），因此**跨停牌不会断开**："
     "那段空白只能靠蜡烛的缺失和停牌标记来看。"
+)
+
+#: 真实行情的口径说明。★ 和上面那份**必须分开**，不能共用一份：
+#: 「停牌」在合成数据里是生成器的一条确定规则，在真实行情里只是三种可能
+#: 成因之一。共用一份文案就等于把合成数据的结论搬到真实数据上。
+_BROWSE_CALIBER_REAL = (
+    "口径：**数据缺口** = 交易日历上有、这份行情里没有（**成因未知**："
+    "真停牌 / 还没上市 / 通道缺失——要确认得看交易所公告）；**涨跌停**按"
+    "**标的自己的**交易规则判定（`Instrument` 由代码推出），旁边单列的是"
+    "「回测里真拒单」的天数；**均线**按**有行情的 bar 数**算（与策略同口径），"
+    "因此**跨缺口不会断开**：那段空白只能靠蜡烛的缺失和缺口标记来看。"
 )
 
 
@@ -492,11 +504,12 @@ def render_browse(data: "browse.BrowseData") -> None:
         st.caption(f"ℹ️ {note}")
 
     st.pyplot(_kline_figure(data), clear_figure=True)
-    st.caption(_BROWSE_CALIBER)
+    st.caption(_BROWSE_CALIBER_REAL if data.is_real else _BROWSE_CALIBER)
 
-    with st.expander("标记明细 · 停牌按段、其余按天", expanded=False):
+    gap = data.gap_label
+    with st.expander(f"标记明细 · {gap}按段、其余按天", expanded=False):
         st.caption(
-            "**停牌合并成一段一行**（`区间` 是起→止，`交易日` 是段长），"
+            f"**{gap}合并成一段一行**（`区间` 是起→止，`交易日` 是段长），"
             "其余按天一行。逐行数出来的条数应该和上面那行计数对得上。"
         )
         st.dataframe(
@@ -504,6 +517,9 @@ def render_browse(data: "browse.BrowseData") -> None:
         )
 
     st.caption(
+        "数据是**现场抓取的真实行情**（前复权）。这一页只是让数据的样子"
+        "变得看得见，不是投资依据。"
+        if data.is_real else
         "数据是**现场生成的合成行情**。这一页只是让数据的麻烦变得看得见，"
         "不是投资依据。"
     )
@@ -530,5 +546,6 @@ def _kline_figure(data: "browse.BrowseData"):
         volumes=bars["volume"].to_numpy(),
         ma=dict(data.ma),
         marks=data.marks_for_chart(),
+        mark_labels=data.mark_labels(),
         title=f"{data.code} · {data.start:%Y-%m-%d} → {data.end:%Y-%m-%d}",
     )

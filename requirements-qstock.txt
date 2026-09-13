@@ -1,12 +1,38 @@
 # 可选数据源 —— 只有需要真实行情时才装。
 #
-# 注意：qstock 会拖进一条较重的依赖链
-#   pywencai -> ipykernel / pydash / fake-useragent
-#   py-mini-racer（2019 年的 V8 二进制，无新版本 wheel）
-#   func-timeout（仅 sdist）、PyExecJS（2018 年，仅 sdist）、jieba、jsonpath
-# 这些绝大多数只服务 qs.wencai()（问财自然语言选股），本框架按需求已删去该能力。
+# ★ 本机实测（2026-09-13，Python 3.14.7）：**装得动，但取不到数。**
+#   `pip install -r requirements-qstock.txt` 全程成功，4 个 sdist
+#   （func-timeout / jieba / jsonpath / PyExecJS）都就地构建通过；
+#   `py-mini-racer 0.6.0` 是 `py2.py3-none-win_amd64` 轮子（不是 C 扩展轮），
+#   3.14 上照装。（此前"py-mini-racer 没有新版本 wheel、qstock 装不动"的说法
+#   是错的，已更正。）
+#
+#   真正的问题在**取数**，不在安装：
+#     1. `import qstock` 自己就会联网 —— `qstock/stock/ths_em_pool.py:15` 在模块级
+#        调用 `latest_trade_date()`，走 `push2.eastmoney.com`。
+#     2. 本机东财的**行情**域名（`push2his` / `push2`，含 `1.` `7.` 分片）连接被拒：
+#        0.1 秒 RST（不是超时）。`push2delay` 返回 200 但 `klines` 是空数组。
+#        同一天 `quote.eastmoney.com`、`datacenter-web.eastmoney.com`、
+#        新浪与腾讯的行情接口都是通的 —— 被拦的是东财行情域名，不是本机没网。
+#   详见 `quant/data/sources/qstock_source.py` 顶部的逐条实测记录。
+#
+# 想用真实行情请改用 `quant.data.sources.HttpQuoteSource`：它只用标准库
+# （urllib + json），不依赖任何 SDK，本机实测可用（腾讯给前/后复权，
+# 新浪兜底不复权），走 `DataSource` 同一个接口。
+#
+# 依赖链（这些绝大多数只服务 `qs.wencai()` 问财自然语言选股，本框架已删去该能力）：
+#   pywencai -> ipykernel / pydash / fake-useragent / PyExecJS
+#   py-mini-racer（2019 年的 V8 二进制）、func-timeout（仅 sdist）、jieba、jsonpath
+#
 # quant 的其余部分不受影响：qstock 只作为 DataSource 的一个适配器存在，
-# 未安装时 import quant 与跑测试都不受影响（延迟导入）。
+# 未安装时 `import quant` 与全部离线测试都不受影响（`sources/__init__.py`
+# 里的 `__getattr__` 延迟导入）。
 -r requirements.txt
 
 qstock
+
+# ★ 必须显式声明：qstock 的 requires_dist 里**没有** backtrader，但它的
+#   `__init__` 会 import 自己的回测子包 —— 不装这个，`import qstock` 直接
+#   `ModuleNotFoundError: No module named 'backtrader'`。（旧的 requirment.txt
+#   里有 backtrader，所以这个坑在 refactor 时才露出来。）
+backtrader

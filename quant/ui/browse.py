@@ -50,7 +50,9 @@ from ..backtest.broker import limit_locked
 from ..data.calendar import TradingCalendar
 from ..data.instrument import Instrument
 from ..data.portal import DataPortal
+from ..data.sources.web_source import is_quote_code
 from ..exceptions import ConfigError
+from .presets import SOURCE_REAL, SOURCE_SYNTHETIC
 from .runner import RunSpec, build_source, check_window
 
 __all__ = [
@@ -140,8 +142,30 @@ class BrowseData:
     self_check: str | None
     #: 必须告诉用户、但不算问题的说明（歧义、口径）。
     notes: tuple[str, ...] = ()
+    #: 这份行情是哪来的（`SOURCE_SYNTHETIC` / `SOURCE_REAL`）。
+    #:
+    #: ★ 它**不是**给界面显示用的，而是决定 `suspended` 那一类该怎么说
+    #: （见 `gap_label`）。"日历减 frame"这个判据在真实数据里前提不成立，
+    #: 于是同一批日期集合在两种数据源下**是不同的东西**，名字也必须不同。
+    source: str = SOURCE_SYNTHETIC
 
     # ------------------------------------------------------------------ 派生
+
+    @property
+    def is_real(self) -> bool:
+        return self.source == SOURCE_REAL
+
+    @property
+    def gap_label(self) -> str:
+        """`suspended` 那一类的说法：计数行、图例、明细表**三处共用**。
+
+        ★ 合成数据里它是**停牌**——判据是"真日历上有、生成器造的 frame 里
+        没有"，而生成器只在停牌时整行不造。真实行情里同一批日期集合的成因
+        至少三种（真停牌 / 还没上市 / 通道那天就是没数据），从 frame 上分不
+        出来。所以真实模式只说「数据缺口」，把成因作为**未知**留给用户——
+        这正是 `browse.py` 文件头那条"宁可漏标，不可错标"。
+        """
+        return "数据缺口" if self.is_real else "停牌"
 
     @property
     def n_sessions(self) -> int:
@@ -202,7 +226,8 @@ class BrowseData:
         """
         return (
             f"区间内 {self.n_sessions} 个交易日 · 有行情 {self.n_bars} 天："
-            f"停牌 {len(self.suspended)} 天（{len(self.suspension_runs())} 段）· "
+            f"{self.gap_label} {len(self.suspended)} 天"
+            f"（{len(self.suspension_runs())} 段）· "
             f"一字板 {len(self.one_word)} 天"
             f"（{self.limit_rule_text()}，回测里真拒单 {len(self.locked)} 天）· "
             f"开盘贴板 {len(self.at_limit)} 天 · "
@@ -225,16 +250,30 @@ class BrowseData:
             "zero_volume": self.x_of(self.zero_volume),
         }
 
+    def mark_labels(self) -> dict[str, str]:
+        """`marks_for_chart()` 的键 → 图上该显示的说法。只给要改的那些。"""
+        if self.is_real:
+            return {"suspended": self.gap_label}
+        return {}
+
     def mark_rows(self) -> list[dict[str, Any]]:
         """标记明细表的行。停牌按段一行，其余按天一行（口径写在表头里）。"""
         rows: list[dict[str, Any]] = []
+
+        # 真实模式下**不下"停牌"结论**：同一个缺口可能是通道那天没数据，
+        # 而这句话会被用户当成交易所事实读。
+        gap_why = (
+            "整段没有行情（交易日历上有、这份行情里没有；"
+            "成因未知：停牌 / 未上市 / 通道缺失）"
+            if self.is_real else "整段没有行情（按交易日历判定）"
+        )
 
         for first, last, days in self.suspension_runs():
             span = (f"{first:%Y-%m-%d}" if days == 1
                     else f"{first:%Y-%m-%d} → {last:%Y-%m-%d}")
             rows.append({
-                "类别": "停牌", "区间": span, "交易日": days,
-                "说明": "整段没有行情（按交易日历判定）",
+                "类别": self.gap_label, "区间": span, "交易日": days,
+                "说明": gap_why,
             })
 
         for date in self.one_word:
@@ -253,7 +292,7 @@ class BrowseData:
         for date in self.at_limit:
             rows.append({
                 "类别": "开盘贴板", "区间": f"{date:%Y-%m-%d}", "交易日": 1,
-                "说明": f"开盘 {self._move(date):+.2%}（生成器按 ±10% 造板）",
+                "说明": f"开盘 {self._move(date):+.2%}（{self._limit_source_text()}）",
             })
 
         for date in self.zero_volume:
@@ -263,6 +302,18 @@ class BrowseData:
             })
 
         return rows
+
+    def _limit_source_text(self) -> str:
+        """「开盘贴板」这个幅度是**谁定的**。
+
+        ★ 合成模式下是**生成规则**（生成器一律按 ±10% 造板），与标的自己
+        的交易所规则无关——所以那句话必须说成"生成器按 ±10% 造板"，否则
+        用户会把它读成"这只票的涨跌停是 10%"。判据本身两种模式相同
+        （`_at_limit` 拿 `limit_pct` 双侧比），差的是这个幅度从哪来。
+        """
+        if self.is_real:
+            return f"贴着{self.limit_rule_text()}"
+        return "生成器按 ±10% 造板"
 
     def _move(self, date: pd.Timestamp) -> float:
         """开盘相对前收盘的涨跌幅。"""
@@ -295,7 +346,24 @@ def build_browse(spec: RunSpec, code: str) -> BrowseData:
     # `SyntheticSource` 里抛出来，`_browse_page` 接住并渲染。）
     check_window(spec.start, spec.end)
     source, _ = build_source(spec)
-    if code not in source.codes:
+    real = spec.source == SOURCE_REAL
+    if real:
+        # ★ 真实源**没有 `.codes`**（它懒到连有哪些标的都不知道）。
+        # 这里能查的只有"这个字符串形态上取不取得到"——真正的判据是网络，
+        # 而那件事由 `DataPortal` 那次取数去做（失败会抛
+        # `DataSourceUnavailable`，由 `_browse_page` 变成一句话）。
+        #
+        # ★ 浏览模式**不走 `runner._preflight`**（它不需要策略参数），所以
+        # 这条格式校验必须在**这里**再做一遍，否则中文简称会一路走到
+        # `web_source._secid` 才炸，报出来的话是给开发者看的。
+        if not is_quote_code(code):
+            raise ConfigError(
+                f"{code!r} 不是真实通道取得到的代码——真实模式只认 **6 位数字**"
+                "（如 600519 / 000001 / 510300）。中文简称只在合成模式里有意义；"
+                "真实模式要中文名，走侧栏的「按名字搜索」。此外，指数要带 "
+                "sh/sz 前缀（如 sh000300）。"
+            )
+    elif code not in source.codes:
         raise ConfigError(
             f"标的 {code!r} 不在这次配置里（可选：{'、'.join(source.codes)}）"
         )
@@ -316,7 +384,14 @@ def build_browse(spec: RunSpec, code: str) -> BrowseData:
     all_bars = portal.raw(code)
     bars = all_bars[all_bars.index >= grid[0]]
 
-    limit_pct = source.config.limit_pct
+    # ★ 涨跌停幅度取**标的自己的**（`Instrument.from_code`，纯代码离线推导），
+    # 不取生成器配置里的那个。真实源根本没有 `.config`，所以这同时是"真实
+    # 模式不崩"的必需改法；而它顺带修掉了合成模式里一处既有的自相矛盾——
+    # 同文件判"回测里真拒单"早就用 `Instrument` 了，只有画标记用生成器的
+    # 10%。副作用要如实说：生成器**仍按 10% 造板**，所以对 20% 或无限涨跌停
+    # 的标的，贴板标记会比生成器实际制造的板少（13/15 位代码尤其明显），
+    # 而那一类标的的「一字板·拒单」本来就更少——两个方向都是对的。
+    limit_pct = Instrument.from_code(code).limit_pct
     prev_close = all_bars["close"].shift(1)
     move = all_bars["open"] / prev_close - 1.0
 
@@ -342,6 +417,12 @@ def build_browse(spec: RunSpec, code: str) -> BrowseData:
     ])
 
     notes: list[str] = []
+    if real:
+        notes.append(
+            "真实行情：下面那一类日期只叫「数据缺口」。真停牌、还没上市、"
+            "通道那天没取到——这三种在行情里长得一模一样，所以这里**不下"
+            "「停牌」的结论**。要确认是不是停牌，得看交易所公告。"
+        )
     if len(bars) == 0:
         # 从 frame 上分不出"整段停牌"和"整段还没上市"——两者都是"一行都没有"。
         # 与其猜一个，不如把话说全。
@@ -355,16 +436,26 @@ def build_browse(spec: RunSpec, code: str) -> BrowseData:
             "不是停牌（引擎那边的措辞是合并的：「无行情：停牌或尚未上市」）。"
         )
 
+    if real:
+        notes.append(
+            "涨跌停按**标的自己的**规则判定（上表里的「开盘贴板」同理）；"
+            "真实模式固定用**前复权**价，不提供不复权/后复权选项。"
+        )
+
     return BrowseData(
         code=code, start=grid[0], end=grid[-1], grid=grid, bars=bars, ma=ma,
         prev_close=prev_close_win,
         suspended=suspended, zero_volume=zero_volume, one_word=one_word,
         locked=locked, at_limit=at_limit, listed_late=listed_late,
-        self_check=mark_self_check(
+        # ★ 真实模式**不做这条自检**。它的前提是"合成器一定会造涨跌停"，
+        # 所以"区间够长却一个都没认出来"才说明逻辑坏了。真实行情里某只
+        # 宽基 ETF 一年真的可以一天板都没有——那时报警就是对着健康结果
+        # 大喊大叫（`docs/semantics.md` §2.5），比不报更坏。
+        self_check=None if real else mark_self_check(
             with_limits=spec.with_limits, n_sessions=len(grid),
             n_limit_marks=len(one_word) + len(at_limit),
         ),
-        notes=tuple(notes),
+        notes=tuple(notes), source=spec.source,
     )
 
 
@@ -393,11 +484,15 @@ def _at_limit(
 def _suspension(
     grid: pd.DatetimeIndex, bar_index: pd.DatetimeIndex
 ) -> tuple[pd.DatetimeIndex, bool]:
-    """停牌日期集合，以及"首根 bar 晚于区间起点"。
+    """缺口日期集合，以及"首根 bar 晚于区间起点"。
 
     ★ 缺口夹在 `[首根 bar, 末根 bar]` 之间。首根 bar 之前的空格是"还没上市"
     ——从 frame 上它和停牌一模一样（都是"这一天没有行"），不夹的话就会把
     上市前那十几个交易日标成"停牌"。
+
+    ★ 返回的这批日期**是什么成因，这里判不出来**。合成数据里成因只有一种
+    （生成器只在停牌时整行不造），所以调用方可以叫它"停牌"；真实行情里
+    至少三种，调用方因此改用「数据缺口」这个说法（见 `BrowseData.gap_label`）。
     """
     if len(bar_index) == 0:
         # 一根 bar 都没有：夹取无从下手，整个区间都算"没有行情"。

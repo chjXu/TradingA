@@ -17,12 +17,36 @@ import pytest
 from pandas.testing import assert_series_equal
 
 from quant.analytics.summary import Check
-from quant.data.calendar import TradingCalendar
+from quant.data.base import DataSource
+from quant.data.cache import DiskBarCache
+from quant.data.calendar import TradingCalendar, latest_closed_session
 from quant.data.synthetic import SyntheticConfig
+from quant.exceptions import ConfigError
 from quant.strategy.registry import available
-from quant.ui.presets import SOURCE_PAD
-from quant.ui.runner import RunOutcome, RunSpec, run, spec_cache_key
+from quant.ui.presets import REAL_DEFAULT_BENCHMARK, SOURCE_PAD, SOURCE_REAL
+from quant.ui.runner import (
+    CACHE_SCHEMA_VERSION,
+    RunOutcome,
+    RunSpec,
+    _preflight,
+    run,
+    spec_cache_key,
+)
 from quant.ui.schema import default_params
+
+
+class _Channel(DataSource):
+    """一个**只在取数时炸**的假通道，用来顶替 `HttpQuoteSource`。
+
+    构造它什么都不做，所以"`build_source` 构造期不联网"这条才有牙：谁在
+    构造路径上顺手取了一次数，这里立刻抛——而那正是"侧栏每渲染一次就打
+    一次网络往返"的那种 bug（用户什么都没点）。
+    """
+
+    name = "fake-channel"
+
+    def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
+        raise AssertionError(f"构造数据源时不该取数（code={code!r}）")
 
 CODES = ("沪深300ETF", "纳指科技ETF")
 START, END = "2023-01-01", "2023-12-31"
@@ -120,6 +144,18 @@ def _spec(name: str = "momentum", codes: tuple[str, ...] = CODES, **kwargs) -> R
     kwargs.setdefault("end", END)
     return RunSpec(strategy=name, codes=codes,
                    params=default_params(name, list(codes)), **kwargs)
+
+
+def _real_spec(**kwargs) -> RunSpec:
+    """真实模式的**合法**配置：6 位代码 + 代码形式的基准。
+
+    ★ 基准必须显式换掉。`_spec()` 的默认基准是 `"中证500ETF"`（中文简称），
+    真实通道取不到——不换的话每条真实模式测试都会撞上基准那条校验，而
+    被测的那条根本轮不到执行。
+    """
+    kwargs.setdefault("codes", ("600519",))
+    kwargs.setdefault("benchmark", REAL_DEFAULT_BENCHMARK)
+    return _spec("momentum", source=SOURCE_REAL, **kwargs)
 
 
 # ------------------------------------------------------------------ 主干
@@ -430,6 +466,107 @@ class TestSourcePadding:
         assert source.start < pd.Timestamp("2023-06-01")
 
 
+class TestRealSource:
+    """真实行情那条路。**全部离线**：`HttpQuoteSource` 被换掉，缓存对象是惰性的。
+
+    这一层能测的只有"配置怎么变成源"和"什么配置该被拦下来"。真正的取数
+    在 `tests/test_data_web_source.py`（联网，`SOXA_LIVE=1` 才收集）和
+    `tests/test_data_cache.py`（离线，假上游）里。
+    """
+
+    def test_the_payload_version_is_bumped_for_the_new_field(self):
+        """★ 加 `source` 必须让**整批旧键作废**。
+
+        只断言版本号是 2 是没牙的（改回 1 再改回来就绿了）。真正要钉住的是
+        "v1 的载荷进不来"——否则一份没有 `source` 的旧缓存会默认成合成模式，
+        用户切到真实数据却拿到几天前合成的净值。
+        """
+        payload = _spec().to_payload()
+        assert payload["v"] == CACHE_SCHEMA_VERSION == 2
+        with pytest.raises(ConfigError, match="版本"):
+            RunSpec.from_payload({**payload, "v": 1})
+
+    def test_a_stray_synthetic_flag_is_refused_not_ignored(self):
+        """真实数据下改了合成开关 → `ConfigError`，**不静默忽略**。
+
+        忽略的失败方式很难发现：用户以为关掉了停牌缺口，而真实行情里停牌
+        照样存在，回测照跑、数字看着合理——只是和他以为的配置不是一回事。
+        界面上切到真实模式时这几个开关会被强制复位，所以走到这里说明是
+        直接构造的 spec。
+        """
+        outcome = run(_real_spec(with_gaps=False))
+        assert not outcome.ok
+        assert "with_gaps" in outcome.failure.detail
+
+    def test_the_default_flags_are_accepted(self):
+        """反面：默认值（四个全 True）必须放行——否则真实模式永远跑不起来。"""
+        _preflight(_real_spec())
+
+    @pytest.mark.parametrize("bad", ["沪深300ETF", "60051", "6005190", "", "600519.SH"])
+    def test_a_code_the_real_channel_cannot_take_is_refused_up_front(self, bad):
+        """中文简称 / 位数不对 / 带后缀 → 在**取数之前**拦住，并回显那个坏代码。
+
+        通道自己报错的形状是一串前缀规则说明（`web_source._secid` 那三段），而且要等
+        好几十秒网络往返之后才看得到。
+
+        ★ 这里**没有** `sh600519`：带前缀的写法通道是认的（指数就得这么写，
+        如 `sh000300`），把它当坏例子只会把一个合法输入拦下来。而 `600519.SH` 是另一种
+        常见的尝试（万得等格式），通道不认。
+        """
+        outcome = run(_real_spec(codes=(bad,)))
+        assert not outcome.ok
+        assert bad in outcome.failure.detail
+
+    def test_a_named_benchmark_is_refused_with_the_code_to_use(self):
+        """`DEFAULT_BENCHMARK` 是中文简称，真实通道取不到——提示要说替代品。"""
+        outcome = run(_real_spec(benchmark="中证500ETF"))
+        assert not outcome.ok
+        assert "中证500ETF" in outcome.failure.detail
+        assert REAL_DEFAULT_BENCHMARK in outcome.failure.detail
+
+    def test_an_empty_benchmark_is_allowed(self):
+        """基准可以为空（不跑相对指标）——空字符串不该撞上格式校验。"""
+        _preflight(_real_spec(benchmark=""))
+
+    def test_build_source_wraps_the_channel_in_a_disk_cache(self, monkeypatch):
+        """★ 真实模式的源 = `DiskBarCache(HttpQuoteSource())`，**且构造时不联网**。
+
+        换成 `Blocker`（一取数就抛）之后 `build_source` 仍然必须成功——
+        缓存是惰性的，`get_bars` 才会碰到通道。构造期就联网的话，浏览页
+        每渲染一次侧栏都会打一次网络，而用户什么都没点。
+        """
+        from quant.ui import runner
+
+        monkeypatch.setattr(runner, "HttpQuoteSource", _Channel)
+        source, notes = runner.build_source(_real_spec())
+
+        assert isinstance(source, DiskBarCache)
+        assert isinstance(source.upstream, _Channel)
+        assert "前复权" in notes[0]
+
+    def test_the_notes_name_the_last_closed_session(self, monkeypatch):
+        """截止日**必须**是"严格早于今天"的那一个，而且要写进说明里。
+
+        今天（2026-09-13）是周日，所以最近已收盘交易日是**上周五 09-11**。
+        写成"今天"的话，当天盘中那根没走完的 K 线会被当成收盘价喂给回测。
+        """
+        from quant.ui import runner
+
+        monkeypatch.setattr(runner, "HttpQuoteSource", _Channel)
+        _, notes = runner.build_source(_real_spec())
+        target = latest_closed_session()
+        assert target.date().isoformat() in notes[0]
+        assert target < pd.Timestamp.today().normalize()
+
+    def test_the_two_sources_are_not_the_same_object(self):
+        """合成模式仍然造合成源——分叉不能把默认那条路带偏。"""
+        from quant.ui.runner import build_source
+
+        synthetic, _ = build_source(_spec("momentum"))
+        assert not isinstance(synthetic, DiskBarCache)
+        assert synthetic.codes, "合成源必须知道自己有哪些标的"
+
+
 class TestFailureClassification:
 
     @pytest.mark.parametrize("mutate,stage", [
@@ -552,6 +689,9 @@ class TestCacheKey:
         ("warmup", 30), ("seed", 7), ("rf", 0.03),
         ("listing_jitter", False), ("with_gaps", False),
         ("with_limits", False), ("with_zero_volume", False),
+        # ★ 数据源在缓存键里。漏掉它的话，用户从"合成"切到"真实"点运行，
+        # 会拿到上一次那份**合成**净值——键没变，缓存命中了。
+        ("source", SOURCE_REAL),
     ])
     def test_every_field_changes_the_key(self, field_name, value):
         """任何一个字段变了，缓存键就必须变。

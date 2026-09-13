@@ -24,7 +24,7 @@ from typing import Any, Sequence
 
 import streamlit as st
 
-from . import keys, sweep
+from . import keys, runner, sweep
 from .presets import (
     BENCHMARK_PRESETS,
     CODE_PRESETS,
@@ -36,6 +36,12 @@ from .presets import (
     MODE_SINGLE,
     MODE_SWEEP,
     MODES,
+    REAL_CODE_PRESETS,
+    REAL_DEFAULT_BENCHMARK,
+    SOURCES,
+    SOURCE_REAL,
+    SOURCE_SYNTHETIC,
+    SYNTHETIC_FLAG_DEFAULTS,
     describe_instrument,
 )
 from .schema import (
@@ -46,8 +52,135 @@ from .schema import (
     default_ui,
     validate_params,
 )
+from ..data.calendar import latest_closed_session
+from ..data.sources.web_source import is_quote_code, search_instruments
+from ..exceptions import QuantError
 
 __all__ = ["render_sidebar"]
+
+
+def _parse_codes(text: str) -> list[str]:
+    """把「逗号/空格/顿号分隔」的代码串拆开。
+
+    ★ 顺手去重（保持顺序）：multiselect 里选不出重复项，而文本框里
+    `600519, 600519` 是**很容易**敲出来的，`_preflight` 会因此报
+    「标的不能重复」——那句话对着一个看起来只有一只标的的输入框毫无帮助。
+    """
+    seen: dict[str, None] = {}
+    for chunk in text.replace(",", " ").replace("，", " ").replace("、", " ").split():
+        if chunk:
+            seen.setdefault(chunk, None)
+    return list(seen)
+
+
+def _render_real_codes(errors: list[str]) -> list[str]:
+    """真实模式的标的选择：一个 6 位代码文本框。"""
+    st.caption(
+        "真实行情**取数**只认代码。不知道代码就用下面的「按名字搜索」——"
+        "中文名、拼音、代码都能搜（`沪深300ETF` / `hs300`），搜出来的代码"
+        "直接填进这里；指数会自动带上 `sh`/`sz` 前缀。"
+    )
+    text = st.text_input(
+        "标的代码（逗号或空格分隔）",
+        key=keys.REAL_CODES,
+        **_initial(keys.REAL_CODES, ", ".join(REAL_CODE_PRESETS)),
+        placeholder="600519, 000001, 510300",
+    )
+    codes = _parse_codes(text)
+    if not codes:
+        errors.append("至少要填一个代码。")
+        return []
+    bad = [c for c in codes if not is_quote_code(c)]
+    if bad:
+        errors.append(
+            f"这几项不是可取的代码：{'、'.join(bad)}。"
+            "要 6 位数字（如 600519），指数请带 sh/sz 前缀（如 sh000300）。"
+        )
+    return codes
+
+
+def _render_real_search(codes: Sequence[str]) -> None:
+    """按名字搜代码：一个输入框、一个搜索按钮、每个候选一个按钮。
+
+    ★ 候选**列出来让用户点**，绝不自动取第一个。「沪深300ETF」在沪市和深市
+    各有一只以上（实测 510300 / 510310 / 159919 / 510330…），挑哪只是用户的
+    事；静默替他挑一个的后果是屏幕上那串代码和他敲的名字对不上，而数字看着
+    完全正常——正是这个项目一路在防的那种失败。
+
+    ★ 搜索是**联网**的（腾讯 suggest 接口），所以它必须是一个显式动作
+    （按钮），不能跟着输入框每敲一个字就发一次请求。
+    """
+    query = st.text_input(
+        "按名字搜索（可留空）", key=keys.REAL_SEARCH,
+        placeholder="沪深300ETF / 贵州茅台 / hs300",
+        **_initial(keys.REAL_SEARCH, ""),
+        help="中文名、拼音、代码都行。搜到的是**候选列表**——同名标的（比如"
+             "沪深300ETF 有好几只）要你自己挑一只。",
+    )
+
+    if st.button("搜索", key=keys.REAL_SEARCH_RUN, disabled=not query.strip()):
+        _store_hits(query)
+
+    found = st.session_state.get(keys.REAL_SEARCH_HITS)
+    if not found:
+        return
+    hits = found.get("hits") or ()
+    if not hits:
+        st.caption(f"没有搜到「{found.get('query', '')}」——换个说法，或者直接填代码。")
+        return
+
+    st.caption("点一个加进上面的代码框：")
+    for hit in hits:
+        if st.button(hit.label, key=keys.real_search_hit_key(hit.code)):
+            _add_code(hit.code, codes)
+
+
+def _store_hits(query: str) -> None:
+    """搜一次，把结果存进 `session_state`（**非控件键**）。
+
+    ★ 通道不通的时候只给一句话，不给 traceback：搜索失败不影响已经填好的
+    代码照常回测，用户要做的只是换个办法拿代码（自己敲）。
+    """
+    try:
+        hits = search_instruments(query.strip())
+    except QuantError as exc:
+        st.session_state[keys.REAL_SEARCH_HITS] = {"query": query, "hits": ()}
+        st.caption(f"搜索失败：{exc}")
+        return
+    st.session_state[keys.REAL_SEARCH_HITS] = {"query": query, "hits": tuple(hits)}
+
+
+def _add_code(code: str, codes: Sequence[str]) -> None:
+    """把一个候选代码追加进代码框，然后立刻重跑。
+
+    ★ 走 `PENDING_LOAD`（`_apply_pending_load` 在下一轮最开头把它倒进真正的
+    控件键）——「搜索」这几个按钮渲染时 `text_input(key=REAL_CODES)` 早就
+    实例化好了，直接写它会抛 `StreamlitWidgetAlreadyInstantiatedError`。
+    和参数扫描的「载入」是同一套机制，不另造一个。
+    """
+    if code in codes:
+        st.caption(f"{code} 已经在代码框里了。")
+        return
+    merged = [*codes, code]
+    st.session_state[keys.PENDING_LOAD] = {keys.REAL_CODES: ", ".join(merged)}
+    st.rerun()
+
+
+def _render_real_cache() -> None:
+    """缓存状态 + 一个清空按钮。
+
+    ★ 把状态显示出来是有意的：这块是**真实行情与网络之间唯一的中间层**，
+    用户得能看见"这次是读的缓存还是重新联网了"，否则一个陈旧的价格
+    与一个刚取回来的价格在界面上长得一模一样。
+    """
+    cache = runner.real_cache()
+    st.caption(f"行情缓存 · {cache.describe()}")
+    if st.button("清空行情缓存", key=keys.CACHE_CLEAR,
+                 help="下次取数会重新联网。前复权价在除权时会追溯改写，"
+                      "所以跨天时缓存本来就会自动失效。"):
+        cache.clear()
+        st.cache_data.clear()
+        st.caption("已清空。")
 
 
 def _parse_date(text: str) -> _dt.date:
@@ -118,17 +251,46 @@ def render_sidebar() -> tuple[dict[str, Any], list[str]]:
         }[mode])
 
         # ---------------------------------------------------------- 数据源
+        #
+        # ★ 开关就放在「1 · 标的」里，因为标的的**输入方式**由它决定：
+        #   合成是「从预设里挑一只」，真实是「填 6 位代码」。
         st.subheader("1 · 标的")
-        codes = st.multiselect(
-            "选择标的（合成数据）",
-            options=list(CODE_PRESETS),
-            default=list(CODE_PRESETS[:3]),
-            format_func=lambda c: f"{c}（{describe_instrument(c)}）",
-            key=keys.CODES,
-            help="这里只会生成合成行情，不联网。标的类型决定成本与 T+1/T+0。",
+        source = st.radio(
+            "数据源", options=list(SOURCES),
+            format_func=lambda key: SOURCES[key],
+            horizontal=True, key=keys.SOURCE,
+            # `radio` 的初值叫 `index`（不是 `value`），所以用 `_initial_index`。
+            # 下标由 `SOURCE_SYNTHETIC` 反查，不写死 0——选项顺序改了也不会漂。
+            **_initial_index(keys.SOURCE, list(SOURCES).index(SOURCE_SYNTHETIC)),
+            help="合成数据不联网、可复现；真实行情走腾讯/新浪免费通道并落盘缓存。"
+                 "★ 参数扫描只用合成数据（真实数据下每一格都要取数）。",
         )
-        if not codes:
-            errors.append("至少要选一个标的。")
+        real_target = latest_closed_session()
+
+        # ★ 刚切到真实时，把结束日**自动**拨到最近已收盘交易日——用户要的就是
+        #   "取到最近有效交易日"，不该让他每天手改一次日期。
+        #   只在**切换那一刻**写一次，之后他手动改的日期不会被覆盖。
+        #   写 `keys.END` 必须在下面 `st.date_input(key=END)` 实例化**之前**，
+        #   否则 Streamlit 会抛「不能给已实例化的控件赋值」。
+        if source == SOURCE_REAL and st.session_state.get(keys.SOURCE_SEEN) != SOURCE_REAL:
+            st.session_state[keys.END] = real_target.date()
+        st.session_state[keys.SOURCE_SEEN] = source
+
+        if source == SOURCE_REAL:
+            codes = _render_real_codes(errors)
+            _render_real_search(codes)
+            _render_real_cache()
+        else:
+            codes = st.multiselect(
+                "选择标的（合成数据）",
+                options=list(CODE_PRESETS),
+                default=list(CODE_PRESETS[:3]),
+                format_func=lambda c: f"{c}（{describe_instrument(c)}）",
+                key=keys.CODES,
+                help="这里只会生成合成行情，不联网。标的类型决定成本与 T+1/T+0。",
+            )
+            if not codes:
+                errors.append("至少要选一个标的。")
 
         # ------------------------------------------------- 回测才用得到的一段
         #
@@ -182,6 +344,17 @@ def render_sidebar() -> tuple[dict[str, Any], list[str]]:
             end = st.date_input(
                 "结束", key=keys.END,
                 **_initial(keys.END, _parse_date(DEFAULT_END)))
+        if source == SOURCE_REAL:
+            # 上限由**数据源**决定，不由用户决定：真实行情最远只有到最近已收盘
+            # 交易日。这里只**报错**、不偷偷把它改小——悄悄改掉用户填的日期，
+            # 他会以为自己回测到了 2026 年。
+            st.caption(f"真实行情的终点上限：**{real_target:%Y-%m-%d}**"
+                       "（最近一个已收盘的交易日）。")
+            if end > real_target.date():
+                errors.append(
+                    f"真实行情最远只能到 {real_target:%Y-%m-%d}"
+                    f"（最近已收盘交易日），当前结束日 {end} 超出了。"
+                )
         initial_cash = st.number_input(
             "初始资金（元）", min_value=10_000.0, max_value=1e9,
             step=100_000.0, format="%.0f",
@@ -189,17 +362,33 @@ def render_sidebar() -> tuple[dict[str, Any], list[str]]:
 
         # ---------------------------------------------------------- 基准
         st.subheader("4 · 基准")
-        benchmarks = [b for b in BENCHMARK_PRESETS if b not in codes]
-        if len(benchmarks) != len(BENCHMARK_PRESETS):
-            st.caption("：已把被选作策略标的的基准从候选里去掉——"
-                       "基准不能同时是交易标的。")
-        benchmark = st.selectbox(
-            "基准（合成）",
-            options=["（不设基准）", *benchmarks],
-            key=keys.BENCHMARK,
-            help="基准由合成数据现场生成，与策略标的不相关。",
-        )
-        benchmark = None if benchmark.startswith("（") else benchmark
+        if source == SOURCE_REAL:
+            # ★ 真实模式下基准也必须是代码：默认的 `DEFAULT_BENCHMARK`
+            #   是中文简称「中证500ETF」，真实通道取不到。
+            bench_text = st.text_input(
+                "基准（6 位代码，留空＝不设）",
+                key=keys.REAL_BENCHMARK,
+                **_initial(keys.REAL_BENCHMARK, REAL_DEFAULT_BENCHMARK),
+                help=f"例如中证500ETF 是 {REAL_DEFAULT_BENCHMARK}。",
+            )
+            benchmark = bench_text.strip() or None
+            if benchmark is not None and not is_quote_code(benchmark):
+                errors.append(
+                    f"基准 {benchmark!r} 不是可取的 6 位代码。"
+                    f"中证500ETF 请填 {REAL_DEFAULT_BENCHMARK}。"
+                )
+        else:
+            benchmarks = [b for b in BENCHMARK_PRESETS if b not in codes]
+            if len(benchmarks) != len(BENCHMARK_PRESETS):
+                st.caption("：已把被选作策略标的的基准从候选里去掉——"
+                           "基准不能同时是交易标的。")
+            benchmark = st.selectbox(
+                "基准（合成）",
+                options=["（不设基准）", *benchmarks],
+                key=keys.BENCHMARK,
+                help="基准由合成数据现场生成，与策略标的不相关。",
+            )
+            benchmark = None if benchmark.startswith("（") else benchmark
 
         # ---------------------------------------------------------- 浏览
         #
@@ -223,6 +412,12 @@ def render_sidebar() -> tuple[dict[str, Any], list[str]]:
                 st.caption("先在上面「1 · 标的」里选至少一个标的。")
 
         with st.expander("合成数据 · 现实的麻烦", expanded=False):
+            if source == SOURCE_REAL:
+                st.caption(
+                    "当前是**真实行情**，下面这些开关不生效——真实数据里停牌、"
+                    "涨跌停、零成交量本来就存在，不需要「制造」。"
+                    "界面会把它们按默认值（四个全开）提交。"
+                )
             listing_jitter = st.checkbox(
                 "标的错位上市", key=keys.JITTER, **_initial(keys.JITTER, True),
                 help="部分标的晚于回测起点才有行情——这在真实数据里是常态。")
@@ -279,8 +474,23 @@ def render_sidebar() -> tuple[dict[str, Any], list[str]]:
         if all_errors:
             st.caption("配置有误，运行按钮已禁用。")
 
+    # ★ 真实模式下把四个合成开关**强制回默认**——不是只把控件藏起来。
+    #   上面那段是折在 expander 里的（key 因此一直活着），用户切回合成模式时
+    #   里面还留着他上次的值；如果他刚刚把「停牌缺口」关掉再切到真实模式，
+    #   那个 False 会跟着进 spec，被 `_preflight` 拦下并说「合成开关被改过」——
+    #   而界面上那四个控件**根本就没显示**，用户完全不知道它在说什么。
+    flags = {
+        "listing_jitter": listing_jitter,
+        "with_gaps": with_gaps,
+        "with_limits": with_limits,
+        "with_zero_volume": with_zero_volume,
+    }
+    if source == SOURCE_REAL:
+        flags = dict(SYNTHETIC_FLAG_DEFAULTS)
+
     values: dict[str, Any] = {
         "mode": mode,
+        "source": source,
         "sweep_axes": sweep_axes,
         "sweep_metric": sweep_metric,
         "browse_code": browse_code,
@@ -295,10 +505,7 @@ def render_sidebar() -> tuple[dict[str, Any], list[str]]:
         "fill": fill,
         "seed": int(seed),
         "warmup": int(warmup),
-        "listing_jitter": listing_jitter,
-        "with_gaps": with_gaps,
-        "with_limits": with_limits,
-        "with_zero_volume": with_zero_volume,
+        **flags,
         "submitted": submitted,
     }
     return values, all_errors

@@ -32,6 +32,10 @@ from typing import Any, Mapping
 from ..analytics.summary import Check, sanity_checks, with_metrics
 from ..backtest.engine import BacktestEngine
 from ..backtest.recorder import BacktestResult
+from ..data.base import DataSource
+from ..data.cache import DiskBarCache
+from ..data.calendar import latest_closed_session
+from ..data.sources.web_source import HttpQuoteSource, is_quote_code
 from ..data.synthetic import SyntheticSource
 from ..exceptions import (
     ConfigError,
@@ -48,7 +52,11 @@ from .presets import (
     DEFAULT_END,
     DEFAULT_START,
     FILL_MODES,
+    REAL_DEFAULT_BENCHMARK,
     SOURCE_PAD,
+    SOURCE_REAL,
+    SOURCE_SYNTHETIC,
+    SYNTHETIC_FLAG_DEFAULTS,
     cost_model_for,
 )
 
@@ -64,7 +72,9 @@ __all__ = [
 
 #: 缓存键的 schema 版本。`RunSpec` 的字段或翻译规则一改就 +1，
 #: 让旧缓存自然失效，而不是让不同配置撞上同一个键。
-CACHE_SCHEMA_VERSION = 1
+#:
+#: 2：加了 `RunSpec.source`（合成 / 真实）。
+CACHE_SCHEMA_VERSION = 2
 
 #: 日期一律用 `'YYYY-MM-DD'` 字符串存：可 JSON、可比较、不带时区，
 #: 也不会在 pickle 往返之后变成一个 datetime 对象。
@@ -97,11 +107,23 @@ class RunSpec:
     with_limits: bool = True
     with_zero_volume: bool = True
 
+    #: 数据源：`SOURCE_SYNTHETIC` / `SOURCE_REAL`。
+    #: ★ 它决定**上面那四个开关生不生效**，所以放在它们后面。
+    #: （放在字段表末尾还有个实际理由：`RunSpec` 允许按位置传前几个参数，
+    #: 插在中间会把已有的位置实参静默换位。）
+    source: str = SOURCE_SYNTHETIC
+
     def __post_init__(self) -> None:
         # list 与 tuple 在 dataclass 的 __eq__ 里不相等。不归一化的话
         # `RunSpec(codes=["A"]) != RunSpec(codes=("A",))`，而
         # `from_payload` 造出来的是 tuple——往返测试会假失败。
         object.__setattr__(self, "codes", tuple(self.codes))
+
+        if self.source not in (SOURCE_SYNTHETIC, SOURCE_REAL):
+            raise ConfigError(
+                f"未知的数据源 {self.source!r}，"
+                f"可选：{SOURCE_SYNTHETIC} / {SOURCE_REAL}"
+            )
 
         forbidden = {"name", "codes"} & set(self.params)
         if forbidden:
@@ -134,6 +156,7 @@ class RunSpec:
             "warmup": self.warmup,
             "seed": self.seed,
             "rf": self.rf,
+            "source": self.source,
             "flags": {
                 "listing_jitter": self.listing_jitter,
                 "with_gaps": self.with_gaps,
@@ -343,8 +366,90 @@ def _preflight(spec: RunSpec) -> None:
             f"未知的成交模式 {spec.fill!r}，可选：{'、'.join(FILL_MODES)}"
         )
 
+    if spec.source == SOURCE_REAL:
+        _check_real_spec(spec)
 
-def build_source(spec: RunSpec) -> tuple[SyntheticSource, list[str]]:
+
+def _check_real_spec(spec: RunSpec) -> None:
+    """真实模式专属的检查，全部赶在**取数之前**说清楚。
+
+    ★ 这不是锦上添花的校验。真实通道报错的形状是一串前缀规则说明
+    （`web_source._secid` 那三段），对用户毫无帮助；而且那要等好几十秒的
+    网络往返之后才看得到。代码写错是最常见的错，就在这一层拦住。
+    """
+    bad = [c for c in spec.codes if not is_quote_code(c)]
+    if bad:
+        raise ConfigError(
+            f"真实行情只认 6 位数字代码，这几个不行：{bad}。"
+            "不知道代码就用侧栏的「按名字搜索」——中文名 / 拼音 / 代码都能搜"
+            "（'沪深300ETF' / 'hs300'），点一个候选就会填进来；指数会自动带"
+            "前缀（如 'sh000300'），手填的话前缀得自己写。"
+        )
+
+    if spec.benchmark and not is_quote_code(spec.benchmark):
+        raise ConfigError(
+            f"真实行情下基准也必须是一个代码，当前是 {spec.benchmark!r}。"
+            f"如果指的是中证500ETF，请填 '{REAL_DEFAULT_BENCHMARK}'。"
+        )
+
+    stray = sorted(
+        k for k, default in SYNTHETIC_FLAG_DEFAULTS.items()
+        if getattr(spec, k) != default
+    )
+    if stray:
+        # ★ 静默忽略比报错更糟：用户会以为自己关掉了停牌/涨跌停，
+        #   而真实数据里这些现象照样存在。界面上切到真实模式时这几个
+        #   开关会被**强制复位**，所以走到这里说明有人是直接构造的 spec。
+        raise ConfigError(
+            f"数据源是真实行情，但这几个合成开关被改过：{stray}。"
+            "它们在真实数据下不生效，所以这里直接拦下来而不是装作没看见。"
+        )
+
+
+def build_source(spec: RunSpec) -> tuple[DataSource, list[str]]:
+    """按 `spec.source` 造数据源。★ 这是全仓库**唯一**构造数据源的地方。
+
+    合成（默认）——`SyntheticSource`，**基准也由它生成**。
+    真实 —— `HttpQuoteSource` 外面套一层 `DiskBarCache`。
+    """
+    if spec.source == SOURCE_REAL:
+        return _build_real_source(spec)
+    return _build_synthetic_source(spec)
+
+
+def real_cache() -> DiskBarCache:
+    """真实行情的缓存对象。**构造它不会取数**，只是把通道拼好。
+
+    界面用它显示缓存状态 / 清空缓存（`describe()` / `clear()` 都只读盘）。
+    ★ 通道选择只此一处：`_build_real_source` 也走它，所以"界面上看到的缓存"
+    和"回测真正用的缓存"不可能指向两个目录。
+    """
+    return DiskBarCache(HttpQuoteSource())
+
+
+def _build_real_source(spec: RunSpec) -> tuple[DataSource, list[str]]:
+    """真实行情：腾讯为主、新浪兜底（见 `data/sources/web_source.py`），落盘缓存。
+
+    ★ 这里**不追加基准**。合成源需要提前声明全部标的（它要生成），而真实源
+    是**按需取数**的——引擎来问哪只就取哪只，基准自己会被问到。追加进 codes
+    反而会让 `sessions()` 的并集多算出基准的交易日。
+
+    复权口径固定**前复权**（`fqt=1`）：回测要的是复权价，不复权价在除权日的
+    跳空会被策略当成真实跌幅。`HttpQuoteSource` 在 `fqt=1` 时**不会**退到新浪
+    的不复权通道（新浪 `supports()` 只认 `fqt==0`），所以不存在"两次运行口径
+    不同"的隐患。
+    """
+    target = latest_closed_session()
+    src = real_cache()
+    return src, [
+        f"真实行情（前复权）· 截止 {target.date():%Y-%m-%d}"
+        "（最近一个**已收盘**的交易日——当天盘中那根没走完的 K 线不算）。",
+        f"行情落盘缓存在 `{src.root}`，同一个自然日内不会重复联网。"
+        "前复权价在每次除权时会**追溯改写**，所以缓存只当天有效，跨天自动重取。",
+    ]
+
+
+def _build_synthetic_source(spec: RunSpec) -> tuple[SyntheticSource, list[str]]:
     """合成数据源。**基准也由它生成。**
 
     ★ 见模块顶部第 1、2 条：不把基准加进来，它会静默消失；加的时候必须

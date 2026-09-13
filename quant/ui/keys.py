@@ -1,0 +1,158 @@
+"""控件 key 与 `session_state` 键的**唯一来源**。
+
+**纯 Python，不 import streamlit**——和 `runner.py` 同一条铁律，所以它能在
+没有 streamlit 的环境里被单测。
+
+## 为什么要把 key 收成一个模块
+
+参数扫描的「载入」必须写出**和 `widgets.py` 完全一样的**控件 key：它把某一格
+的参数写进 `session_state`，靠 Streamlit 自己的规则让左侧控件跟着变。
+
+而 key 拼错**不会抛任何异常**——症状只是"点了载入，左边参数没动"，用户多半
+会以为自己没点中。这类 bug 能一直活到线上。把规则收成一处、两边共用，
+它就**不可能漂**——这比任何一条测试都硬。
+
+## 两类键必须分开
+
+* **控件键**：`st.number_input(key=...)`、`st.dataframe(key=...)` 用。Streamlit
+  会管它们（控件不渲染时被清理、实例化后不许再赋值）。
+* **状态键**：我们自己往 `session_state` 里塞的东西（上次的结果、待载入的参数）。
+
+两者**重名会直接炸**（`StreamlitAPIException`：key 已被控件占用）。所以命名上
+刻意分开：控件键都是 `q_` 加**控件名**，状态键都带 `_` 前缀之外还叫得出区别——
+见下面分区。
+"""
+
+from __future__ import annotations
+
+__all__ = [
+    "PREFIX",
+    "global_key",
+    "param_key",
+    "weight_key",
+    "sweep_values_key",
+    # 控件键 · 全局
+    "CODES", "STRATEGY", "START", "END", "CASH", "BENCHMARK",
+    "COST", "FILL", "JITTER", "GAPS", "LIMITS", "ZERO_VOLUME",
+    "SEED", "WARMUP", "RUN", "MODE",
+    # 控件键 · 数据浏览
+    "BROWSE_CODE",
+    # 控件键 · 扫描
+    "SWEEP_AXIS_Y", "SWEEP_AXIS_X", "SWEEP_VALUES", "SWEEP_TABLE",
+    "SWEEP_METRIC",
+    # 状态键（非控件）
+    "OUTCOME", "RESULT_KEY", "FAILURE", "SWEEP_RESULT", "PENDING_LOAD",
+    "BROWSE_TARGET",
+]
+
+PREFIX = "q_"
+
+
+def global_key(name: str) -> str:
+    """全局控件的 key：`q_<name>`。"""
+    return f"{PREFIX}{name}"
+
+
+def param_key(strategy: str, param: str) -> str:
+    """策略参数控件的 key：`q_<strategy>_<param>`。
+
+    ★ **必须含策略名**。否则从 `buy_and_hold`（默认 1.0/只）切到
+    `diversification`（默认 1/N）时，Streamlit 会复用 `session_state` 里的
+    1.0——而 DIV 不归一化，一渲染出来就是 `sum = N > 1`，用户还没动手就
+    看见一片红。
+    """
+    return f"{PREFIX}{strategy}_{param}"
+
+
+def weight_key(strategy: str, param: str, code: str) -> str:
+    """每个标的一个权重框的 key：`q_<strategy>_<param>_<code>`。"""
+    return f"{param_key(strategy, param)}_{code}"
+
+
+def sweep_values_key(axis_key: str) -> str:
+    """某个扫描轴的取值编辑器的 key：`q_sweep_values_<轴名>`。
+
+    ★ **必须含轴名。** 和 `param_key` 含策略名是同一个理由，但这里更硬——
+    两条都是本机实测的，不是推断：
+
+    * **同轮撞车 → 硬报错。** 纵轴和横轴的取值编辑器是同一轮里渲染的两个
+      控件；共用一个 key 会抛 `StreamlitDuplicateElementKey: There are
+      multiple elements with the same key='q_values'`，整个页面白屏。
+    * **跨轮换轴 → 静默清空。** 用户在纵轴和横轴之间切换时，控件类型跟着
+      变（数值轴是 `text_input`，分类轴是 `multiselect`）。同一个 key 先后
+      绑给两种类型**不抛异常**，Streamlit 直接把存着的值丢掉换成新类型的
+      空值——实测 `'5,10,20'` 变成 `[]`。症状是"换了个轴，取值全没了"，
+      而且什么提示都没有。
+    """
+    return f"{SWEEP_VALUES}_{axis_key}"
+
+
+# --------------------------------------------------------------- 控件键 · 全局
+
+CODES = global_key("codes")
+STRATEGY = global_key("strategy")
+START = global_key("start")
+END = global_key("end")
+CASH = global_key("cash")
+BENCHMARK = global_key("benchmark")
+COST = global_key("cost")
+FILL = global_key("fill")
+JITTER = global_key("jitter")
+GAPS = global_key("gaps")
+LIMITS = global_key("limits")
+ZERO_VOLUME = global_key("zerovol")
+SEED = global_key("seed")
+WARMUP = global_key("warmup")
+RUN = global_key("run")
+
+#: 模式开关。**是控件键**——「载入」要把它切回单次回测。
+MODE = global_key("mode")
+
+# --------------------------------------------------------- 控件键 · 数据浏览
+
+#: 数据浏览看哪一只标的。
+#:
+#: ★ 它的选项列表随 `codes` 变，而它又是**控件键**——切走再切回时
+#: Streamlit 会把不渲染的控件 key 清掉，于是"上次看的那只"会**静默回到
+#: 第一项**（实测）。所以另存一个非控件键 `BROWSE_TARGET` 当记忆，
+#: 重建控件时用它选初值。
+BROWSE_CODE = global_key("browse_code")
+
+# --------------------------------------------------------------- 控件键 · 扫描
+
+SWEEP_AXIS_Y = global_key("sweep_axis_y")
+SWEEP_AXIS_X = global_key("sweep_axis_x")
+#: 热力图看哪个指标。**是控件键**——它只影响怎么看，不影响配置。
+#:
+#: ★ 它**不属于扫描的轴**：改它不该让已经跑出来的结果作废。放在侧栏只是
+#: 因为"扫描的设置"该收在一处。
+SWEEP_METRIC = global_key("sweep_metric")
+#: 两个轴的取值文本，`{轴名: "5,10,20"}`。**是控件键**（每轴一个输入框）。
+SWEEP_VALUES = global_key("sweep_values")
+#: 明细表。带 `on_select` 所以是控件键，它的选中态存在 `session_state` 里，
+#: `AppTest` 也是往这个键注入 `{"selection": {"rows": [...]}}` 来驱动行选。
+SWEEP_TABLE = global_key("sweep_table")
+
+# ------------------------------------------------------- 状态键（**不是**控件）
+
+#: 上一次成功的 `RunOutcome`。
+OUTCOME = global_key("outcome")
+#: 那份结果对应的配置指纹。
+RESULT_KEY = global_key("result_key")
+#: 上一次失败。
+FAILURE = global_key("failure")
+#: 上一次扫描的 `SweepResult`。
+SWEEP_RESULT = global_key("sweep_result")
+#: 待载入的 `{控件键: 值}`。
+#:
+#: ★ 它**必须是非控件键**。行选发生在 `views.render_sweep` 里，那一刻
+#: `render_sidebar()` 早已跑完——直接写参数控件的 key 会抛
+#: `StreamlitWidgetAlreadyInstantiatedError`。所以先写这里，
+#: 下一次 run 的最开头再倒进真正的控件键。
+PENDING_LOAD = global_key("pending_load")
+
+#: 上一次浏览的标的代码。**非控件键**——见 `BROWSE_CODE`。
+#:
+#: 它必须能跨模式活下来：切到参数扫描再切回来，用户期待的还是刚才那只。
+#: 控件键做不到这件事（不渲染就被清理），所以值单独存一份。
+BROWSE_TARGET = global_key("browse_target")

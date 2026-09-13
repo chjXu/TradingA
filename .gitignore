@@ -1,1 +1,26 @@
 **/__pycache__
+
+# 虚拟环境
+.venv/
+venv/
+
+# 回测产物（净值图、HTML 报告、逐日日志）一律不进仓库。
+# 注意：仓库根目录下已提交的 monmentum_backtest.png / diversification.png /
+# kline.html / log.txt 是旧代码的历史产物，属于另一套遗留，保持原样不动。
+outputs/
+
+# 合成/缓存的行情数据。
+# ★ 这个 `/` 不能省：写成 `data/` 是**任意层级**匹配，会连
+#   `quant/data/` 一起吃掉——提交时那 9 个模块静默不进仓库，
+#   而本地不会有任何提示，新克隆的仓库 `import quant` 直接失败。
+#   锚定到仓库根目录，只忽略根下的数据目录。
+/data/
+*.parquet
+
+# 工具链
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/

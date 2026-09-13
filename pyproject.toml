@@ -1,0 +1,28 @@
+[project]
+name = "quant"
+version = "0.1.0"
+description = "A股量化回测框架"
+requires-python = ">=3.11"
+
+# 刻意只列三个包：框架核心不依赖任何数据源 SDK。
+# 真实行情源（qstock）见 requirements-qstock.txt，是可选适配器。
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+qstock = ["qstock"]
+dev = ["pytest>=8"]
+# UI 层是**可选**依赖：装上才能 `streamlit run quant/ui/app.py`，
+# 但 `quant/ui/runner.py`、`schema.py` 与全部核心测试都不依赖它。
+# 这条边界是有意的——见 quant/ui/__init__.py 的说明。
+ui = ["streamlit>=1.40,<2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+filterwarnings = [
+    "error::FutureWarning:quant.*",
+]

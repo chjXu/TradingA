@@ -1,0 +1,12 @@
+# 可选数据源 —— 只有需要真实行情时才装。
+#
+# 注意：qstock 会拖进一条较重的依赖链
+#   pywencai -> ipykernel / pydash / fake-useragent
+#   py-mini-racer（2019 年的 V8 二进制，无新版本 wheel）
+#   func-timeout（仅 sdist）、PyExecJS（2018 年，仅 sdist）、jieba、jsonpath
+# 这些绝大多数只服务 qs.wencai()（问财自然语言选股），本框架按需求已删去该能力。
+# quant 的其余部分不受影响：qstock 只作为 DataSource 的一个适配器存在，
+# 未安装时 import quant 与跑测试都不受影响（延迟导入）。
+-r requirements.txt
+
+qstock

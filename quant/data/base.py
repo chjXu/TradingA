@@ -1,0 +1,182 @@
+"""数据源抽象。
+
+框架核心**不依赖任何行情 SDK**。qstock 只是 `DataSource` 的一个适配器，
+装在 `sources/qstock_source.py` 里，且是延迟导入——没装 qstock 时
+`import quant` 和全部离线测试都不受影响。
+
+这么做不是为了洁癖：本机上 qstock 会拖进 `py-mini-racer`(2019 年的 V8 二进制)、
+`func-timeout`(仅 sdist)、`pywencai`(拉 ipykernel) 等一批装不动的包，
+而 numpy/pandas/matplotlib 都有现成的 cp314 wheel。把数据源隔离出去，
+引擎、成本模型、绩效分析、参数扫描就都能用合成数据在本机真实跑通并验证。
+
+数据源的约定
+------------
+`get_bars` 必须返回**规整过的** DataFrame：
+  * 索引：`DatetimeIndex`，已归零到午夜，升序，无重复
+  * 列：至少含 open / high / low / close / volume，全为 float
+统一用 `standardize_bars()` 收口，避免各家接口返回的列名、索引类型不一致
+把问题带到引擎里——旧代码正是被这件事反复咬到。
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Iterable, Sequence
+
+import pandas as pd
+
+from ..exceptions import DataError, NoDataError
+from ..utils import normalize_date
+
+__all__ = ["DataSource", "standardize_bars", "REQUIRED_COLUMNS"]
+
+REQUIRED_COLUMNS = ("open", "high", "low", "close", "volume")
+
+# qstock 的部分接口返回中文列名，统一映射成英文。
+_COLUMN_ALIASES = {
+    "日期": "date", "时间": "date", "trade_date": "date",
+    "开盘": "open", "开盘价": "open",
+    "最高": "high", "最高价": "high",
+    "最低": "low", "最低价": "low",
+    "收盘": "close", "收盘价": "close",
+    "成交量": "volume", "成交额": "amount", "成交金额": "amount",
+    "涨跌幅": "pct_chg",
+}
+
+
+def standardize_bars(df: pd.DataFrame, code: str = "") -> pd.DataFrame:
+    """把任意数据源返回的行情表规整成框架内部统一形态。
+
+    做四件事：列名归一、索引归一、排序去重、类型定型。
+    缺必需列时直接抛 `DataError`，不要让它带着半成品进引擎。
+    """
+    if df is None or len(df) == 0:
+        raise NoDataError(f"{code or '标的'} 在给定区间内没有任何行情数据")
+
+    frame = df.copy()
+
+    # 先做列名归一化，再判断有没有日期列——顺序不能反。
+    # 反过来的话，中文列名 '日期' 还没映射成 'date'，索引提升就找不到它，
+    # 于是 DataFrame 保留默认的 0/1/2 整数索引，最后在解析日期时炸掉。
+    frame.columns = [
+        _COLUMN_ALIASES.get(str(c).strip(), str(c).strip().lower())
+        for c in frame.columns
+    ]
+    # 同一列出现多个别名时保留第一个。
+    frame = frame.loc[:, ~frame.columns.duplicated()]
+
+    # 日期既可能是一列，也可能已经是索引。
+    if "date" in frame.columns:
+        frame = frame.set_index("date")
+
+    try:
+        frame.index = pd.DatetimeIndex(
+            [normalize_date(v) for v in frame.index]
+        )
+    except Exception as exc:
+        raise DataError(f"{code or '标的'} 的索引无法解析为日期：{exc}") from exc
+
+    missing = [c for c in REQUIRED_COLUMNS if c not in frame.columns]
+    if missing:
+        raise DataError(
+            f"{code or '标的'} 缺少必需列 {missing}，实际列为 {list(frame.columns)}"
+        )
+
+    frame = frame.sort_index()
+    frame = frame[~frame.index.duplicated(keep="last")]
+
+    for col in REQUIRED_COLUMNS:
+        frame[col] = pd.to_numeric(frame[col], errors="coerce").astype("float64")
+
+    # 收盘价缺失的行没有意义，直接剔除；成交量缺失按 0 处理（可能只是未返回）。
+    frame = frame.dropna(subset=["close"])
+    frame["volume"] = frame["volume"].fillna(0.0)
+    if len(frame) == 0:
+        raise NoDataError(f"{code or '标的'} 的行情数据在清洗后为空")
+
+    return frame
+
+
+class DataSource(ABC):
+    """行情数据源接口。"""
+
+    #: 人类可读的名字，用于报告与错误信息。
+    name: str = "unknown"
+
+    # ------------------------------------------------------------ 必须实现
+
+    @abstractmethod
+    def get_bars(
+        self,
+        code: str,
+        start=None,
+        end=None,
+        freq: str = "d",
+        fqt: int = 1,
+    ) -> pd.DataFrame:
+        """取单个标的的日线行情。
+
+        参数
+        ----
+        code : 标的代码或中文简称（旧代码大量使用中文名，如 '沪深300ETF'）
+        start / end : 接受 '20200101'、'2020-01-01'、`pd.Timestamp` 等任意常见形式
+        freq : 'd' 日线
+        fqt : 复权方式，1=前复权 2=后复权 0=不复权
+
+        返回
+        ----
+        规整过的 DataFrame：`DatetimeIndex` + open/high/low/close/volume。
+        区间无数据时应抛 `NoDataError` 而不是返回空表。
+        """
+
+    # ------------------------------------------------------------ 可选覆写
+
+    def get_panel(
+        self,
+        codes: Sequence[str],
+        start=None,
+        end=None,
+        freq: str = "d",
+        fqt: int = 1,
+    ) -> dict[str, pd.DataFrame]:
+        """批量取多个标的。默认逐个调用 `get_bars`；数据源支持批量接口时应覆写。"""
+        return {
+            code: self.get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
+            for code in codes
+        }
+
+    def list_symbols(self, market: str = "沪深A") -> pd.DataFrame:
+        """列出某市场的全部标的（代码 + 名称）。"""
+        raise NotImplementedError(f"{type(self).__name__} 暂不支持 list_symbols")
+
+    def index_members(self, index: str = "hs300") -> pd.DataFrame:
+        """列出指数成分股。"""
+        raise NotImplementedError(f"{type(self).__name__} 暂不支持 index_members")
+
+    # ------------------------------------------------------------ 通用能力
+
+    def sessions(
+        self,
+        codes: Iterable[str],
+        start=None,
+        end=None,
+    ) -> pd.DatetimeIndex:
+        """取这批标的在区间内实际出现过的交易日并集。
+
+        这是真实回测里最可靠的交易日历来源——不需要维护节假日表，
+        也不可能因表过期而出错。缺数据的标的（例如尚未上市的跨境 ETF）
+        自然会被并集吸收掉，与旧代码"纳指科技ETF 要从某日才有数据"的现象一致。
+        """
+        collected: list[pd.DatetimeIndex] = []
+        for code in codes:
+            try:
+                bars = self.get_bars(code, start=start, end=end)
+            except NoDataError:
+                continue
+            collected.append(bars.index)
+        if not collected:
+            raise NoDataError(f"标的 {list(codes)} 在给定区间内都没有行情数据")
+        union = collected[0]
+        for idx in collected[1:]:
+            union = union.union(idx)
+        return union.sort_values()

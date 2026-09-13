@@ -1,0 +1,7 @@
+# 框架核心依赖 —— 刻意保持最小。
+# quant 的 data/strategy/backtest/portfolio/analytics/optimizer/report
+# 全部只依赖这三个包，不依赖任何数据源 SDK。
+# 装了这三个就能用合成数据或 CSV 数据跑完整的回测与绩效分析。
+numpy>=2.0
+pandas>=2.2
+matplotlib>=3.8

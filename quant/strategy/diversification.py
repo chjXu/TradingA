@@ -1,12 +1,12 @@
 """固定权重再平衡（"多元化投资"）。
 
-移植旧 `lib/core/diversification.py`，**修掉缺陷 ③ 和 ④**。
+移植自旧实现（旧代码已随 P10′ 删除），**修掉缺陷 ③ 和 ④**。
 
 ## 缺陷 ③：`cycle='yearly'` 从未生效
 
 旧实现按**自然日**判断调仓日（`date.month == 1 and date.day == 1`）。
 元旦必然休市，当天取不到价格，整个 `if not row.empty` 分支被跳过，
-调仓被静默吞掉。实测（`scripts/legacy_probe.py`）：
+调仓被静默吞掉。实测（数字见 `docs/semantics.md` §1.1）：
 
     cycle         旧实现总收益率
     None              22.67%     ← 买入持有

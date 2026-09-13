@@ -3,8 +3,9 @@
 这层直接决定回测数字：ETF 免印花税、跨境/黄金/债券 ETF 是 T+0。
 判错的代价是把成本高估一倍、或者把日频轮动策略用 T+1 卡死。
 
-标的清单一律取自本仓库两个策略真实交易过的东西（见 test/test.py），
-而不是编造的代码——测试要覆盖真实用到的标的类型才有意义。
+标的清单一律取自用户真实交易过的东西，而不是编造的代码——测试要覆盖真实
+用到的标的类型才有意义。（这批标的最早来自旧草稿本，那份文件已随 P10′ 删除，
+清单本身保留在此。）
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from quant.data.instrument import AssetClass, Instrument
 
 
 class TestUserActualUniverse:
-    """test/test.py 里 MomentumStrategy 与 Diversification 真实用到的标的。"""
+    """旧实现真实交易过的标的（清单来源见模块文档字符串）。"""
 
     @pytest.mark.parametrize("name", [
         "纳斯达克100ETF", "纳指科技ETF", "标普500ETF",

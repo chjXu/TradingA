@@ -18,7 +18,12 @@ dev = ["pytest>=8"]
 # UI 层是**可选**依赖：装上才能 `streamlit run quant/ui/app.py`，
 # 但 `quant/ui/runner.py`、`schema.py` 与全部核心测试都不依赖它。
 # 这条边界是有意的——见 quant/ui/__init__.py 的说明。
-ui = ["streamlit>=1.40,<2"]
+#
+# ★ 版本与 requirements-ui.txt 钉的一致（`==1.63.0`），不要放宽：
+#   本仓库跑在 Python 3.14 上，3.14 太新，很多包没有 cp314 轮子。
+#   1.63.0 实测整条依赖树（30 个包）全有 wheel、不需要编译器；
+#   放宽范围会放进一个在 cp314 上装不动的版本。换版本前先确认这一点。
+ui = ["streamlit==1.63.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

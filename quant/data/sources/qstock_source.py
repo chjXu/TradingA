@@ -103,7 +103,7 @@ class QstockSource(DataSource):
         """批量取数走**一次** `qs.get_data`——它接受 code 列表。
 
         实测：多标的返回的是**纵向拼接**（`axis=0`）的一张表，靠 `code` / `name`
-        列区分，不是一个 code 一张表（旧 `lib/api` 里的 `get_price` 才是横向）。
+        列区分，不是一个 code 一张表（旧的 API 层里的 `get_price` 才是横向）。
         按列拆分时用 `code` 而不是 `name`：名字可以重复（两只 ETF 都可能叫
         「沪深300ETF」），代码不会。
         """

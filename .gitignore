@@ -5,8 +5,10 @@
 venv/
 
 # 回测产物（净值图、HTML 报告、逐日日志）一律不进仓库。
-# 注意：仓库根目录下已提交的 monmentum_backtest.png / diversification.png /
-# kline.html / log.txt 是旧代码的历史产物，属于另一套遗留，保持原样不动。
+# 约定：回测与导出都往 outputs/ 写。旧代码曾把产物直接写在仓库根
+# （monmentum_backtest.png / diversification.png / kline.html / log.txt）——
+# 那些代码已随 P10′ 删除，现在没有任何东西会生成那几个名字，所以也没有
+# 对应的忽略行，只有下面这个目录。
 outputs/
 
 # 合成/缓存的行情数据。

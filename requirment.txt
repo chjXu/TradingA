@@ -1,4 +1,0 @@
-qstock
-backtrader
-pyfolio-reloaded
-tenacity

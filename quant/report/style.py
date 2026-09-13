@@ -4,9 +4,8 @@
 matplotlib 只在 stderr 上打一行 `Glyph 27818 missing from font(s) ...`，
 **图上不会有任何报错**——所以这个问题能一路活到别人截图给你看才发现。
 
-旧代码就是这么坏的：`lib/core/momentum_strategy.py` 第 7、8 行连续两次设置
-`font.sans-serif`，第一行（Noto）被第二行（SimHei）立刻覆盖，且从未设
-`axes.unicode_minus`。于是负号全变成方框——**而那两张图全靠负号表达回撤**。
+这个坑的真身是：同一个地方**连续两次**设置 `font.sans-serif`，第一行（Noto）
+被第二行（SimHei）立刻覆盖，且从未设 `axes.unicode_minus`。于是负号全变成方框——**而那两张图全靠负号表达回撤**。
 """
 
 from __future__ import annotations

@@ -130,7 +130,7 @@ class LegacyMomentumStrategy(MomentumStrategy):
     循环体内，每只标的都清空一次，于是"排序取第一"退化成"取最后一个
     遍历到的"。实测与正确的动量第一名只有 57.0% 的交易日一致，
     而有 71.9% 的交易日选中 `code_list` 里最后那一只
-    （见 `scripts/legacy_probe.py`）。
+    （数字见 `docs/semantics.md`）。
 
     还有一处一并复刻：只有当**最后那只**动量为正时才持仓，否则清仓——
     这正是旧实现 `sorted_monmentum[0]` 的实际取值。

@@ -1,49 +1,146 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+本文件写给在这个仓库里干活的 AI。目标只有一条：**让你第一次动手之前就拿到那些踩过坑才知道的事**。
 
-## Overview
+## 这是什么
 
-A股 (China A-share) analysis and backtesting toolkit. `lib` is the library; `test/test.py` is the only entry point and is an interactive scratchpad rather than a test suite.
+A 股量化回测框架，包名 `quant`，本机自用。Python `>=3.11`（本机 venv 是 **3.14.7**）。
 
-## Commands
+**旧世界已经删除**（P10′，2026-09-13）：`lib/`（qstock 透传 API + 两套旧策略 + pyecharts 可视化）、
+`test/test.py`、`scripts/legacy_probe.py`、拼错的 `requirment.txt` 都不在了。
+**不要再引用它们**，也不要在注释里写"见 lib/xxx.py"。旧语义要查，看 `docs/semantics.md`
+（差异的实测记录）和 `quant/compat/legacy.py`（把旧的行为选择复刻成可开关的代码）——
+这是查旧行为的**唯一**认可入口。
+
+`docs/semantics.md` 里那些数字来自那个已删除的探针，是**冻结的实测记录**，不能现场重跑。
+
+## 命令
 
 ```bash
-# Install dependencies (file is misspelled on purpose: `requirment.txt`)
-pip install -r requirment.txt
+# 安装（核心 / 测试 / 界面；界面是可选的，核心不依赖 streamlit）
+.venv/Scripts/python -m pip install -r requirements.txt requirements-dev.txt requirements-ui.txt
 
-# Run the scratchpad — must be run from the repo root so `import lib` resolves
-python test/test.py
+# 跑界面（工作目录不必是仓库根，app.py 自己把根塞进 sys.path）
+.venv/Scripts/python -m streamlit run quant/ui/app.py
+
+# 跑测试（全套约 2.5 分钟，1041 条）
+.venv/Scripts/python -m pytest
+.venv/Scripts/python -m pytest tests/test_broker.py -k some_name
+.venv/Scripts/python -m pytest -o addopts="" -rs        # 见下面「-q 叠加」那条
+
+# 联网的冒烟测试（默认不收集）
+SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
 ```
 
-There is no test framework, linter, or build step. `test/test.py` is a `main()` function of commented-out API calls; uncomment the block you want and run it. Its `try/except` wraps everything and sleeps 30s on failure instead of re-raising, so a silent no-op usually means an exception was swallowed — check the printed `严重错误` line.
+没有 linter、没有构建步骤、没有 CI。Commit message 写**中文**。
 
-Dependencies declared: `qstock`, `backtrader`, `pyfolio-reloaded`, `tenacity`. Only `qstock`, `matplotlib`, `pandas`, `numpy`, and `tenacity` are actually imported by current code.
+## 测试约定
 
-## Architecture
+- **零跳过是本仓库的不变量**，但要说准，否则会写错。本机基线是 **0 skipped**，
+  全仓库只有三种处理"前提不成立"的方式，认清楚它们：
+  - **联网 / 依赖外部服务的测试：收集时不启用，不用 skip**。`if os.environ.get("SOXA_LIVE") == "1":`
+    把整个类包住，条件不满足时那个类**根本不被收集**。理由写在 `tests/test_data_web_source.py` 顶部：
+    一个长期显示 skipped 的测试最后会被所有人无视。
+  - **可选依赖缺失：模块级 `pytest.importorskip`**。`tests/test_ui_app.py:31` 用它替整个文件
+    挡 streamlit——没装 UI 依赖时那几十条会整体 skipped，**这是设计**，不是问题。
+  - **机器属性：`pytest.skip`**。只有 `tests/test_report_figures.py` 里两处，探的是本机装了哪些
+    中文字体、哪个字体缺 `U+2212`（这是 `axes.unicode_minus` 那个坑的来由）。本机装了字体，不 fire。
+  - ★ 于是：**本机跑出来必须恰好是 0 skipped**。多出来的是信号——多 2 条是字体环境变了，
+    多几十条是 streamlit 没装，其它任何 skip 都是 bug。
+- **`-q` 会叠加**：项目自身的 `addopts = "-q --strict-markers"` 平时无害，但如果你的调用方
+  自己也传了 `-q`（CI 包装器、编辑器插件都会），两个 `-q` 叠成 `-qq`，**汇总行会被吃掉**。
+  这时加 `-o addopts=""`。裸跑不需要这个参数。
+- `filterwarnings = ["error::FutureWarning:quant.*"]` 是活的：`quant` 自己发出的 FutureWarning 直接判失败。
+- 测试数据分两档：**手工算的极小数据集**（`MemorySource` + `tests/conftest.py` 的 `tiny_source` /
+  `calendar` fixtures）用于单元测试——断言的是能手算出来的期望值；**合成源**（`SyntheticSource`）
+  用于集成测试。
+- **缺陷注入是常规做法**：关键测试写完要故意把实现改坏，确认测试真的转红，再逐字节还原。
+  改动核心判据（缓存命中、前视守卫、撮合规则）时照做。
+- `tests/reference/naive_momentum.py` 是一份**独立写法**的动量参照实现，用来交叉验证。
 
-Three-layer package under `lib/`, each a subpackage with a re-exporting `__init__.py`:
+## `quant/` 架构
 
-- **`lib/api/`** — `API` is a thin pass-through wrapper over the `qstock` package (`qs.get_data`, `qs.realtime_data`, `qs.ths_index_data`, …). Each method is a one-liner delegating to a `qs.*` call; the docstrings carry the domain knowledge (accepted `market` strings, code formats, date formats). The `token` constructor arg and `MAX_RETRY`/`tenacity` import are vestigial — the tushare path is commented out and nothing enforces retries.
-- **`lib/core/`** — strategies. `MomentumStrategy` and `Diversification` both take a data-fetching `api` instance via constructor injection and share the same shape: a `run()` that drives live/recent decisions, plus a long single-method backtest loop that prints per-day progress and saves a PNG.
-- **`lib/visualization/`** — `Vis`, a small stateful wrapper holding a `plt.figure` plus MA5/MA10/MA20 series, delegating K-line rendering to `qstock.plot` (pyecharts).
+| 包 | 是什么 |
+|---|---|
+| `exceptions.py` `utils.py` | 异常层级；日期归一与日历网格 |
+| `data/` | `base`（`DataSource` 抽象）、`calendar`、`instrument`、`portal`（前视守卫）、`synthetic`、`cache` |
+| `data/sources/` | `csv_source`、`memory`、`qstock_source`（惰性 import）、`web_source`（零依赖 stdlib HTTP：腾讯为主、新浪兜底，含按名字搜代码） |
+| `backtest/` | `order` `sizer` `broker` `engine` `recorder` |
+| `portfolio/` | `cost`（费用模型）`position`（T+1）`portfolio` |
+| `strategy/` | `base` `registry` + `buy_and_hold` `momentum` `diversification` `equal_weight` |
+| `analytics/` | `returns` `metrics` `benchmark` `trades` `summary` |
+| `report/` | `style`（中文字体）`figures` `tables` |
+| `ui/` | `app`（入口）`schema` `presets` `keys` `runner` `sweep` `browse` `widgets` `views` |
+| `compat/` | 旧语义复刻，**只为对照**，不是可用路径 |
 
-`lib/__init__.py` does `from .api import *` / `from .core import *` / `from .visualization import *`, so both `from lib import MomentumStrategy` and `from lib.core import MomentumStrategy` work. `lib/core/*` imports `from lib.api import API` — import `lib` subpackages by their full path to stay consistent.
+### 承重规则（改了会静默出错的）
 
-### Strategy conventions
+- **`report/` 永不 import streamlit**，`quant/` 顶层也**不** import matplotlib / streamlit / qstock
+  （`import quant` 实测三者都不在 `sys.modules` 里）。所以 `report/` 能在纯脚本里用。
+- **`ui/` 分成两半**：`app` / `views` / `widgets` 是 UI（可以 import streamlit），
+  其余（`schema` `presets` `keys` `runner` `sweep` `browse`）**必须保持 streamlit 无关**——
+  它们才能被单测。`quant/ui/__init__.py` 故意只有文档字符串、**不 import 任何东西**，
+  否则一 import 包就把 streamlit 拉进纯逻辑模块的依赖图里。
+- **`data/portal.py` 是前视守卫**：策略只能拿到光标**之前**的数据。别绕过它直接摸 `DataSource`。
+- **`data/cache.py` 的失效挂在 `as_of` 上**：前复权价在每次除权时会被**追溯改写**整条历史，
+  所以判据是 `as_of >= end`（`as_of` = 抓取时认定的最近已收盘交易日，来自日历）
+  而**不是**"最后一根 bar 的日期"——长期停牌股的最后一根 bar 天然更早，用它会让缓存永不命中。
+- **涨跌停幅度只有一个来源：`Instrument.limit_pct`**。凡是要判涨跌停的地方都用它，
+  别用数据源或生成器的配置（曾经因此让图上的标记和拒单表互相矛盾）。
+- **真实模式不许把猜测写成事实**：`browse` 的 `BrowseData.is_real` / `gap_label` 决定说「停牌」
+  还是「数据缺口（成因未知）」。合成数据里缺口只有一种成因，真实行情里至少有三种。
+- **`build_source()` 是构造数据源的唯一地方**（`ui/runner.py`）。要换源就改它，别在别处 `new` 一个。
 
-Both strategies iterate `pd.date_range(start, end, freq='D')` including weekends/non-trading days, and carry the previous day's value forward when an instrument has no bar for that date (`df.index.strftime("%Y-%m-%d") == date_str` guards, or an explicit `all(date not in ...)` skip). When touching a backtest loop, preserve that carry-forward — dropping non-trading days is what keeps the cash curve aligned with the benchmark curve.
+### UI 约定（碰 `ui/` 时）
 
-Dates are the main source of friction. `API.get_data` expects qstock's compact form (`'20250101'`), while strategy internals stringify everything through `strftime('%Y-%m-%d')`. Note that `Diversification.run` compares the first `date_str` against `start_date` for exact string equality, so passing `'20200101'` (as `test/test.py` does) skips that first-day branch entirely — pass `'2020-01-01'` if you rely on it.
+- **每个控件都要显式 `key`**（`ui/keys.py` 的 `global_key` / `real_search_hit_key`）：
+  `AppTest` 按下标取控件（`at.number_input[3]`）会随渲染分支漂移，只有带 `key` 才能稳定定位。
+- **要在渲染后写控件值，必须走 `keys.PENDING_LOAD` + `st.rerun()`**：控件已实例化时直接写
+  `st.session_state` 会抛 `StreamlitWidgetAlreadyInstantiatedError`。`app._apply_pending_load()`
+  在 `main()` 最开头把它倒进真正的控件键。「载入某一格参数」和「点候选代码追加进代码框」共用这一套。
+- 校验信息在侧栏走 `st.warning`（`_render_errors`），`st.error` 留给"跑挂了"那种更硬的失败。
+  **测试要断言 warning，不是 error**。
+- 权重类控件的 `key` 必须含策略名：切策略时 Streamlit 会复用 `session_state` 的旧值，
+  于是"用户还没动手就看见一片红"。
+- `ui/presets.py` 里 `MODE_SINGLE / MODE_SWEEP / MODE_BROWSE` 的**值就是界面上的中文**，
+  它们同时被写进 `session_state`，改文案等于改缓存键。
 
-Rebalancing in `Diversification` is driven by `cycle`: `None` (buy and hold, no rebalance), `daily`, `weekly` (Monday), `monthly` (day 1), `half-yearly` (Jan 1 / Jul 1), `yearly` (Jan 1). `percent_list` must be the same length as `code_list` and the entries are fractions of `init_money`, not percentages.
+## 领域知识在哪
 
-`MomentumStrategy.run()` returns a single selected code or `None` meaning hold cash, and only picks when the top momentum value is `> 0`. Its `backtest()` benchmarks against `沪深300ETF` fetched by name, computes max drawdown from the value series, and writes `./monmentum_backtest.png`; `Diversification` writes `./diversification.png`. Both save relative to CWD with `dpi=800`.
+**在文档字符串里**，不在本文件里。写代码前先读你要改的那个模块的顶部 docstring——
+它是这个项目的主要知识载体。三个例子，说明它记的是哪一类东西：
 
-### Outputs and generated files
+1. `data/sources/web_source.py`：腾讯日线行的列序是 `[date, open, close, high, low, volume]`，
+   **不是 OHLC**。按 OHLC 读会把开收、高低全部对调，而**任何一边都不会报错**——
+   画出来还是一根像模像样的蜡烛。夹具用的是两个通道的真实返回值，并断言"按 OHLC 读会不一样"。
+2. `data/sources/qstock_source.py`：`import qstock` **自己就联网**（模块级 `latest_trade_date()` 打东财），
+   所以"没装 qstock"和"东财不通"是**同一个症状**。它的 import 因此放在函数体内。
+3. `.gitignore`：为什么必须是 `/data/` 而不是 `data/`——后者是任意层级匹配，会把 `quant/data/`
+   一起吃掉，9 个模块静默不进仓库而本地毫无提示。
 
-`monmentum_backtest.png`, `diversification.png`, `log.txt`, and `kline.html` (a pyecharts K-line render) are committed artifacts produced at the repo root, not sources. `.gitignore` only excludes `__pycache__`. Chinese text in plots requires the `Noto Sans CJK SC` / `SimHei` matplotlib `font.sans-serif` setup that `momentum_strategy.py` sets at import time; keep that line if you add new plotting modules.
+## 本机环境约束
 
-`test/test.py` also pins a Linux path via `sys.path.append("/workspace/sock_a/")` and hardcodes an API `token` — both are environment leftovers; run from the repo root instead of relying on them.
+- **GitHub 的 `git` 通道是通的，`curl` 到 `github.com` 不通**——这两件事不一致，别拿其中一个
+  推断另一个（实测：`git ls-remote origin refs/heads/main` 正常返回，而 `curl https://github.com`
+  15 秒超时零字节）。
+- ★ **`git push` 会报 `Recv failure: Connection was reset` 而远端其实已经更新成功**。
+  实测过一次：本地看到 fatal、认定失败，但 `refs/remotes/origin/main` 的 reflog 记的是
+  `update by push`，远端确实有了那个提交——丢的是事后读 status 的连接，不是推送本身。
+  **判断推没推上去，只能查远端**：
 
-Commit messages in this repo are written in Chinese.
+  ```bash
+  git ls-remote origin refs/heads/main    # 与本地 git rev-parse main 比对
+  ```
+
+  不要凭 push 的输出下结论，也不要因此去改 git 配置或加代理。
+- **东财行情域名 0.1 秒被 RST**（这条是真的）：所以 `qstock` 在这台机器上装得上但**取不到数**。
+  真实行情只能走腾讯 / 新浪（`HttpQuoteSource`）。
+- 仓库根 `data/` 是行情缓存（`data/cache/bars`），被 `.gitignore` 的 `/data/` 挡住，不进版本控制。
+
+## 不要做的事
+
+- 不要用 `pytest.mark.skip` 处理联网依赖——用收集时门控（见「测试约定」）。
+- 不要在 `app` / `views` / `widgets` 之外 import streamlit；不要让 `ui/__init__.py` 有 import。
+- 不要把业务逻辑写进 `app.py`：它是接线层，判断属于 `schema` / `runner` / `sweep` / `browse`。
+- 不要在 `report/` 里 import streamlit。
+- 不要顺手"重构"或"清理"没让你碰的东西；一个改动只做一件事。

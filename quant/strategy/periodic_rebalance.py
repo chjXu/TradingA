@@ -11,7 +11,7 @@
 当天取不到价格，于是整个 `if not row.empty` 分支被跳过，调仓被静默吞掉——
 `cycle='yearly'` 因此**等于买入持有**，而且两年都没人发现。
 
-实测后果（`scripts/legacy_probe.py`，`docs/semantics.md` 有完整数据）：
+实测后果（`docs/semantics.md` 有完整数据）：
 
     cycle         旧实现总收益率
     None              22.67%     ← 买入持有

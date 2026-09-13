@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import pickle
-from dataclasses import replace
+from dataclasses import fields, replace
 
 import numpy as np
 import pytest
@@ -44,11 +44,12 @@ START, END = "2023-01-01", "2023-12-31"
 
 
 def _spec(name: str = "momentum", **kwargs) -> RunSpec:
+    kwargs.setdefault("codes", CODES)
     kwargs.setdefault("start", START)
     kwargs.setdefault("end", END)
     kwargs.setdefault("benchmark", None)
-    return RunSpec(strategy=name, codes=CODES,
-                   params=default_params(name, list(CODES)), **kwargs)
+    codes = tuple(kwargs["codes"])
+    return RunSpec(strategy=name, params=default_params(name, list(codes)), **kwargs)
 
 
 def _axis(name: str, key: str, raw) -> sweep.SweepAxis:
@@ -164,8 +165,8 @@ class TestAxisSpecs:
         `weights`，所以能扫的**只有**全局开关。这正是"扫描维度要含全局开关"
         这个决定的直接理由。"""
         specs = sweep.axis_specs(name)
-        assert len(specs) >= 3
-        assert {"cost_preset", "fill", "seed"} <= {s.key for s in specs}
+        assert len(specs) >= 2
+        assert {"cost_preset", "fill"} <= {s.key for s in specs}
 
     @pytest.mark.parametrize("name", sorted(available()))
     def test_weights_is_never_an_axis(self, name):
@@ -277,10 +278,19 @@ class TestAxisSpecs:
         assert globals_["cost_preset"].choices == tuple(COST_PRESETS)
         assert globals_["fill"].choices == tuple(FILL_MODES)
 
-    def test_the_seed_axis_says_it_is_not_a_robustness_test(self):
-        """措辞是有意的：换 seed 只换抽样，换不来"统计意义上的稳健"。"""
-        seed = {s.key: s for s in sweep.axis_specs("momentum")}["seed"]
-        assert "不是" in seed.help and "稳健" in seed.help
+    def test_the_seed_axis_is_gone(self):
+        """★ `seed` 曾经是第三个全局轴（"换几份合成行情还灵不灵"）。
+
+        界面只剩真实行情之后它必须**消失**：真实数据根本不看 seed，
+        留着它就是一根"扫了但每一格结果完全一样"的**空轴**——看起来生效了，
+        其实没生效。
+
+        ★ 同时钉住 `RunSpec.seed` **还在**：`SyntheticSource` 仍然要按它生成
+        测试数据。轴（界面的东西）和字段（引擎/测试的东西）是两件事——
+        哪天有人"顺手"把字段也删了，这条会红。
+        """
+        assert "seed" not in {s.key for s in sweep.axis_specs("momentum")}
+        assert "seed" in {f.name for f in fields(RunSpec)}
 
 
 # ---------------------------------------------------------------- 施加取值
@@ -556,13 +566,16 @@ class TestMetricGrid:
 
 # ------------------------------------------------------------ 结果 → 缓存
 
-@pytest.fixture(scope="module")
-def real():
-    """一次真实回测——`RunOutcome` 里带着几十个指标和 Timestamp。
+@pytest.fixture
+def real(offline_real):
+    """一次完整回测——`RunOutcome` 里带着几十个指标和 Timestamp。
 
-    放在模块级（而不是类里）：类作用域的 fixture 写成实例方法已被 pytest 弃用。
+    ★ 走的是**离线行情**（`offline_real` 把通道换成内存源 + 落盘缓存），
+    所以这组测试不联网；而它走的仍是生产代码那条路（`runner.run`）。
     """
-    outcome = run(_spec("momentum", start="2023-01-01", end="2023-06-30"))
+    spec = _spec("momentum", start="2023-01-01", end="2023-06-30",
+                 codes=("600519", "000001", "510300"))
+    outcome = run(spec)
     assert outcome.ok, outcome.failure
     return outcome
 
@@ -715,7 +728,7 @@ class TestValuesForLoad:
 
         expected = (
             {keys.param_key(name, p.key) for p in PARAM_SPECS.get(name, [])}
-            | {keys.COST, keys.FILL, keys.SEED, keys.MODE}
+            | {keys.COST, keys.FILL, keys.MODE}
         )
         assert set(loaded) <= expected, f"多出了侧栏没有的键：{set(loaded) - expected}"
         # 反过来：每个标量参数都必须有对应的键，否则永远载不进来。
@@ -751,7 +764,7 @@ def test_the_mode_key_does_not_collide_with_a_widget_key():
     """★ 状态键和控件键重名会让 Streamlit 直接抛。"""
     state_keys = {keys.OUTCOME, keys.RESULT_KEY, keys.FAILURE,
                   keys.SWEEP_RESULT, keys.PENDING_LOAD}
-    widget_keys = {keys.MODE, keys.RUN, keys.CODES, keys.STRATEGY,
+    widget_keys = {keys.MODE, keys.RUN, keys.REAL_CODES, keys.STRATEGY,
                    keys.SWEEP_TABLE, keys.SWEEP_AXIS_X, keys.SWEEP_AXIS_Y,
                    keys.SWEEP_VALUES}
     assert not (state_keys & widget_keys)

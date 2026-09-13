@@ -32,7 +32,7 @@ st = pytest.importorskip("streamlit", reason="UI 是可选依赖，见 requireme
 from streamlit.testing.v1 import AppTest   # noqa: E402
 
 from quant.ui import keys, views            # noqa: E402
-from quant.ui.presets import CODE_PRESETS   # noqa: E402
+from quant.ui.presets import REAL_CODE_PRESETS  # noqa: E402
 
 APP = str(Path(__file__).resolve().parent.parent / "quant" / "ui" / "app.py")
 
@@ -91,7 +91,7 @@ class TestStartup:
         而 Streamlit 会安静地渲染出半张面板。"""
         at = _app().run()
         assert at.selectbox(key="q_strategy")
-        assert at.multiselect(key="q_codes")
+        assert at.text_input(key=keys.REAL_CODES)
         assert at.number_input(key="q_cash")
 
     def test_the_run_button_is_enabled_with_defaults(self):
@@ -205,7 +205,7 @@ if {strategy!r} == "__framework_bug__":
     # `traceback_text` 非空。真跑出一个引擎断言失败很难，而这条分支
     # 恰恰只在真出 bug 时才走，等于永远没人测。
     outcome = runner.RunOutcome(
-        spec=runner.RunSpec(strategy="momentum", codes=("沪深300ETF",), params={{}}),
+        spec=runner.RunSpec(strategy="momentum", codes=("600519",), params={{}}),
         result=None, metrics={{}}, checks=(),
         failure=runner.RunFailure(
             stage="运行回测", title="引擎内部断言失败",
@@ -216,7 +216,7 @@ if {strategy!r} == "__framework_bug__":
     )
 else:
     outcome = runner.run(runner.RunSpec(
-        strategy={strategy!r}, codes=("沪深300ETF",), params={{}},
+        strategy={strategy!r}, codes=("600519",), params={{}},
     ))
     assert not outcome.ok, "这个配置本意就是要失败的"
 views.render_failure(outcome)
@@ -309,7 +309,7 @@ class TestValidationGates:
 
     def test_empty_codes_disables_the_button(self):
         at = _app().run()
-        at.multiselect(key="q_codes").set_value([]).run()
+        at.text_input(key=keys.REAL_CODES).set_value("").run()
 
         assert _run_button(at).disabled
         assert any("标的" in w.value for w in at.warning)
@@ -321,7 +321,8 @@ class TestValidationGates:
         at.selectbox(key="q_strategy").select("diversification").run()
 
         # 三个标的的默认权重各 1/3，把第一个拉到 5.0 就超了。
-        widget = at.number_input(key="q_diversification_weights_沪深300ETF")
+        first = REAL_CODE_PRESETS[0]
+        widget = at.number_input(key=keys.weight_key("diversification", "weights", first))
         widget.set_value(5.0).run()
 
         assert _run_button(at).disabled
@@ -349,12 +350,21 @@ class TestValidationGates:
             [w.value for w in at.warning]
         assert not any("超过 100%" in w.value for w in at.warning)
 
-    def test_benchmark_cannot_also_be_a_traded_instrument(self):
-        """基准候选里不该出现已被选作标的的代码——那是一个必然失败的选项。"""
+    def test_a_benchmark_that_is_also_traded_is_refused_with_a_reason(self):
+        """★ 基准不能同时是策略交易的标的——引擎会抛 `ConfigError`。
+
+        侧栏**不**预先拦这一条：基准是个自由文本框，而"哪些是标的"由上面
+        那个代码框决定，两边同时改的时候预先拦会打架。所以这是**运行期**的
+        一堵墙——用户点下去，看到的必须是一句说得清的话，不是一个 traceback。
+        """
         at = _app().run()
-        options = at.selectbox(key="q_benchmark").options
-        codes = set(at.multiselect(key="q_codes").value)
-        assert not (codes & set(options)), (codes, options)
+        at.text_input(key=keys.REAL_BENCHMARK).set_value(REAL_CODE_PRESETS[0]).run()
+        _run_button(at).click().run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        body = " ".join(e.value for e in at.error) + " ".join(
+            m.value for m in at.markdown)
+        assert "基准" in body and "标的" in body, body[:300]
 
 
 class TestSweepMode:
@@ -451,18 +461,24 @@ class TestSweepMode:
         assert not at.exception, [str(e) for e in at.exception]
         assert any("abc" in w.value for w in at.warning)
 
-    def test_the_seed_axis_warns_that_it_is_not_a_robustness_test(self):
-        """★ 换种子 ≠ 稳健性检验。
+    def test_the_seed_axis_is_not_offered_at_all(self):
+        """★ `seed` 不再是一个可扫的轴，因为它扫了**什么都没变**。
 
-        两者极容易被混为一谈，而混为一谈的后果是"我做了稳健性检验"这个
-        错误的安心感——那正好是这个功能最该防住的自我欺骗。
+        它曾经是第三个全局轴，还配过一句"换种子 ≠ 稳健性检验"的提示。界面
+        只剩真实行情之后，真实行情根本不看 `seed`——那一轴上的每一格跑的
+        是同一份数据、同一组结果。热力图上是一整片同色，看着像"结论非常
+        稳健"，其实一个假设都没被检验过。这种轴比没有轴更坏，所以整条删了。
+
+        ★ 断言的是"没有任何一个轴的名字里带种子"，不是去匹配中文标签的
+        具体措辞——文案改了不该让这条红。
         """
         at = self._sweep()
-        at.selectbox(key="q_sweep_axis_y").set_value("seed").run()
 
         assert not at.exception, [str(e) for e in at.exception]
-        assert any("不是" in i.value and "稳健" in i.value for i in at.info), \
-            [i.value for i in at.info]
+        for key in ("q_sweep_axis_y", "q_sweep_axis_x"):
+            options = at.selectbox(key=key).options
+            assert options, key
+            assert not any("种子" in label for label in options), (key, options)
 
     def test_buy_and_hold_still_has_something_to_sweep(self):
         """★ 用户选"扫描维度含全局开关"的直接理由。
@@ -481,7 +497,7 @@ class TestSweepMode:
         # 所以这里断言的是"每个可选轴都是全局开关"这个**性质**，
         # 而不是去匹配具体的中文标签——标签改了不该让这条测试红。
         options = at.selectbox(key="q_sweep_axis_y").options
-        assert len(options) == 3, options
+        assert len(options) == 2, options
         assert all("全局开关" in label for label in options), options
         assert not any("权重" in label for label in options), options
         assert not _run_button(at).disabled, [w.value for w in at.warning]
@@ -787,10 +803,18 @@ class TestBrowseMode:
     """★ 第三个模式：数据浏览。
 
     这一页**不跑策略**——它把回测用的那份行情本身画出来（K 线 + 成交量 +
-    停牌 / 涨跌停标记）。所以这里盯的不是图长什么样（那是
+    缺口 / 涨跌停标记）。所以这里盯的不是图长什么样（那是
     `test_report_figures.py` 的活，标记的算法是 `test_ui_browse.py` 的活），
     而是**接线**：模式切得过去、控件还在、切回来状态不丢、出错了给一句话。
+
+    ★ 整个类走**离线行情**（`conftest.offline_real`）：这一页画的是数据本身，
+       不换源的话每条断言都在赌"今天腾讯通不通"、"今天这只标的有没有停牌"，
+       而且整个文件会被几十秒的网络往返拖住。
     """
+
+    @pytest.fixture(autouse=True)
+    def _offline(self, offline_real):
+        """把行情通道换成离线的。返回值用不到——`offline_real` 只做副作用。"""
 
     def _browse(self) -> AppTest:
         at = _app().run()
@@ -816,11 +840,11 @@ class TestBrowseMode:
     def test_the_counts_line_is_always_printed(self):
         """★ 计数行**永远**打印，含 0。
 
-        「停牌 0 天」和「停牌那一行坏了」在屏幕上必须能区分开。
+        「数据缺口 0 天」和「那一行坏了」在屏幕上必须能区分开。
         """
         line = _counts_line(self._browse())
         assert line.startswith("区间内")
-        for word in ("停牌", "一字板", "开盘贴板", "零成交"):
+        for word in ("数据缺口", "一字板", "开盘贴板", "零成交"):
             assert word in line, line
 
     def test_the_figure_title_carries_the_code_and_the_window(self):
@@ -836,7 +860,7 @@ class TestBrowseMode:
         from quant.ui.browse import build_browse
         from quant.ui.runner import RunSpec
 
-        code = CODE_PRESETS[0]
+        code = REAL_CODE_PRESETS[0]
         spec = RunSpec(
             strategy="buy_and_hold", codes=(code,),
             params={"weights": {code: 1.0}},
@@ -862,7 +886,7 @@ class TestBrowseMode:
         assert at.radio(key=keys.COST)
         assert at.radio(key=keys.FILL)
         assert at.number_input(key=keys.weight_key("buy_and_hold", "weights",
-                                                  CODE_PRESETS[0]))
+                                                  REAL_CODE_PRESETS[0]))
 
     def test_the_strategy_and_parameters_survive_a_browse_round_trip(self):
         """★ 去浏览一趟再回来，策略与参数还在。
@@ -910,8 +934,8 @@ class TestBrowseMode:
         first = at.session_state["q_browse_code"]
         before = _counts_line(at)
 
-        remaining = [c for c in CODE_PRESETS[:3] if c != first]
-        at.multiselect(key="q_codes").set_value(remaining).run()
+        remaining = [c for c in REAL_CODE_PRESETS if c != first]
+        at.text_input(key=keys.REAL_CODES).set_value(", ".join(remaining)).run()
 
         assert not at.exception, [str(e) for e in at.exception]
         assert at.session_state["q_browse_code"] in remaining
@@ -934,7 +958,7 @@ class TestBrowseMode:
         # ★ 取**原始值**，不要取 `at.selectbox(...).options[1]`：`options` 里
         #   装的是 `format_func` **格式化之后**的标签（"代码（ETF · T+1…）"），
         #   而 `set_value` 会再对它套一次 `format_func` → 查不到 → `ValueError`。
-        second = CODE_PRESETS[1]
+        second = REAL_CODE_PRESETS[1]
         assert second != first
         at.selectbox(key=keys.BROWSE_CODE).set_value(second).run()
         assert at.session_state["q_browse_code"] == second
@@ -947,17 +971,37 @@ class TestBrowseMode:
         assert at.session_state["q_browse_code"] == second, "记忆没起作用"
         assert _counts_line(at) == counts, "记忆起来了，但画的还是别的标的"
 
-    def test_clearing_every_code_shows_the_empty_state(self):
-        """★ `codes` 为空时那个 `selectbox` 的值是 `None`（实测），
+    def test_clearing_every_code_falls_back_to_the_benchmark(self):
+        """★ 代码框清空、基准还在：浏览页画的是**基准**，不是空态。
 
-        而 `build_browse(source, None)` 会抛——所以空态必须显式处理。
+        候选清单是「标的 + 基准」（`widgets._render_sidebar`），因为基准那份
+        行情也值得看一眼。所以"清空代码框"并不等于"没有可浏览的标的"——
+        这一页会继续画 `510500`，而且画得完全正常。
+
+        ★ 这条是**行为**断言，不是接线断言：没有它的话，哪天有人把候选
+        清单缩成"只有标的"，症状是清空代码框后突然变成一句话——而
+        `test_clearing_every_code_and_the_benchmark_shows_the_empty_state`
+        照样绿。
+        """
+        from quant.ui.presets import DEFAULT_BENCHMARK
+
+        at = self._browse()
+        at.text_input(key=keys.REAL_CODES).set_value("").run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        assert at.session_state["q_browse_code"] == DEFAULT_BENCHMARK
+        assert len(at.get("image")) == 1
+
+    def test_clearing_every_code_and_the_benchmark_shows_the_empty_state(self):
+        """★ 候选一个都不剩时，浏览页给的是**一句话**，不是一张空图。
 
         ★ `at.session_state` **没有 `.get()`**（实测会 `AttributeError`），
         而控件不渲染时它的 key 会被 Streamlit 清掉、索引会 `KeyError`。
         所以这里用 `in` 判断，不取值。
         """
         at = self._browse()
-        at.multiselect(key="q_codes").set_value([]).run()
+        at.text_input(key=keys.REAL_CODES).set_value("").run()
+        at.text_input(key=keys.REAL_BENCHMARK).set_value("").run()
 
         assert not at.exception, [str(e) for e in at.exception]
         assert "q_browse_code" not in at.session_state
@@ -1016,93 +1060,39 @@ class TestBrowseMode:
         assert not _stderr_noise(capsys), "浏览这条路吐了噪声"
 
 
-class TestRealSourceMode:
-    """侧栏「数据源：真实行情」这条线。**全程离线**：通道被换掉，缓存落到 `tmp_path`。
+class TestTheQuoteSourcePath:
+    """侧栏「标的」那一块 + 一次真实口径的运行。**全程离线**：通道被换掉，
+    缓存落到 `tmp_path`（见 `conftest.make_offline_real`）。
 
-    ★ 这里测的**不是**取数（那是 `test_data_web_source.py`，联网、`SOXA_LIVE=1`
-    才收集），而是**接线**：切到真实模式之后侧栏换控件、不误用中文简称、
-    落盘真的发生、浏览页那一行不再说"停牌"。真实通道换成 `SyntheticSource`
+    ★ 这个类原来叫 `TestRealSourceMode`，测的是侧栏那个「数据源：合成/真实」
+    开关。**那个开关删掉了**——界面只剩真实行情一条路，所以"切过去会怎样"
+    不再是问题，剩下的是"这条路本身对不对"：代码框收不收中文简称、结束日
+    拨不拨到最近已收盘交易日、一次运行落不落盘、页面上说不说清楚数据口径。
+
+    ★ 这里测的**不是**取数（那是 `test_data_web_source.py`，联网、
+    `SOXA_LIVE=1` 才收集），而是**接线**。真实通道换成 `SyntheticSource`
     之后，这条路径在离线环境下与联网时**走的是同一份代码**。
     """
 
-    @staticmethod
-    def _fake_channel(inner):
-        """顶替 `HttpQuoteSource`：构造不联网，`get_bars` 转给内存里的合成源。"""
-
-        class _Fake:
-            name = "fake-quote"
-
-            def __init__(self, *args, **kwargs):
-                self.calls = 0
-
-            def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
-                self.calls += 1
-                assert fqt == 1, "真实模式固定前复权——退到别的口径会让两次运行不可比"
-                return inner.get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
-
-        return _Fake
-
-    @pytest.fixture
-    def offline_real(self, monkeypatch, tmp_path):
-        """把真实通道和缓存目录都换成离线的，返回 (AppTest 工厂用的缓存, 内存源)。"""
-        from quant.data.cache import DiskBarCache
-        from quant.data.synthetic import SyntheticSource
-        from quant.ui import runner
-
-        # 覆盖默认回测区间（2022-2023）往前的那 420 天补量与往后到 2026 的
-        # 那段：真实模式会把结束日自动拨到"最近已收盘交易日"，而那是 2026 年。
-        # ★ 必须覆盖**侧栏真实模式的默认三个代码**（`REAL_CODE_PRESETS`）
-        # 加上基准。少一个的话 `DataPortal` 会（正确地）把那只标的当成
-        # "尚未上市"吞掉——回测照跑，但策略只剩一只标的可挑，那是个
-        # 与真实使用完全不同的形态，而屏幕上看不出任何区别。
-        inner = SyntheticSource(
-            ["600519", "000001", "510300", "510500"], "2020-06-01", "2026-12-31"
-        )
-        cache = DiskBarCache(self._fake_channel(inner)(), root=tmp_path)
-
-        monkeypatch.setattr(runner, "real_cache", lambda: cache)
-        return cache
-
-    def _real(self, cache) -> AppTest:
-        """切到真实模式。**不碰日期**——那正是用户第一次点运行时的样子。"""
-        at = _app().run()
-        at.radio(key=keys.SOURCE).set_value("real").run()
-        return at
-
-    def test_switching_to_real_swaps_the_code_widget(self, offline_real):
-        """★ 合成模式下是 multiselect（只能选预设），真实模式下是文本框。
-
-        两个控件**必须用不同的 key**（`REAL_CODES` ≠ `CODES`）：同一个 key
-        上换控件类型时，Streamlit 会拿上一个类型存的值去初始化新控件，而
-        `["600519", …]` 这种列表喂给 text_input 就是一片乱码/异常。
-        """
-        at = self._real(offline_real)
-
-        assert not at.exception, [str(e) for e in at.exception]
-        assert at.text_input(key=keys.REAL_CODES)
-        assert at.radio(key=keys.SOURCE).value == "real"
-        assert not [m for m in at.multiselect if m.key == keys.CODES], \
-            "真实模式下不该还渲染着合成的 multiselect"
-
     def test_the_end_date_is_pulled_to_the_last_closed_session(self, offline_real):
-        """切到真实时结束日**自动**拨到最近已收盘交易日。
+        """结束日的初值**自动**是最近已收盘交易日，不用天天手改。
 
-        用户要的就是"取到最近有效交易日"，不该每天手改一次日期。今天
-        （2026-09-13，周日）的口径是 09-11。
+        用户要的就是"取到最近有效交易日"。今天（2026-09-13，周日）的口径
+        是 09-11。
         """
         from quant.data.calendar import latest_closed_session
 
-        at = self._real(offline_real)
+        at = _app().run()
         assert at.date_input(key=keys.END).value == latest_closed_session().date()
 
-    def test_a_chinese_name_is_refused_and_the_button_is_disabled(self, offline_real):
-        """★ 中文简称在真实模式下必须**当场**被拦下，而不是等几十秒网络往返。
+    def test_a_chinese_name_is_refused_and_the_button_is_disabled(self):
+        """★ 中文简称必须**当场**被拦下，而不是等几十秒网络往返。
 
         `_preflight` 是最后一道防线，侧栏这一层给的是**更早、更近**的反馈：
         按钮禁用 + 一行红字。两者都要在，因为 AppTest 里按钮禁用不代表
         runner 会拒绝（用户可以直接改 `session_state`）。
         """
-        at = self._real(offline_real)
+        at = _app().run()
         at.text_input(key=keys.REAL_CODES).set_value("沪深300ETF").run()
 
         assert not at.exception, [str(e) for e in at.exception]
@@ -1112,8 +1102,8 @@ class TestRealSourceMode:
             [w.value[:60] for w in at.warning]
         assert _run_button(at).disabled
 
-    def test_a_real_run_produces_metrics_and_writes_the_cache(self, offline_real):
-        """★ 真实模式跑得通，而且**真的落盘**了。
+    def test_a_run_produces_metrics_and_writes_the_cache(self, offline_real):
+        """★ 点一次运行：跑得通，而且**真的落盘**了。
 
         "跑出指标"证明数据从通道经缓存进了引擎；"盘上有文件"证明那次取数
         不是只在内存里过了一遍——没有落盘的话，同一天里每跑一次都要重新
@@ -1121,55 +1111,46 @@ class TestRealSourceMode:
 
         通道是内存里的合成源，所以这一段与联网时走的是同一条代码路径。
         """
-        at = self._real(offline_real)
+        at = _app().run()
         _run_button(at).click().run()
 
         assert not at.exception, [str(e) for e in at.exception]
         assert not at.error, [e.value for e in at.error]
         outcome = at.session_state["q_outcome"]
         assert outcome.ok, outcome.failure
-        assert outcome.spec.source == "real"
         assert len(at.metric) >= 4
 
         files = sorted(p.name for p in offline_real.root.rglob("*.csv"))
         assert files, f"缓存目录里一个 CSV 都没有：{list(offline_real.root.rglob('*'))}"
         assert "_meta.json" in {p.name for p in offline_real.root.rglob("_meta.json")}
 
-    def test_the_real_run_says_where_the_data_came_from(self, offline_real):
-        """取数口径必须写在屏幕上——"这是合成的还是真的"不能靠猜。"""
-        at = self._real(offline_real)
+    def test_the_run_says_where_the_data_came_from(self, offline_real):
+        """★ 取数口径必须写在屏幕上。
+
+        用户没法从一张净值曲线看出这是不是前复权价——而口径错了，
+        除权日的跳空会被策略当成真实跌幅，图上完全看不出来。
+        """
+        at = _app().run()
         _run_button(at).click().run()
 
         text = " ".join(str(m.value) for m in at.markdown) + " ".join(
             str(c.value) for c in at.caption)
         assert "前复权" in text, text[:200]
 
-    def test_browsing_real_data_does_not_call_it_a_suspension(self, offline_real):
-        """★ 跨页一致：真实模式下浏览页那一行说的是「数据缺口」。
+    def test_browsing_does_not_call_a_gap_a_suspension(self, offline_real):
+        """★ 跨页一致：浏览页那一行说的是「数据缺口」，不是「停牌」。
 
-        同一个缺口在合成数据里只有一种成因（生成器只在停牌时整行不造），
-        在真实行情里至少有三种。这一页是用户唯一能"看见数据"的地方，
-        在这里把猜测写成事实，比不给数据更坏。
+        判据是"交易日历上有、这份行情里没有"，而**成因至少三种**（真停牌 /
+        还没上市 / 通道那天没拿到），从 frame 上分不出来。这一页是用户唯一
+        能"看见数据"的地方，在这里把猜测写成事实比不给数据更坏。
         """
-        at = self._real(offline_real)
+        at = _app().run()
         at.radio(key=keys.MODE).set_value("数据浏览").run()
 
         assert not at.exception, [str(e) for e in at.exception]
         line = _counts_line(at)
         assert "数据缺口" in line
         assert "停牌" not in line
-
-    def test_switching_back_leaves_the_synthetic_page_alone(self, offline_real):
-        """★ 反面：切回合成之后，说法必须**跟着回去**——"数据缺口"不能粘住。"""
-        at = self._real(offline_real)
-        at.radio(key=keys.SOURCE).set_value("synthetic").run()
-        at.radio(key=keys.MODE).set_value("数据浏览").run()
-
-        assert not at.exception, [str(e) for e in at.exception]
-        line = _counts_line(at)
-        assert "停牌" in line
-        assert "数据缺口" not in line
-
 
     def test_searching_by_name_lists_candidates_and_fills_the_code_box(
             self, offline_real, monkeypatch):
@@ -1190,7 +1171,7 @@ class TestRealSourceMode:
             SearchHit(code="159919", name="沪深300ETF嘉实", kind="ETF", market="sz"),
         ])
 
-        at = self._real(offline_real)
+        at = _app().run()
         before = at.text_input(key=keys.REAL_CODES).value
         at.text_input(key=keys.REAL_SEARCH).set_value("沪深300ETF").run()
         at.button(key=keys.REAL_SEARCH_RUN).click().run()
@@ -1218,7 +1199,7 @@ class TestRealSourceMode:
             SearchHit(code="510300", name="沪深300ETF华泰柏瑞", kind="ETF", market="sh"),
         ])
 
-        at = self._real(offline_real)
+        at = _app().run()
         at.text_input(key=keys.REAL_SEARCH).set_value("hs300").run()
         at.button(key=keys.REAL_SEARCH_RUN).click().run()
         before = at.text_input(key=keys.REAL_CODES).value
@@ -1242,7 +1223,7 @@ class TestRealSourceMode:
 
         monkeypatch.setattr(widgets, "search_instruments", dead)
 
-        at = self._real(offline_real)
+        at = _app().run()
         at.text_input(key=keys.REAL_SEARCH).set_value("贵州茅台").run()
         at.button(key=keys.REAL_SEARCH_RUN).click().run()
 

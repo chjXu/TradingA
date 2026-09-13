@@ -5,29 +5,19 @@
 
 from __future__ import annotations
 
-import pandas as pd
-
 from ..portfolio.cost import CostModel
 
 __all__ = [
-    "BENCHMARK_PRESETS",
-    "CODE_PRESETS",
     "COST_PRESETS",
     "DEFAULT_BENCHMARK",
     "DEFAULT_END",
     "DEFAULT_START",
-    "REAL_DEFAULT_BENCHMARK",
     "REAL_CODE_PRESETS",
-    "SOURCES",
-    "SOURCE_REAL",
-    "SOURCE_SYNTHETIC",
-    "SYNTHETIC_FLAG_DEFAULTS",
     "FILL_MODES",
     "MODE_BROWSE",
     "MODE_SINGLE",
     "MODE_SWEEP",
     "MODES",
-    "SOURCE_PAD",
     "describe_instrument",
 ]
 
@@ -48,76 +38,13 @@ MODE_BROWSE = "数据浏览"
 #: 「单次回测 / 参数扫描 / 数据浏览」之外的另一种排列，没有理由。
 MODES: tuple[str, ...] = (MODE_SINGLE, MODE_SWEEP, MODE_BROWSE)
 
-#: 默认基准。必须**不在** `CODE_PRESETS` 里——基准不能同时是策略交易的标的，
-#: 引擎会（正确地）抛 `ConfigError`。
-DEFAULT_BENCHMARK = "中证500ETF"
+#: 默认基准。★ 是一个**代码**（中证500ETF），不是中文简称——界面只走真实
+#: 行情，而真实通道不认中文名。用别的标的当基准要自己填代码。
+DEFAULT_BENCHMARK = "510500"
 
-#: 数据源。「合成 / 真实」这个开关**只接单次回测与数据浏览两页**，
-#: 参数扫描仍只用合成数据（真实数据下每格一次网络请求，会被放大几十倍）。
-#: 键是英文（进 `RunSpec.source`、进缓存键），值是侧栏上显示的中文——
-#: 与 `COST_PRESETS` / `FILL_MODES` 同一个形状。
-SOURCE_SYNTHETIC = "synthetic"
-SOURCE_REAL = "real"
-
-SOURCES: dict[str, str] = {
-    SOURCE_SYNTHETIC: "合成数据（不联网、可复现；四个「现实麻烦」开关只在这里生效）",
-    SOURCE_REAL: (
-        "真实行情（腾讯/新浪免费通道，落盘缓存）。"
-        "★ 只认 **6 位数字代码**——旧代码那种中文简称（'沪深300ETF'）在真实通道里取不到。"
-    ),
-}
-
-#: 真实模式下的基准：`DEFAULT_BENCHMARK` 是中文简称，真实通道取不到。
-#: 510500 是中证500ETF 的代码，与它指同一只标的。
-REAL_DEFAULT_BENCHMARK = "510500"
-
-#: 真实模式的代码输入框初值。刻意挑三种不同类型的标的（沪市股票 / 深市股票 /
+#: 标的输入框的初值。刻意挑三种不同类型的标的（沪市股票 / 深市股票 /
 #: 沪市 ETF），让用户第一次点开就能看见「标的类型决定成本与 T+1/T+0」这件事。
 REAL_CODE_PRESETS: tuple[str, ...] = ("600519", "000001", "510300")
-
-#: 四个合成开关的默认值。**与 `RunSpec` 的字段默认值必须一致**——
-#: 真实模式下界面把它们强制回这一组，`runner._preflight` 拿同一张表做校验。
-#: 两处各写一份的话，「界面复位了但 preflight 认的是另一组」会直接让
-#: 真实模式永远跑不起来，而报错消息里看不出是这里漂了。
-SYNTHETIC_FLAG_DEFAULTS: dict[str, bool] = {
-    "listing_jitter": True,
-    "with_gaps": True,
-    "with_limits": True,
-    "with_zero_volume": True,
-}
-
-#: 数据源窗口相对回测区间**向前**的补量。
-#:
-#: 两个用途：一是保证合成出来的基准在回测起点时已经上市（否则相对指标
-#: 全是 NaN，而图上什么都看不出来），二是给 `warmup > 0` 留出取数空间
-#: （`DataPortal` 会向 `start` 之前取数，而数据源只能给出它自己范围内的）。
-#:
-#: 420 自然日 ≈ 290 个交易日 > `SyntheticConfig.max_listing_delay`（250）。
-#: **这个不等式由测试钉住**（`test_ui_runner.py`），改了一边忘了另一边会红。
-SOURCE_PAD = pd.Timedelta(days=420)
-
-#: 标的预设。括注是 `Instrument` 据此推出的交易规则——把它显示出来，
-#: 用户才能看见"标的类型决定成本与 T+1/T+0"这一层，而不是敲进一个
-#: `Instrument` 判不出类型的字符串然后困惑于结果。
-#:
-#: 这些文案由 `describe_instrument` 生成，`test_ui_schema.py` 断言它们
-#: 和 `Instrument.from_code` 的实际判定一致——文案不能和代码各说各话。
-CODE_PRESETS: tuple[str, ...] = (
-    "沪深300ETF",
-    "纳指科技ETF",
-    "黄金ETF基金",
-    "600519",
-    "300750",
-    "688981",
-)
-
-#: 基准候选。刻意与 `CODE_PRESETS` 不相交。
-BENCHMARK_PRESETS: tuple[str, ...] = (
-    DEFAULT_BENCHMARK,
-    "中证1000ETF",
-    "创业板ETF",
-    "恒生科技ETF",
-)
 
 #: 成本预设。`CostModel()` 本身就是"真实成本"——没有另一个叫 DEFAULT 的常量。
 COST_PRESETS: dict[str, str] = {

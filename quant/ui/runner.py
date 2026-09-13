@@ -8,18 +8,26 @@
 
 ## 三件容易做错的事
 
-1. **基准必须被造出来。** 合成数据源只生成你传给它的 `codes`，所以基准
-   必须 append 进数据源。忘了的话 `DataPortal` 会吞掉 `NoDataError`、
-   `_attach_benchmark` 打一行看不见的日志，然后返回一个**不带基准**的结果——
-   界面上一字不报，阿尔法与贝塔静默变成 NaN。
+1. **基准必须真的取得到。** 真实源是**按需取数**的——引擎问哪只就取哪只，
+   基准也不例外。所以基准代码写错时没有一个"忘了 append"的硬错误可抓：
+   `DataPortal` 会吞掉 `NoDataError`、`_attach_benchmark` 打一行看不见的
+   日志，然后返回一个**不带基准**的结果——界面上一字不报，阿尔法与贝塔
+   静默变成 NaN。`_post_run_notices` 是这条路上的最后一道防线。
 
-2. **基准必须 append 到 codes 的末尾。** `SyntheticSource._generate` 用
-   `enumerate` 的序号决定每只标的的随机种子（`seed + 1000*(offset+1)`）。
-   插到前面或中间会让所有已有标的的行情整体漂移——症状是"只改了基准，
-   策略净值全变了"。
+2. **数据源只此一处。** `build_source` 是全仓库唯一构造回测数据源的地方，
+   界面、参数扫描、数据浏览都走它——所以"浏览页画的"和"回测用的"不可能
+   是两份行情。
 
 3. **错误要分阶段。** `ConfigError` / `ValueError` 来自四个不同的地方，
    用户需要的是"哪一步错了、该怎么改"，而不是一段 traceback。
+
+## 合成数据不在这个模块里
+
+界面只跑真实行情。`quant/data/synthetic.py` 仍然存在，但它是**测试与
+docstring 例子的离线底座**——这个模块（以及整个 `quant/ui/`）不再 import 它。
+断掉这条依赖是刻意的：合成源要提前声明全部标的、要补 `SOURCE_PAD`，
+那些规则一旦渗进 UI 就会让"浏览页画的是不是回测那份行情"变成一个
+需要人盯的问题。
 """
 
 from __future__ import annotations
@@ -35,8 +43,8 @@ from ..backtest.recorder import BacktestResult
 from ..data.base import DataSource
 from ..data.cache import DiskBarCache
 from ..data.calendar import latest_closed_session
-from ..data.sources.web_source import HttpQuoteSource, is_quote_code
-from ..data.synthetic import SyntheticSource
+from ..data.sources import FallbackSource, HttpQuoteSource, QstockSource
+from ..data.sources.web_source import is_quote_code
 from ..exceptions import (
     ConfigError,
     DataError,
@@ -52,11 +60,6 @@ from .presets import (
     DEFAULT_END,
     DEFAULT_START,
     FILL_MODES,
-    REAL_DEFAULT_BENCHMARK,
-    SOURCE_PAD,
-    SOURCE_REAL,
-    SOURCE_SYNTHETIC,
-    SYNTHETIC_FLAG_DEFAULTS,
     cost_model_for,
 )
 
@@ -66,6 +69,7 @@ __all__ = [
     "RunOutcome",
     "RunSpec",
     "build_source",
+    "real_cache",
     "run",
     "spec_cache_key",
 ]
@@ -74,7 +78,10 @@ __all__ = [
 #: 让旧缓存自然失效，而不是让不同配置撞上同一个键。
 #:
 #: 2：加了 `RunSpec.source`（合成 / 真实）。
-CACHE_SCHEMA_VERSION = 2
+#: 3：界面只剩真实行情——删掉 `source` 与四个合成开关。旧载荷会被
+#:    `from_payload` 拒掉（不是"少几个键就用默认值"，那会让一份按合成数据
+#:    跑出来的缓存被当成真实行情的结果）。
+CACHE_SCHEMA_VERSION = 3
 
 #: 日期一律用 `'YYYY-MM-DD'` 字符串存：可 JSON、可比较、不带时区，
 #: 也不会在 pickle 往返之后变成一个 datetime 对象。
@@ -98,32 +105,20 @@ class RunSpec:
     cost_preset: str = "realistic"
     fill: str = "next_open"
     warmup: int = 0
+    #: ★ `seed` 留在 `RunSpec` 里，但**界面不再暴露它**、扫描轴里也没有它。
+    #: 真实行情与它无关；留着是因为 `SyntheticSource` 仍然要在测试与
+    #: docstring 例子里被配置，而那个类收的就是这个字段。
+    #:
+    #: （它还在 `rf` **前面**——所以不能顺手删：`RunSpec` 允许按位置传前几个
+    #: 参数，删掉中间的字段会把 `rf` 之后的位置实参**静默换位**。）
     seed: int = 42
     rf: float = 0.02
-
-    # 合成数据的"现实麻烦"开关
-    listing_jitter: bool = True
-    with_gaps: bool = True
-    with_limits: bool = True
-    with_zero_volume: bool = True
-
-    #: 数据源：`SOURCE_SYNTHETIC` / `SOURCE_REAL`。
-    #: ★ 它决定**上面那四个开关生不生效**，所以放在它们后面。
-    #: （放在字段表末尾还有个实际理由：`RunSpec` 允许按位置传前几个参数，
-    #: 插在中间会把已有的位置实参静默换位。）
-    source: str = SOURCE_SYNTHETIC
 
     def __post_init__(self) -> None:
         # list 与 tuple 在 dataclass 的 __eq__ 里不相等。不归一化的话
         # `RunSpec(codes=["A"]) != RunSpec(codes=("A",))`，而
         # `from_payload` 造出来的是 tuple——往返测试会假失败。
         object.__setattr__(self, "codes", tuple(self.codes))
-
-        if self.source not in (SOURCE_SYNTHETIC, SOURCE_REAL):
-            raise ConfigError(
-                f"未知的数据源 {self.source!r}，"
-                f"可选：{SOURCE_SYNTHETIC} / {SOURCE_REAL}"
-            )
 
         forbidden = {"name", "codes"} & set(self.params)
         if forbidden:
@@ -156,13 +151,6 @@ class RunSpec:
             "warmup": self.warmup,
             "seed": self.seed,
             "rf": self.rf,
-            "source": self.source,
-            "flags": {
-                "listing_jitter": self.listing_jitter,
-                "with_gaps": self.with_gaps,
-                "with_limits": self.with_limits,
-                "with_zero_volume": self.with_zero_volume,
-            },
         }
 
     @classmethod
@@ -174,7 +162,6 @@ class RunSpec:
                 f"缓存的配置版本是 {version}，当前是 {CACHE_SCHEMA_VERSION}，"
                 "请重新运行一次回测"
             )
-        data.update(data.pop("flags", {}))
         data["codes"] = tuple(data.get("codes", ()))
         return cls(**data)
 
@@ -283,6 +270,11 @@ def run(spec: RunSpec) -> RunOutcome:
         result = with_metrics(result, rf=spec.rf)
 
         notices.extend(_post_run_notices(spec, result))
+        # ★ 通道那一句必须在**跑完之后**追加：取数之前没人知道 qstock 那条
+        #   通不通、缓存命不命中。见 `channel_note`。
+        note = channel_note(source)
+        if note:
+            notices.append(note)
         return RunOutcome(
             spec=spec, result=result, metrics=dict(result.metrics),
             checks=tuple(sanity_checks(result)), notices=tuple(notices),
@@ -315,15 +307,16 @@ def check_window(start: str, end: str) -> None:
     `build_browse`（数据浏览）。浏览模式不走 `_preflight`——它不需要策略
     参数。
 
-    ★ 少了这一步**不会崩**，而是给出一句更坏的话。本机实测
-    （`start=2025-01-01, end=2022-01-01`）：
+    ★ 少了这一步**不会崩**，而是给出一句**看着差不多、但把人引向别处**的话。
+    本机实测 `start=2025-01-01, end=2022-01-01`：
 
-    * 有这一步 → 「起始日期 2025-01-01 必须早于结束日期 2022-01-01。」
-    * 拿掉之后 → 「起始日期 **2023-11-08** 晚于结束日期 2022-01-01。」
-      （`natural_days` 从 `SyntheticSource` 里抛的；2023-11-08 是内部补的
-      `SOURCE_PAD`，用户从未输入过这个日期）
+    * 有这一步 → 阶段「校验配置」，说明「起始日期 2025-01-01 **必须早于**
+      结束日期 2022-01-01。」
+    * 拿掉之后 → 阶段「**运行回测**」，说明「起始日期 2025-01-01 **晚于**
+      结束日期 2022-01-01。」，并附一句「取数失败。检查一下网络……」
 
-    后者通顺、指着一个不存在的输入，比 traceback 更难排查。
+    后半句是关键：它句通顺、数字也对，但把用户推去查网络——而真正填错的
+    是他左边那两个日期框。一个指错方向的提示比 traceback 更难查。
     """
     if normalize_date(start) >= normalize_date(end):
         raise ConfigError(f"起始日期 {start} 必须早于结束日期 {end}。")
@@ -366,12 +359,11 @@ def _preflight(spec: RunSpec) -> None:
             f"未知的成交模式 {spec.fill!r}，可选：{'、'.join(FILL_MODES)}"
         )
 
-    if spec.source == SOURCE_REAL:
-        _check_real_spec(spec)
+    _check_codes(spec)
 
 
-def _check_real_spec(spec: RunSpec) -> None:
-    """真实模式专属的检查，全部赶在**取数之前**说清楚。
+def _check_codes(spec: RunSpec) -> None:
+    """代码形态的检查，全部赶在**取数之前**说清楚。
 
     ★ 这不是锦上添花的校验。真实通道报错的形状是一串前缀规则说明
     （`web_source._secid` 那三段），对用户毫无帮助；而且那要等好几十秒的
@@ -380,7 +372,7 @@ def _check_real_spec(spec: RunSpec) -> None:
     bad = [c for c in spec.codes if not is_quote_code(c)]
     if bad:
         raise ConfigError(
-            f"真实行情只认 6 位数字代码，这几个不行：{bad}。"
+            f"行情通道只认 6 位数字代码，这几个不行：{bad}。"
             "不知道代码就用侧栏的「按名字搜索」——中文名 / 拼音 / 代码都能搜"
             "（'沪深300ETF' / 'hs300'），点一个候选就会填进来；指数会自动带"
             "前缀（如 'sh000300'），手填的话前缀得自己写。"
@@ -388,51 +380,18 @@ def _check_real_spec(spec: RunSpec) -> None:
 
     if spec.benchmark and not is_quote_code(spec.benchmark):
         raise ConfigError(
-            f"真实行情下基准也必须是一个代码，当前是 {spec.benchmark!r}。"
-            f"如果指的是中证500ETF，请填 '{REAL_DEFAULT_BENCHMARK}'。"
-        )
-
-    stray = sorted(
-        k for k, default in SYNTHETIC_FLAG_DEFAULTS.items()
-        if getattr(spec, k) != default
-    )
-    if stray:
-        # ★ 静默忽略比报错更糟：用户会以为自己关掉了停牌/涨跌停，
-        #   而真实数据里这些现象照样存在。界面上切到真实模式时这几个
-        #   开关会被**强制复位**，所以走到这里说明有人是直接构造的 spec。
-        raise ConfigError(
-            f"数据源是真实行情，但这几个合成开关被改过：{stray}。"
-            "它们在真实数据下不生效，所以这里直接拦下来而不是装作没看见。"
+            f"基准也必须是一个代码，当前是 {spec.benchmark!r}。"
+            f"如果指的是中证500ETF，请填 '{DEFAULT_BENCHMARK}'。"
         )
 
 
 def build_source(spec: RunSpec) -> tuple[DataSource, list[str]]:
-    """按 `spec.source` 造数据源。★ 这是全仓库**唯一**构造数据源的地方。
+    """造数据源：腾讯为主、新浪兜底（见 `data/sources/web_source.py`），落盘缓存。
+    ★ 这是全仓库**唯一**构造数据源的地方。
 
-    合成（默认）——`SyntheticSource`，**基准也由它生成**。
-    真实 —— `HttpQuoteSource` 外面套一层 `DiskBarCache`。
-    """
-    if spec.source == SOURCE_REAL:
-        return _build_real_source(spec)
-    return _build_synthetic_source(spec)
-
-
-def real_cache() -> DiskBarCache:
-    """真实行情的缓存对象。**构造它不会取数**，只是把通道拼好。
-
-    界面用它显示缓存状态 / 清空缓存（`describe()` / `clear()` 都只读盘）。
-    ★ 通道选择只此一处：`_build_real_source` 也走它，所以"界面上看到的缓存"
-    和"回测真正用的缓存"不可能指向两个目录。
-    """
-    return DiskBarCache(HttpQuoteSource())
-
-
-def _build_real_source(spec: RunSpec) -> tuple[DataSource, list[str]]:
-    """真实行情：腾讯为主、新浪兜底（见 `data/sources/web_source.py`），落盘缓存。
-
-    ★ 这里**不追加基准**。合成源需要提前声明全部标的（它要生成），而真实源
-    是**按需取数**的——引擎来问哪只就取哪只，基准自己会被问到。追加进 codes
-    反而会让 `sessions()` 的并集多算出基准的交易日。
+    ★ 这里**不追加基准**。真实源是**按需取数**的——引擎来问哪只就取哪只，
+    基准自己会被问到。追加进 codes 反而会让 `sessions()` 的并集多算出基准的
+    交易日。
 
     复权口径固定**前复权**（`fqt=1`）：回测要的是复权价，不复权价在除权日的
     跳空会被策略当成真实跌幅。`HttpQuoteSource` 在 `fqt=1` 时**不会**退到新浪
@@ -449,46 +408,61 @@ def _build_real_source(spec: RunSpec) -> tuple[DataSource, list[str]]:
     ]
 
 
-def _build_synthetic_source(spec: RunSpec) -> tuple[SyntheticSource, list[str]]:
-    """合成数据源。**基准也由它生成。**
+def real_cache() -> DiskBarCache:
+    """行情缓存对象。**构造它不会取数**，只是把通道拼好。
 
-    ★ 见模块顶部第 1、2 条：不把基准加进来，它会静默消失；加的时候必须
-    在**末尾**，否则所有已有标的的行情都会漂移。
+    界面用它显示缓存状态 / 清空缓存（`describe()` / `clear()` 都只读盘）。
+    ★ 通道选择只此一处：`build_source` 也走它，所以"界面上看到的缓存"
+    和"回测真正用的缓存"不可能指向两个目录。
 
-    ★ 这个函数是**唯一**构造回测数据源的地方，`SOURCE_PAD` 也留在这里。
-    数据浏览页（`browse.py`）走同一条路是刻意的，而且它收的是**同一个
-    `RunSpec`**：每个 code 的种子是 `seed + 1000*(它在 codes 里的下标+1)`，
-    而生成结果**还依赖请求的区间长度**——漏掉基准的追加位置或那 420 天补量，
-    浏览页画出来的就**不是**回测看到的那份行情，而两边看上去都完全正常。
-
-    （收 `RunSpec` 而不是散开的十几个开关，是为了让"多了一个合成开关、
-    浏览页忘了跟上"这件事**不可能发生**：新开关在 `RunSpec` 上加字段、
-    在这里加一行，浏览页自己就跟着变了。散开的参数表会各自漂。）
+    ★ 它同时是**离线测试唯一的注入点**：`build_source` 走这里拿缓存对象，
+    所以 monkeypatch 掉这个函数，整条 UI 路径（单次回测 / 扫描 / 浏览）就
+    完全不联网了——不需要为测试在 `build_source` 里开任何后门。
     """
-    codes = list(spec.codes)
-    notices: list[str] = []
+    return DiskBarCache(_channels())
 
-    appended = bool(spec.benchmark) and spec.benchmark not in codes
-    if appended:
-        codes.append(spec.benchmark)   # ← 末尾。见模块文档第 2 条。
 
-    source = SyntheticSource(
-        codes,
-        start=normalize_date(spec.start) - SOURCE_PAD,
-        end=spec.end,
-        seed=spec.seed,
-        listing_jitter=spec.listing_jitter,
-        with_gaps=spec.with_gaps,
-        with_limits=spec.with_limits,
-        with_zero_volume=spec.with_zero_volume,
-    )
+def _channels() -> FallbackSource:
+    """行情通道，**按优先级**：qstock 优先，不可用就自动退到腾讯 / 新浪。
 
-    if appended:
-        notices.append(
-            f"基准 {spec.benchmark!r} 由合成数据现场生成。它与其他标的用同一个"
-            "随机源但**独立的种子**，所以与策略标的不相关——这正是基准该有的样子。"
-        )
-    return source, notices
+    ★ 顺序是有意的。qstock 是这里唯一一个"自带接口定义与列名映射"的通道，
+    数据口径最省心；但它在本机**不可用**——`import qstock` 自己就联网
+    （`qstock/s/stock/ths_em_pool.py:15` 模块级调 `latest_trade_date()`），
+    而东财行情域名 0.1 秒被 RST（`qstock_source.py` 顶部有完整实测）。
+    所以本机实际跑的仍是腾讯，这不是配置错了，是回退生效了。
+
+    ★ 构造**不取数**，也不 import qstock：`QstockSource` 是第一次 `get_bars`
+    才 import 的（`qstock_source.py:74`）。所以侧栏每渲染一次都构造这个对象
+    是安全的——真去 import 的话，页面每刷新一次就多一次网络往返。
+    """
+    return FallbackSource((QstockSource(), HttpQuoteSource()))
+
+
+def channel_note(source: DataSource) -> str | None:
+    """「这次的数据到底是谁给的」——**取数之后**才回答得出来。
+
+    ★ 为什么不能在 `build_source` 里写进 `notes`：那一刻一次数都还没取，
+    qstock 那条通不通、缓存命不命中，都还不知道。提前写死就成了撒谎。
+
+    返回 `None` 表示这一层拿不到信息（例如浏览页换了别的源），调用方跳过。
+    """
+    upstream = getattr(source, "upstream", source)      # 穿过 DiskBarCache
+    if not isinstance(upstream, FallbackSource):
+        return None
+
+    used = upstream.last_transport
+    if used is None:
+        # 一次上游都没碰到 → 全部命中落盘缓存。这本身是值得说的：
+        # 用户会想知道"刚才那次到底联没联网"。
+        return "行情来自**落盘缓存**（本次没有联网取数）。"
+
+    note = f"行情通道：**{used}**。"
+    skipped = [n for n in upstream.notes if "跳过" in n]
+    if skipped:
+        note += "本次按优先级跳过：" + "；".join(skipped)
+    else:
+        note += "（首选通道 qstock，不可用时自动退到腾讯 / 新浪。）"
+    return note
 
 
 def _post_run_notices(spec: RunSpec, result: BacktestResult) -> list[str]:
@@ -523,15 +497,12 @@ def _post_run_notices(spec: RunSpec, result: BacktestResult) -> list[str]:
 
 _HINTS: dict[str, str] = {
     "校验配置": "改一下左侧的配置再运行。",
-    "构造数据源": (
-        "合成数据造不出这个区间的行情。把回测区间挪到 2020 年之后，"
-        "或者把它拉长一些。"
-    ),
+    "构造数据源": "行情缓存建不起来——重启一次界面，或者清空行情缓存再试。",
     "构造策略": "策略参数不合法，按上面的提示改一下。",
     "构造引擎": "引擎拒绝了这组配置，最常见的原因是基准与策略标的重复。",
     "运行回测": (
-        "回测跑到一半失败。通常是区间太短，或某个标的在该区间内长期没有行情"
-        "（合成数据会让部分标的晚上市）。把区间拉长试试。"
+        "回测跑到一半失败。通常是区间太短，或某个标的在该区间内没有行情"
+        "（还没上市、已退市、或代码填错了）。把区间挪一挪试试。"
     ),
 }
 
@@ -544,11 +515,14 @@ def _explain(stage: str, exc: BaseException) -> RunFailure:
         hint = "日期无法解析，请用日期选择器重新选。"
     elif isinstance(exc, NoDataError):
         hint = (
-            "某个标的在回测区间内没有任何行情（合成数据会让部分标的晚上市）。"
-            "把区间往后挪，或者去掉这只标的。"
+            "某个标的在回测区间内没有任何行情——可能是这段时间还没上市、"
+            "已经退市，或者代码填错了。把区间挪一挪，或者去掉这只标的。"
         )
     elif isinstance(exc, DataError):
-        hint = "数据源取数失败。把回测区间改到 2020 年之后试试。"
+        hint = (
+            "取数失败。检查一下网络（行情走腾讯/新浪的公开通道），"
+            "或者把回测区间改成最近几年——太老的区间不一定有数据。"
+        )
     elif "的参数不对" in detail:
         # `registry.build()` 把构造函数的 TypeError 包成了 ConfigError。
         # 走到这里说明 schema 给这个策略传了它不接受的参数——是框架 bug，

@@ -32,11 +32,10 @@ __all__ = [
     "weight_key",
     "sweep_values_key",
     # 控件键 · 全局
-    "CODES", "STRATEGY", "START", "END", "CASH", "BENCHMARK",
-    "COST", "FILL", "JITTER", "GAPS", "LIMITS", "ZERO_VOLUME",
-    "SEED", "WARMUP", "RUN", "MODE",
+    "STRATEGY", "START", "END", "CASH",
+    "COST", "FILL", "WARMUP", "RUN", "MODE",
     # 控件键 · 真实行情
-    "SOURCE", "REAL_CODES", "REAL_BENCHMARK", "CACHE_CLEAR",
+    "REAL_CODES", "REAL_BENCHMARK", "CACHE_CLEAR",
     "REAL_SEARCH", "REAL_SEARCH_RUN", "real_search_hit_key",
     # 控件键 · 数据浏览
     "BROWSE_CODE",
@@ -45,16 +44,10 @@ __all__ = [
     "SWEEP_METRIC",
     # 状态键（非控件）
     "OUTCOME", "RESULT_KEY", "FAILURE", "SWEEP_RESULT", "PENDING_LOAD",
-    "BROWSE_TARGET", "SOURCE_SEEN", "REAL_SEARCH_HITS",
+    "BROWSE_TARGET", "REAL_SEARCH_HITS",
 ]
 
 PREFIX = "q_"
-
-#: ★ 真实模式的代码/基准用**独立的 key**（`REAL_CODES` / `REAL_BENCHMARK`），
-#: 不复用 `CODES` / `BENCHMARK`：同一个 key 上换控件类型（multiselect ↔
-#: text_input）时，Streamlit 会拿着上一个类型存下的值去初始化新控件，而
-#: `"600519, 000001"` 这种字符串喂给 multiselect 的默认值会直接抛异常。
-#: 两者是不同的东西，就该有不同的 key。
 
 
 def global_key(name: str) -> str:
@@ -98,19 +91,12 @@ def sweep_values_key(axis_key: str) -> str:
 
 # --------------------------------------------------------------- 控件键 · 全局
 
-CODES = global_key("codes")
 STRATEGY = global_key("strategy")
 START = global_key("start")
 END = global_key("end")
 CASH = global_key("cash")
-BENCHMARK = global_key("benchmark")
 COST = global_key("cost")
 FILL = global_key("fill")
-JITTER = global_key("jitter")
-GAPS = global_key("gaps")
-LIMITS = global_key("limits")
-ZERO_VOLUME = global_key("zerovol")
-SEED = global_key("seed")
 WARMUP = global_key("warmup")
 RUN = global_key("run")
 
@@ -119,9 +105,7 @@ MODE = global_key("mode")
 
 # --------------------------------------------------------- 控件键 · 真实行情
 
-#: 数据源开关（合成 / 真实）。
-SOURCE = global_key("source")
-#: 真实模式的代码文本框与基准文本框。见模块顶部关于"换控件类型"的注释。
+#: 代码文本框与基准文本框。
 REAL_CODES = global_key("real_codes")
 REAL_BENCHMARK = global_key("real_benchmark")
 #: 「清空行情缓存」按钮。
@@ -198,8 +182,3 @@ BROWSE_TARGET = global_key("browse_target")
 #: ★ 也不能只存 `hits`：还要能区分"搜过了但没匹配"和"还没搜过"。前者要给出
 #: 一句「没有匹配」，后者什么都不该显示。
 REAL_SEARCH_HITS = global_key("real_search_hits")
-
-#: 上一次渲染时数据源是哪个。**非控件键**——`SOURCE` 自己就是那个 radio，
-#: 而我们要的是"**这一轮刚刚切过去**"这个事件（切换时把结束日自动拨到最近
-#: 已收盘交易日）。记在控件键上读不出"变化"，只能另存一份。
-SOURCE_SEEN = global_key("source_seen")

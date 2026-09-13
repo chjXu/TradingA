@@ -1,8 +1,13 @@
-"""UI 运行层测试。**全部不依赖 streamlit。**
+"""UI 运行层测试。**全部不依赖 streamlit，也全部不联网。**
 
 `quant/ui/runner.py` 是整个界面里唯一有真实逻辑的地方，所以最有牙的断言
 全在这里。这不是巧合——`test_ui_app.py` 那个 `AppTest` 冒烟测试在
 streamlit 装不上时会永远绿着跳过，它不提供任何保证；保证在这里。
+
+★ 行情一律走**离线替身**（见 `_offline_quotes` 与 `tests/conftest.py`）：
+界面只剩真实通道之后，`run()` 会一路走到 `HttpQuoteSource`，而真实数据
+需要网络、还会随除权改写。所以这里换掉的是 `real_cache` 这**一个**函数
+——被测的仍然是生产代码那条路，只是末端接在一份内存合成行情上。
 """
 
 from __future__ import annotations
@@ -20,10 +25,12 @@ from quant.analytics.summary import Check
 from quant.data.base import DataSource
 from quant.data.cache import DiskBarCache
 from quant.data.calendar import TradingCalendar, latest_closed_session
+from quant.data.sources import FallbackSource
+from quant.data.sources.qstock_source import QstockSource
 from quant.data.synthetic import SyntheticConfig
 from quant.exceptions import ConfigError
 from quant.strategy.registry import available
-from quant.ui.presets import REAL_DEFAULT_BENCHMARK, SOURCE_PAD, SOURCE_REAL
+from quant.ui.presets import DEFAULT_BENCHMARK
 from quant.ui.runner import (
     CACHE_SCHEMA_VERSION,
     RunOutcome,
@@ -48,7 +55,10 @@ class _Channel(DataSource):
     def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
         raise AssertionError(f"构造数据源时不该取数（code={code!r}）")
 
-CODES = ("沪深300ETF", "纳指科技ETF")
+#: 6 位真代码。界面只剩真实通道，代码形态是**前置校验**过的，中文简称
+#: 会在取数之前就被拦下来（见 `TestSourceConstruction`）。
+#: 这两只都在 `tests/conftest.py` 的离线行情覆盖范围内（`REAL_CODE_PRESETS`）。
+CODES = ("600519", "000001")
 START, END = "2023-01-01", "2023-12-31"
 
 #: 仓库根。子进程测试要用它当 `cwd`，否则子进程 import 不到 `quant`。
@@ -70,6 +80,8 @@ class TestStreamlitIsNotRequired:
 
     _CODE = """
 import sys
+import tempfile
+from pathlib import Path
 
 BLOCKED = "streamlit"
 
@@ -89,17 +101,35 @@ from quant import RunOutcome, RunSpec          # 惰性导出
 from quant.ui import browse, presets, runner   # 界面的逻辑层
 from quant.ui.schema import default_params     # 参数翻译
 
+# 子进程里没有 pytest，拿不到 `tests/conftest.py` 的离线替身，所以在这里
+# 手工装一份：把 `real_cache` 换成"内存合成行情 + 临时目录缓存"。用的正是
+# 生产代码里那个唯一的注入点，下面跑的仍是完整的那条路。
+from quant.data.cache import DiskBarCache
+from quant.data.synthetic import SyntheticSource
+
+_CODES = ("600519", "000001", "510500")
+_inner = SyntheticSource(list(_CODES), "2020-06-01", "2026-12-31")
+
+class _Channel:
+    name = "fake-quote"
+    def __init__(self, *args, **kwargs):
+        pass
+    def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
+        return _inner.get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
+
+runner.real_cache = lambda: DiskBarCache(_Channel(), root=Path(tempfile.mkdtemp()))
+
 outcome = runner.run(RunSpec(
-    strategy="momentum", codes=("沪深300ETF",),
-    params=default_params("momentum", ["沪深300ETF"]),
-    start="2023-01-01", end="2023-06-30", benchmark=None,
+    strategy="momentum", codes=("600519", "000001"),
+    params=default_params("momentum", ["600519", "000001"]),
+    start="2023-01-01", end="2023-06-30", benchmark="510500",
 ))
 assert outcome.ok, outcome.failure
 
 # 数据浏览那一层也在铁律之内：**算标记不需要 streamlit**，只有画图那一小段
 # 适配（`views._kline_figure`）需要。所以这里不只 import，还真的算一遍——
 # 否则"import 成功"只说明没人写顶层 import，不说明这条路径可用。
-data = browse.build_browse(outcome.spec, "沪深300ETF")
+data = browse.build_browse(outcome.spec, "600519")
 assert data.n_bars > 0
 assert data.n_sessions >= data.n_bars
 assert set(presets.MODES) == {"单次回测", "参数扫描", "数据浏览"}
@@ -146,16 +176,26 @@ def _spec(name: str = "momentum", codes: tuple[str, ...] = CODES, **kwargs) -> R
                    params=default_params(name, list(codes)), **kwargs)
 
 
-def _real_spec(**kwargs) -> RunSpec:
-    """真实模式的**合法**配置：6 位代码 + 代码形式的基准。
+#: 不吃离线替身的那几条。名字是 pytest 给的那个（不带参数化后缀）。
+#: 只有它要的是**真的那条构造路径**——`real_cache()` 自己拼出来的缓存，
+#: 所以它得自己把通道换成假通道。
+_NEEDS_REAL_CACHE = {"test_build_source_wraps_the_channel_in_a_disk_cache"}
 
-    ★ 基准必须显式换掉。`_spec()` 的默认基准是 `"中证500ETF"`（中文简称），
-    真实通道取不到——不换的话每条真实模式测试都会撞上基准那条校验，而
-    被测的那条根本轮不到执行。
+
+@pytest.fixture(autouse=True)
+def _offline_quotes(request, make_offline_real):
+    """★ 本模块**所有**回测都跑在离线行情上。
+
+    做成 autouse、而不是让每条测试自己声明：漏掉一条的症状是那条测试
+    **悄悄联网跑**——本机有网，它会绿，只是慢几十秒；等到没网的环境才红，
+    而且红得莫名其妙。宁可在这里多写一行。
+
+    替身做的是 `runner.real_cache`，所以被测的仍是生产代码那条路
+    （`run` → `build_source` → 缓存 → 引擎），只是末端接在内存合成行情上。
     """
-    kwargs.setdefault("codes", ("600519",))
-    kwargs.setdefault("benchmark", REAL_DEFAULT_BENCHMARK)
-    return _spec("momentum", source=SOURCE_REAL, **kwargs)
+    if request.node.name in _NEEDS_REAL_CACHE:
+        return None
+    return make_offline_real()
 
 
 # ------------------------------------------------------------------ 主干
@@ -230,6 +270,9 @@ class TestConfigurationActuallyReachesTheEngine:
 
         如果这条不成立，说明 `fill=` 没传下去，而界面上那个"仅供对账"的
         开关就是个摆设。
+
+        ★ 这条**只钉"不同"，不钉方向**。方向不是一个可以从配置推出来的
+        结论——见下一条。
         """
         honest = run(_spec("momentum", fill="next_open"))
         biased = run(_spec("momentum", fill="legacy"))
@@ -251,8 +294,12 @@ class TestConfigurationActuallyReachesTheEngine:
         用买入持有测：它只成交一次，第一个成交日就是建仓日，没有调仓噪声。
         首个交易日从**交易日历**取，不写死日期——2022-01-03 是元旦假期，
         想当然地当成首个交易日会让偏移量差一天。
+
+        ★ 隐含前提：这只标的在 `2022-01-01` **已经上市**。离线合成行情的
+        窗口从 2020-06-01 起，而最长上市延迟是 250 个交易日，所以到
+        2022 年初必然已经在了。把窗口往前挪的话这条会先红。
         """
-        code = "沪深300ETF"
+        code = CODES[0]
         first_session = _calendar().sessions("2022-01-01", "2022-02-01")[0]
 
         outcome = run(RunSpec(
@@ -268,31 +315,10 @@ class TestConfigurationActuallyReachesTheEngine:
         assert executed == expected, \
             f"{fill} 应当成交在 {expected.date()}，实际是 {executed.date()}"
 
-    def test_a_deferred_fill_costs_more_when_prices_are_rising(self):
-        """`docs/semantics.md` 的**方向性约束**：新的只会更低（在上涨行情里）。
+    def test_the_fill_mode_direction_is_not_an_invariant(self):
+        """★ 留一条反例在案头：`legacy`（当日开盘价成交）**不是**永远更高。
 
-        买入持有、价格上行时 `legacy` 的净值确实更高
-        （实测 1,720,651 vs 1,713,223），与文档一致。
-
-        ★ 但这条约束**不是普遍成立的**，见下一条。
-        """
-        code = "沪深300ETF"
-
-        def equity(fill):
-            outcome = run(RunSpec(
-                strategy="buy_and_hold", codes=(code,), params={"weights": {code: 1.0}},
-                start="2022-01-01", end="2024-06-30", fill=fill, benchmark=None,
-            ))
-            assert outcome.ok, outcome.failure
-            return outcome.result.final_equity
-
-        assert equity("legacy") > equity("next_open")
-
-    def test_the_fill_mode_advantage_is_path_dependent_not_an_invariant(self):
-        """★ 纠正计划里一处想当然的验收项。
-
-        计划写的是"切 `fill=legacy`：净值高于 `next_open`"。实测**这句
-        不成立为通例**，而且不是"赚钱就更低、亏钱就更高"那种简单规则：
+        合成时代实测过的三行，方向并不一致：
 
         ==================  ==========  ==================  ================
         配置                 年化         legacy vs next_open
@@ -303,11 +329,11 @@ class TestConfigurationActuallyReachesTheEngine:
         ==================  ==========  ==================  ================
 
         后两行**同样亏钱、方向相反**，所以方向既不由策略盈亏决定，也不是
-        一个可靠的不变量——它取决于递延那一天价格往哪走。
+        一个可靠的不变量——它取决于递延那一天价格往哪走。切到真实行情之后
+        这一点只会更强（前复权价还会随除权改写）。
 
-        这条测试因此不喊任何方向，只钉住"**不变量是成交日偏移**"
-        （上一条测试），并把这个反例留在案头：谁要把"legacy 永远更高"
-        写进回归基线，会先看到这里。
+        所以这条**只钉"两者确实不同"**，方向交给上一条测试的成交日偏移量。
+        谁要把"legacy 永远更高"写进回归基线，会先撞到这里。
         """
         def equity(fill):
             outcome = run(_spec("momentum", fill=fill))
@@ -316,102 +342,47 @@ class TestConfigurationActuallyReachesTheEngine:
 
         assert equity("next_open") != equity("legacy")
 
-        # 换一个区间，方向就翻了——这正是"不是不变量"的证据。
-        def equity_2022(fill):
-            outcome = run(_spec("momentum", start="2022-01-01", end="2024-06-30", fill=fill))
-            assert outcome.ok, outcome.failure
-            return outcome.result.final_equity
-
-        assert (equity("legacy") > equity("next_open")) != \
-               (equity_2022("legacy") > equity_2022("next_open")), \
-            "两个区间的方向一致了——那这里就不再是反例，注释该更新"
-
-    def test_the_seed_is_passed_through(self):
-        a = run(_spec("momentum", seed=1))
-        b = run(_spec("momentum", seed=2))
-        assert a.ok and b.ok
-        assert a.metrics["final_equity"] != b.metrics["final_equity"]
-
     def test_the_initial_cash_is_passed_through(self):
         outcome = run(_spec("momentum", initial_cash=500_000.0))
         assert outcome.ok
         assert outcome.result.initial_cash == 500_000.0
-
-    def test_the_synthetic_complication_flags_reach_the_source(self):
-        """四个开关必须真的传到 `SyntheticConfig` 上。
-
-        直接查配置对象，而不是比较两次回测的拒单数——后者是个陷阱：
-        关掉停牌与涨跌停会**改变生成出来的价格路径**，两次回测跑的根本
-        不是同一份行情，拒单数没有可比性（实测"干净"那次的拒单反而更多）。
-        """
-        from quant.ui.runner import build_source
-
-        clean, _ = build_source(_spec(
-            "momentum", listing_jitter=False, with_gaps=False,
-            with_limits=False, with_zero_volume=False))
-        for flag in ("listing_jitter", "with_gaps", "with_limits", "with_zero_volume"):
-            assert getattr(clean.config, flag) is False, flag
-
-        dirty, _ = build_source(_spec("momentum"))
-        for flag in ("listing_jitter", "with_gaps", "with_limits", "with_zero_volume"):
-            assert getattr(dirty.config, flag) is True, flag
-
-    def test_turning_off_zero_volume_removes_zero_volume_rejections(self):
-        """上一条验的是"配置传到了"，这条验的是"配置真的起作用了"。
-
-        关掉零成交量之后，拒单原因里就不该再有"零成交量"这一类——这是
-        一个确定的、与行情路径无关的结论。
-        """
-        clean = run(_spec("momentum", listing_jitter=False, with_gaps=False,
-                          with_limits=False, with_zero_volume=False))
-        assert clean.ok
-        reasons = clean.result.diagnostics["rejection_reasons"]
-        assert "零成交量" not in reasons
-
-    def test_the_seed_and_flags_together_change_the_generated_market(self):
-        """关掉停牌/涨跌停/零成交量会换出一份不同的行情。
-
-        这一点值得单独钉住，因为它意味着**任何跨配置比较拒单数的测试
-        都是无效的**（见上面第一条测试的注释）。
-        """
-        dirty = run(_spec("momentum"))
-        clean = run(_spec("momentum", with_gaps=False, with_limits=False,
-                          with_zero_volume=False, listing_jitter=False))
-        assert dirty.ok and clean.ok
-        assert dirty.metrics["final_equity"] != clean.metrics["final_equity"]
 
 
 class TestBenchmark:
     """基准是最容易**静默消失**的东西——注意下面两条都在断言"它还在"。"""
 
     def test_the_benchmark_is_generated_and_attached(self):
-        """★ 合成数据源只生成传给它的 codes。runner 若忘了把基准 append
-        进去，`DataPortal` 会吞掉 `NoDataError`、`_attach_benchmark` 打一行
-        `verbose=False` 时看不见的日志，然后返回一个**不带基准**的结果——
-        界面上一字不报，阿尔法与贝塔静默变成 NaN。这条是唯一防线。"""
-        outcome = run(_spec("momentum", codes=("AAA", "BBB"),
-                            benchmark="沪深300ETF"))
+        """★ 基准必须真的挂上去，而不是静默消失。
+
+        真实源**不追加**基准（它是按需取数的，引擎来问哪只就取哪只），
+        所以基准要靠引擎自己去问。一旦哪一环断了，`DataPortal` 会吞掉
+        `NoDataError`、`_attach_benchmark` 打一行 `verbose=False` 时看不见
+        的日志，然后返回一个**不带基准**的结果——界面上一字不报，阿尔法与
+        贝塔静默变成 NaN。这条是唯一防线。
+        """
+        outcome = run(_spec("momentum", benchmark=DEFAULT_BENCHMARK))
         assert outcome.ok, outcome.failure
         assert outcome.result.benchmark is not None, "基准被静默吞掉了"
 
     def test_the_benchmark_is_normalised_to_one_at_its_first_valid_point(self):
-        outcome = run(_spec("momentum", benchmark="中证500ETF"))
+        outcome = run(_spec("momentum"))
         assert outcome.ok
         valid = outcome.result.benchmark.dropna()
         assert valid.iloc[0] == pytest.approx(1.0)
 
     def test_relative_metrics_are_computed(self):
         """基准挂上去了还不够，相对指标得真的算出来（不是一片 NaN）。"""
-        outcome = run(_spec("momentum", benchmark="中证500ETF"))
+        outcome = run(_spec("momentum"))
         assert outcome.ok
         assert outcome.metrics["beta"] == outcome.metrics["beta"]   # 不是 NaN
 
     def test_the_benchmark_reaches_back_before_the_backtest_starts(self):
-        """`SOURCE_PAD` 的用途：让基准在回测起点就已经上市。
+        """基准在回测起点就已有数据，否则相对指标在起点附近全是 NaN，
+        而图上也看不出所以然。
 
-        否则相对指标在起点附近全是 NaN，而图上也看不出所以然。
+        离线行情的窗口比回测区间宽，所以这条成立的是"取数取够了"这件事。
         """
-        outcome = run(_spec("momentum", benchmark="中证500ETF"))
+        outcome = run(_spec("momentum"))
         assert outcome.ok
         first = outcome.result.benchmark.first_valid_index()
         assert first <= outcome.result.start
@@ -424,7 +395,8 @@ class TestBenchmark:
 
     def test_a_clashing_benchmark_names_the_problem_in_chinese(self):
         """基准与策略标的撞名。引擎也会拦，但这里要给出**可读的改法**。"""
-        outcome = run(_spec("momentum", codes=("AAA", "BBB"), benchmark="AAA"))
+        outcome = run(_spec("momentum", codes=("600519", "000001"),
+                            benchmark="600519"))
         assert not outcome.ok
         assert outcome.result is None
 
@@ -434,73 +406,67 @@ class TestBenchmark:
         assert "Traceback" not in failure.detail
         assert failure.traceback_text == "", "这是用户配置错误，不该带调用栈"
 
-    def test_a_benchmark_with_no_data_becomes_a_notice_not_silence(self):
-        """合成数据里造不出"基准完全没数据"，所以直接构造这个局面：
-        把一个不存在的基准名塞进 spec 的边界路径。"""
-        outcome = run(_spec("momentum", codes=("AAA", "BBB"),
-                            benchmark="AAA"))  # 先撞名
-        assert not outcome.ok     # 撞名被前置拦下，这是另一条路径
-        # 真正的"无数据"路径由 _post_run_notices 覆盖，见下一条测试。
+    def test_a_benchmark_with_no_data_becomes_a_notice_not_silence(
+        self, monkeypatch, tmp_path
+    ):
+        """★ 基准在区间内**完全没有数据**时，必须出一条提示，而不是静默。
 
-
-class TestSourcePadding:
-
-    def test_the_pad_out_covers_the_maximum_listing_delay(self):
-        """★ `SOURCE_PAD` 与 `SyntheticConfig.max_listing_delay` 是耦合的。
-
-        补量必须比最长上市延迟长，否则合成出来的基准可能晚于回测起点上市。
-        改了一边忘了另一边，这条会红——这正是它存在的意义。
+        离线合成行情里造不出"这个代码一分钱数据都没有"（`SyntheticSource`
+        对窗口内的代码都给数据），所以这条**自己装一份只认一只标的的行情**，
+        让基准落在它外面——这正是 `_post_run_notices` 里那条分支出现的场合。
         """
-        sessions = TradingCalendar().sessions(
-            pd.Timestamp("2023-01-01"),
-            pd.Timestamp("2023-01-01") + SOURCE_PAD,
+        from quant.data.cache import DiskBarCache
+        from quant.data.sources import MemorySource
+        from quant.ui import runner
+
+        # 只有 600519 有数据；基准 510500 一根 bar 都没有。
+        src = MemorySource.from_rows({
+            "600519": [
+                {"date": "2024-01-02", "open": 10.0, "high": 10.0,
+                 "low": 10.0, "close": 10.0, "volume": 1000},
+                {"date": "2024-01-03", "open": 10.0, "high": 10.0,
+                 "low": 10.0, "close": 10.1, "volume": 1000},
+            ],
+        })
+        # ★ root 必须是临时目录：默认值指向**用户真实的行情缓存目录**，
+        # 那份两行的假 600519 会写进去，之后真的回测就会读到它。
+        monkeypatch.setattr(
+            runner, "real_cache", lambda: DiskBarCache(src, root=tmp_path / "bars")
         )
-        assert len(sessions) > SyntheticConfig().max_listing_delay
 
-    def test_the_source_starts_before_the_backtest_window(self):
-        """同一条性质，从实际构造出来的数据源上再验一遍。"""
-        from quant.ui.runner import build_source
-
-        spec = _spec("momentum", start="2023-06-01", end="2023-12-31")
-        source, _ = build_source(spec)
-        assert source.start < pd.Timestamp("2023-06-01")
+        outcome = run(_spec("momentum", codes=("600519",),
+                            start="2024-01-02", end="2024-01-03",
+                            benchmark="510500"))
+        assert outcome.ok, outcome.failure
+        assert outcome.result.benchmark is None
+        assert any("基准" in n for n in outcome.notices), outcome.notices
 
 
-class TestRealSource:
-    """真实行情那条路。**全部离线**：`HttpQuoteSource` 被换掉，缓存对象是惰性的。
+class TestSourceConstruction:
+    """源是**怎么造出来的**，以及什么配置该在**取数之前**被拦下来。
 
-    这一层能测的只有"配置怎么变成源"和"什么配置该被拦下来"。真正的取数
-    在 `tests/test_data_web_source.py`（联网，`SOXA_LIVE=1` 才收集）和
-    `tests/test_data_cache.py`（离线，假上游）里。
+    界面只剩真实通道之后，这一层测的是：`build_source` 只此一条路径、
+    构造期不联网、配置错误在这里就变成中文（而不是几十秒后一串前缀规则
+    说明）。真正的取数在 `tests/test_data_web_source.py`（联网，
+    `SOXA_LIVE=1` 才收集）和 `tests/test_data_cache.py`（离线，假上游）里。
     """
 
-    def test_the_payload_version_is_bumped_for_the_new_field(self):
-        """★ 加 `source` 必须让**整批旧键作废**。
+    def test_the_payload_version_makes_older_payloads_unreadable(self):
+        """★ 删掉 `source` 与四个合成开关必须让**整批旧键作废**。
 
-        只断言版本号是 2 是没牙的（改回 1 再改回来就绿了）。真正要钉住的是
-        "v1 的载荷进不来"——否则一份没有 `source` 的旧缓存会默认成合成模式，
-        用户切到真实数据却拿到几天前合成的净值。
+        只断言版本号是 3 是没牙的（改回 2 再改回来就绿了）。真正要钉住的是
+        "v2 的载荷进不来"——v2 里带着 `source` 与四个开关，那是**另一套
+        口径**；放它进来就会让一份按合成数据跑出来的缓存被当成真实行情的
+        结果，而屏幕上看不出区别。
         """
         payload = _spec().to_payload()
-        assert payload["v"] == CACHE_SCHEMA_VERSION == 2
+        assert payload["v"] == CACHE_SCHEMA_VERSION == 3
+        assert "source" not in payload
+        for gone in ("with_gaps", "with_limits", "with_zero_volume",
+                     "listing_jitter"):
+            assert gone not in payload
         with pytest.raises(ConfigError, match="版本"):
-            RunSpec.from_payload({**payload, "v": 1})
-
-    def test_a_stray_synthetic_flag_is_refused_not_ignored(self):
-        """真实数据下改了合成开关 → `ConfigError`，**不静默忽略**。
-
-        忽略的失败方式很难发现：用户以为关掉了停牌缺口，而真实行情里停牌
-        照样存在，回测照跑、数字看着合理——只是和他以为的配置不是一回事。
-        界面上切到真实模式时这几个开关会被强制复位，所以走到这里说明是
-        直接构造的 spec。
-        """
-        outcome = run(_real_spec(with_gaps=False))
-        assert not outcome.ok
-        assert "with_gaps" in outcome.failure.detail
-
-    def test_the_default_flags_are_accepted(self):
-        """反面：默认值（四个全 True）必须放行——否则真实模式永远跑不起来。"""
-        _preflight(_real_spec())
+            RunSpec.from_payload({**payload, "v": 2})
 
     @pytest.mark.parametrize("bad", ["沪深300ETF", "60051", "6005190", "", "600519.SH"])
     def test_a_code_the_real_channel_cannot_take_is_refused_up_front(self, bad):
@@ -513,38 +479,47 @@ class TestRealSource:
         如 `sh000300`），把它当坏例子只会把一个合法输入拦下来。而 `600519.SH` 是另一种
         常见的尝试（万得等格式），通道不认。
         """
-        outcome = run(_real_spec(codes=(bad,)))
+        outcome = run(_spec(codes=(bad,)))
         assert not outcome.ok
         assert bad in outcome.failure.detail
 
     def test_a_named_benchmark_is_refused_with_the_code_to_use(self):
         """`DEFAULT_BENCHMARK` 是中文简称，真实通道取不到——提示要说替代品。"""
-        outcome = run(_real_spec(benchmark="中证500ETF"))
+        outcome = run(_spec(benchmark="中证500ETF"))
         assert not outcome.ok
         assert "中证500ETF" in outcome.failure.detail
-        assert REAL_DEFAULT_BENCHMARK in outcome.failure.detail
+        assert DEFAULT_BENCHMARK in outcome.failure.detail
 
     def test_an_empty_benchmark_is_allowed(self):
         """基准可以为空（不跑相对指标）——空字符串不该撞上格式校验。"""
-        _preflight(_real_spec(benchmark=""))
+        _preflight(_spec(benchmark=""))
 
     def test_build_source_wraps_the_channel_in_a_disk_cache(self, monkeypatch):
-        """★ 真实模式的源 = `DiskBarCache(HttpQuoteSource())`，**且构造时不联网**。
+        """★ 源 = `DiskBarCache(FallbackSource([QstockSource, HttpQuoteSource]))`，
+        **且构造时不联网**。
 
-        换成 `Blocker`（一取数就抛）之后 `build_source` 仍然必须成功——
+        换成 `_Channel`（一取数就抛）之后 `build_source` 仍然必须成功——
         缓存是惰性的，`get_bars` 才会碰到通道。构造期就联网的话，浏览页
         每渲染一次侧栏都会打一次网络，而用户什么都没点。
+
+        ★ 顺序也在断言里：qstock 必须排在腾讯前面（`runner._channels` 那张
+        表是**唯一**的通道优先级来源，排错了不会有任何症状，只会静默换源）。
+
+        ★ 这条**不吃** `_offline_quotes` 那个替身（见 `_NEEDS_REAL_CACHE`）：
+        它要验的正是 `real_cache()` 自己拼出来的东西，换成替身的话被测的
+        就成了替身。
         """
         from quant.ui import runner
 
         monkeypatch.setattr(runner, "HttpQuoteSource", _Channel)
-        source, notes = runner.build_source(_real_spec())
+        source, notes = runner.build_source(_spec())
 
         assert isinstance(source, DiskBarCache)
-        assert isinstance(source.upstream, _Channel)
+        assert isinstance(source.upstream, FallbackSource)
+        assert [type(inner) for inner in source.upstream.sources] == [QstockSource, _Channel]
         assert "前复权" in notes[0]
 
-    def test_the_notes_name_the_last_closed_session(self, monkeypatch):
+    def test_the_notes_name_the_last_closed_session(self):
         """截止日**必须**是"严格早于今天"的那一个，而且要写进说明里。
 
         今天（2026-09-13）是周日，所以最近已收盘交易日是**上周五 09-11**。
@@ -552,19 +527,19 @@ class TestRealSource:
         """
         from quant.ui import runner
 
-        monkeypatch.setattr(runner, "HttpQuoteSource", _Channel)
-        _, notes = runner.build_source(_real_spec())
+        _, notes = runner.build_source(_spec())
         target = latest_closed_session()
         assert target.date().isoformat() in notes[0]
         assert target < pd.Timestamp.today().normalize()
 
-    def test_the_two_sources_are_not_the_same_object(self):
-        """合成模式仍然造合成源——分叉不能把默认那条路带偏。"""
-        from quant.ui.runner import build_source
+    def test_the_notes_say_where_the_bars_are_cached(self):
+        """说明里要写清**缓存目录**：前复权价会随除权追溯改写，所以缓存
+        只当天有效——用户遇到"数字和昨天不一样"时要能自己找回来。"""
+        from quant.ui import runner
 
-        synthetic, _ = build_source(_spec("momentum"))
-        assert not isinstance(synthetic, DiskBarCache)
-        assert synthetic.codes, "合成源必须知道自己有哪些标的"
+        source, notes = runner.build_source(_spec())
+        assert str(source.root) in notes[1]
+        assert "前复权" in notes[1]
 
 
 class TestFailureClassification:
@@ -687,11 +662,6 @@ class TestCacheKey:
         ("initial_cash", 2_000_000.0), ("benchmark", "中证1000ETF"),
         ("cost_preset", "zero"), ("fill", "legacy"),
         ("warmup", 30), ("seed", 7), ("rf", 0.03),
-        ("listing_jitter", False), ("with_gaps", False),
-        ("with_limits", False), ("with_zero_volume", False),
-        # ★ 数据源在缓存键里。漏掉它的话，用户从"合成"切到"真实"点运行，
-        # 会拿到上一次那份**合成**净值——键没变，缓存命中了。
-        ("source", SOURCE_REAL),
     ])
     def test_every_field_changes_the_key(self, field_name, value):
         """任何一个字段变了，缓存键就必须变。
@@ -734,7 +704,13 @@ class TestCacheKey:
 class TestDeterminismAndConsistency:
 
     def test_the_same_spec_twice_gives_a_bit_identical_equity_curve(self):
-        """抓"runner 里藏了全局状态 / 时间戳 / 没固定的随机种子"。"""
+        """抓"runner 里藏了全局状态 / 时间戳 / 没固定的随机种子"。
+
+        ★ 这条保证的**范围**要说清：同一份行情、同一天里跑两次结果逐位相同。
+        它**不是**"这个配置永远跑出这个数"——真实行情是前复权的，除权时历史
+        价格会被追溯改写，跨天跑同一个配置本来就该得到不同的数字。
+        （合成时代那句"同 seed 同结果"的保证，随合成数据一起没了。）
+        """
         a = run(_spec("momentum"))
         b = run(_spec("momentum"))
         assert a.ok and b.ok
@@ -742,7 +718,7 @@ class TestDeterminismAndConsistency:
 
     def test_metrics_describe_the_benchmarked_result_that_was_returned(self):
         """抓"忘了先挂基准再算指标"——那样相对指标会整块缺失。"""
-        outcome = run(_spec("momentum", benchmark="中证500ETF"))
+        outcome = run(_spec("momentum"))
         assert outcome.ok
         assert outcome.metrics["final_equity"] == pytest.approx(
             outcome.result.final_equity, abs=1e-9)
@@ -811,15 +787,16 @@ class TestPicklability:
 class TestWeightsLandOnTheRightInstrument:
     """★ 权重必须落在**正确的标的**上，而不是"某个标的"上。
 
-    这里刻意不比较"调换 codes 顺序"的两次回测。合成数据源按**位置**给每只
-    标的分配随机种子（`seed + 1000*(offset+1)`），所以调换顺序只是把同样的
-    两条价格路径换了两个名字——持有"第一只"的那次回测，两次拿到的是**同一条
-    路径**，净值逐位相同。那样的测试看起来在验证顺序语义，实际上什么都没验。
+    这里刻意不把"调换 codes 顺序之后净值应当不变/变"当作判据。净值变不变
+    取决于行情源怎么分配价格路径（离线替身按**代码**固定分配，真实通道按
+    代码取数），那是行情源的性质，不是权重翻译的语义——拿它当断言，验的
+    是替身。
 
-    真正能验的是：**同一组 codes、把权重挪一个位置**，持仓必须跟着换人。
+    真正能验的是：**同一组 codes、把权重挪一个位置**，持仓必须跟着换人；
+    以及**顺序变了而权重跟着代码走**时，钱仍然押在同一只标的上。
     """
 
-    def _weights_columns(self, name, weights, codes=("AAA", "BBB")):
+    def _weights_columns(self, name, weights, codes=CODES):
         # 只有 diversification 接受 cycle；buy_and_hold 收到它会抛
         # TypeError，被 registry.build() 包成 ConfigError。
         params = {"weights": weights}
@@ -837,8 +814,8 @@ class TestWeightsLandOnTheRightInstrument:
         """顺手钉住上面那个 `cycle` → `buy_and_hold` 的情形：它是用户/界面
         的配置错误，必须是一条中文失败，而不是 traceback。"""
         outcome = run(RunSpec(
-            strategy="buy_and_hold", codes=("AAA", "BBB"),
-            params={"weights": {"AAA": 1.0}, "cycle": "monthly"},
+            strategy="buy_and_hold", codes=CODES,
+            params={"weights": {CODES[0]: 1.0}, "cycle": "monthly"},
             start=START, end=END, benchmark=None,
         ))
         assert not outcome.ok
@@ -858,8 +835,8 @@ class TestWeightsLandOnTheRightInstrument:
         second, cols_second = self._weights_columns(
             "diversification", [0.0, 1.0])
 
-        assert cols_first == ["AAA"], "权重 [1.0, 0.0] 应当只持有第一只"
-        assert cols_second == ["BBB"], "权重 [0.0, 1.0] 应当只持有第二只"
+        assert cols_first == [CODES[0]], "权重 [1.0, 0.0] 应当只持有第一只"
+        assert cols_second == [CODES[1]], "权重 [0.0, 1.0] 应当只持有第二只"
         assert first.metrics["final_equity"] != second.metrics["final_equity"]
 
     def test_buy_and_hold_weights_are_matched_by_code(self):
@@ -867,44 +844,47 @@ class TestWeightsLandOnTheRightInstrument:
         但走的是另一条翻译路径（`_by_code_to_spec` 而不是 `_by_order_to_spec`）。
         """
         first, cols_first = self._weights_columns(
-            "buy_and_hold", {"AAA": 1.0, "BBB": 0.0})
+            "buy_and_hold", {CODES[0]: 1.0, CODES[1]: 0.0})
         second, cols_second = self._weights_columns(
-            "buy_and_hold", {"AAA": 0.0, "BBB": 1.0})
+            "buy_and_hold", {CODES[0]: 0.0, CODES[1]: 1.0})
 
-        assert cols_first == ["AAA"]
-        assert cols_second == ["BBB"]
+        assert cols_first == [CODES[0]]
+        assert cols_second == [CODES[1]]
         assert first.metrics["final_equity"] != second.metrics["final_equity"]
 
     def test_a_zero_weight_instrument_is_never_held(self):
         """权重为 0 的标的根本不该出现在持仓表里。
 
-        （这条替代了原先"查 weights['BBB'] 应当恒为 0"的写法——那个断言会
+        （这条替代了原先"查 weights['000001'] 应当恒为 0"的写法——那个断言会
         `KeyError`，因为没成交过的标的压根没有列。列不存在比"有一列全是 0"
         更能说明问题。）
         """
-        _, columns = self._weights_columns("buy_and_hold", {"AAA": 1.0, "BBB": 0.0})
-        assert "BBB" not in columns
+        _, columns = self._weights_columns(
+            "buy_and_hold", {CODES[0]: 1.0, CODES[1]: 0.0})
+        assert CODES[1] not in columns
 
-    def test_the_synthetic_source_assigns_price_paths_by_position(self):
-        """信息型测试：把"合成数据按位置分配随机种子"这个事实钉在这里。
+    def test_swapping_the_code_order_moves_the_money_not_the_labels(self):
+        """把 codes 顺序掉个个儿、权重**跟着代码走**，持仓必须跟着代码走。
 
-        它是上面三条测试都不去比较"调换 codes 顺序"的原因，也是
-        `build_source` 必须把基准 append 到**末尾**的原因——插到前面会让
-        所有已有标的的行情整体漂移，症状是"只改了基准，策略净值全变了"。
+        这条钉的是 `_by_code_to_spec` 那条翻译：BH 的 weights 是按键配的，
+        所以 `{"600519": 1.0}` 在 `("600519", "000001")` 和
+        `("000001", "600519")` 两种顺序下都该押 600519。
+
+        ★ 它**不**断言两次回测的数字不同——那是多余且易错的方向。真正
+        要防的是"顺序变了钱押错人"。
         """
-        from quant.ui.runner import build_source
+        forward, cols_forward = self._weights_columns(
+            "buy_and_hold", {CODES[0]: 1.0, CODES[1]: 0.0})
+        backward, cols_backward = self._weights_columns(
+            "buy_and_hold", {CODES[0]: 1.0, CODES[1]: 0.0},
+            codes=tuple(reversed(CODES)))
 
-        spec = _spec("momentum", codes=("AAA", "BBB"), benchmark=None)
-        forward, _ = build_source(spec)
-        backward, _ = build_source(_spec("momentum", codes=("BBB", "AAA"),
-                                          benchmark=None))
-
-        a_path_of_first = forward.get_bars("AAA")["close"]
-        path_of_first_in_backward = backward.get_bars("BBB")["close"]
-
-        assert a_path_of_first.equals(path_of_first_in_backward), (
-            "路径应当跟着**位置**走：两个源里排第一的标的拿到同一条路径"
-        )
+        assert cols_forward == [CODES[0]]
+        assert cols_backward == [CODES[0]], "换了 codes 顺序就把权重押到了别的标的上"
+        # 押的是同一只标的、同一个区间、同一份行情——净值必须**逐位相同**。
+        # 这条是上面那句断言的加强版：列名一样还不够，钱也要一样。
+        assert forward.metrics["final_equity"] == pytest.approx(
+            backward.metrics["final_equity"], rel=1e-12)
 
 
 class TestOutcomeHelpers:
@@ -914,7 +894,7 @@ class TestOutcomeHelpers:
         assert outcome.check("不存在的检查") is None
 
     def test_notices_are_strings_so_the_outcome_stays_picklable(self):
-        outcome = run(_spec("momentum", benchmark="中证500ETF"))
+        outcome = run(_spec("momentum"))
         assert outcome.ok
         assert all(isinstance(n, str) for n in outcome.notices)
         pickle.loads(pickle.dumps(outcome))

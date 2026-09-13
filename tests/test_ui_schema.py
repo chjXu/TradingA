@@ -14,11 +14,10 @@ from quant.data.instrument import AssetClass, Instrument
 from quant.strategy.periodic_rebalance import CYCLES
 from quant.strategy.registry import available, build
 from quant.ui.presets import (
-    BENCHMARK_PRESETS,
-    CODE_PRESETS,
     COST_PRESETS,
     DEFAULT_BENCHMARK,
     FILL_MODES,
+    REAL_CODE_PRESETS,
     cost_model_for,
 )
 from quant.ui.schema import (
@@ -260,18 +259,17 @@ class TestPresets:
         预设的作用之一就是让用户**看见**标的类型怎么影响成本与 T+1/T+0；
         放一个 `UNKNOWN` 进去，那行说明就失去意义了。
         """
-        for code in CODE_PRESETS:
+        for code in REAL_CODE_PRESETS:
             assert Instrument.from_code(code).asset_class is not AssetClass.UNKNOWN, code
 
-    def test_benchmark_presets_do_not_overlap_the_tradable_presets(self):
+    def test_default_benchmark_is_not_a_tradable_preset(self):
         """★ 基准不能同时是策略交易的标的——引擎会抛 `ConfigError`。
 
         如果候选清单允许用户选出这个组合，界面上就会有一个必然失败的选项。
+        （原先还有一条 `BENCHMARK_PRESETS` ∩ `CODE_PRESETS` 为空，那条随
+        「基准候选清单」一起删了——现在只有一个默认基准，这一条就够。）
         """
-        assert set(BENCHMARK_PRESETS) & set(CODE_PRESETS) == set()
-
-    def test_default_benchmark_is_not_a_tradable_preset(self):
-        assert DEFAULT_BENCHMARK not in CODE_PRESETS
+        assert DEFAULT_BENCHMARK not in REAL_CODE_PRESETS
 
     def test_the_two_cost_presets_are_actually_different(self):
         """两个成本预设必须真的不一样。

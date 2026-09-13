@@ -770,7 +770,7 @@ class TestKlineFigure:
             bars=pd.DataFrame(columns=["open", "high", "low", "close", "volume"]),
             ma={}, prev_close=pd.Series(dtype=float),
             suspended=empty, zero_volume=empty, one_word=empty, locked=empty,
-            at_limit=empty, listed_late=False, self_check=None,
+            at_limit=empty, listed_late=False,
         )
         assert set(data.marks_for_chart()) == {s.key for s in figures.MARK_STYLES}
 

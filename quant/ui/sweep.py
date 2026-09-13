@@ -67,10 +67,14 @@ __all__ = [
 
 #: 一次扫描的格数上限。
 #:
-#: 来自实测：`momentum` 单次约 1.35 秒、`diversification` 约 0.97 秒。
-#: 64 格 ≈ 87 秒，是"愿意等"的上限。再往上用户会开始怀疑程序卡死。
-#: 刻意**不**写成 `MAX_CELLS / SECONDS_PER_RUN` 那种耦合——实测值会随机器变，
-#: 而这里要的是一个"人愿意等多久"的产品判断。
+#: 来自实测：单格回测约 1 秒（原合成数据下 `momentum` 1.35 秒 /
+#: `diversification` 0.97 秒）。64 格 ≈ 1 分钟，是"愿意等"的上限。
+#: 再往上用户会开始怀疑程序卡死。
+#:
+#: ★ 真实行情**不改变这个判断**：行情按"代码 + 区间"落盘缓存、与扫描参数
+#: 无关，所以只有第一格会联网，其余全读盘。刻意**不**写成
+#: `MAX_CELLS / SECONDS_PER_RUN` 那种耦合——实测值会随机器变，而这里要的
+#: 是一个"人愿意等多久"的产品判断。
 MAX_CELLS = 64
 
 
@@ -259,7 +263,6 @@ _RUNSPEC_FIELDS = frozenset(f.name for f in dataclasses.fields(RunSpec))
 #: 没列出的数值轴退回它自己的 `ParamSpec.default`（长度 1 = 先不扫）。
 _NUMERIC_DEFAULTS: dict[str, tuple[int, ...]] = {
     "days": (5, 10, 20, 30, 60),
-    "seed": (42,),
 }
 
 #: 分类轴的初始取值。
@@ -272,10 +275,14 @@ _CHOICE_DEFAULTS: dict[str, tuple[Any, ...]] = {
     "hold_cash_when_negative": (True, False),
     "cost_preset": ("realistic", "zero"),
     "fill": ("next_open",),
-    "seed": (42,),
 }
 
-#: 全局轴。`seed` 排在最后——它的含义和另外两个不一样，界面上要单独说明。
+#: 全局轴。
+#:
+#: ★ 这里**没有** `seed`。它曾经是第三个全局轴，但界面只剩真实行情之后，
+#: 真实数据根本不看 `seed`——留着它就会变成一根"扫了但每一格结果完全一样"
+#: 的**空轴**，而这个项目最忌讳的就是"看起来生效了其实没生效"。
+#: （`RunSpec.seed` 字段本身还在，见那边的注释：`SyntheticSource` 要用。）
 _GLOBAL_AXES: tuple[AxisSpec, ...] = (
     AxisSpec(
         key="cost_preset", label="成本预设", target="field",
@@ -291,12 +298,6 @@ _GLOBAL_AXES: tuple[AxisSpec, ...] = (
         default=_CHOICE_DEFAULTS["fill"],
         help="`legacy` 含前视偏差，只用来看「比旧代码好了多少」。",
     ),
-    AxisSpec(
-        key="seed", label="随机种子", target="field",
-        default=_NUMERIC_DEFAULTS["seed"], minimum=0, maximum=10**9,
-        help="换几份合成行情，看这组参数还灵不灵。★ 这**不是**统计意义上的"
-             "稳健性检验——同一个生成器、同一套参数化，换的只是抽样。",
-    ),
 )
 
 
@@ -309,7 +310,7 @@ def axis_specs(strategy: str) -> tuple[AxisSpec, ...]:
     热力图上是一片看着正常的数字——正是最难发现的那种错。
 
     后果要说清楚：`buy_and_hold` 与 `equal_weight` **一个策略参数都扫不了**
-    （它们只有 `weights`），只剩三个全局轴。这也是"扫描维度要含全局开关"
+    （它们只有 `weights`），只剩两个全局轴。这也是"扫描维度要含全局开关"
     这个决定的直接原因。
     """
     out: list[AxisSpec] = []
@@ -641,7 +642,6 @@ def run_sweep(
 _FIELD_WIDGETS: dict[str, str] = {
     "cost_preset": keys.COST,
     "fill": keys.FILL,
-    "seed": keys.SEED,
 }
 
 

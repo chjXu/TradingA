@@ -33,10 +33,17 @@ from quant.report.tables import (
     rejections_table,
     weights_table,
 )
+from quant.ui.browse import GAP_LABEL
+from quant.ui.presets import DEFAULT_BENCHMARK, REAL_CODE_PRESETS
 from quant.ui.runner import RunSpec, run
 
-CODES = ("沪深300ETF", "纳指科技ETF", "黄金ETF基金")
-BENCHMARK = "中证500ETF"
+# ★ 真回测只认 6 位代码（`runner._check_codes` → `is_quote_code`），中文简称
+#   在侧栏就被拦下了。这里以前写的是"沪深300ETF"那种简称——它属于**旧世界**：
+#   那时数据源是合成器，标的只是一串自选的名字，不经过行情通道，所以什么
+#   字符串都行。现在这四条 fixture 跑的是真引擎（见 `_offline_quotes`），
+#   标的必须是真通道能取的那种代码。
+CODES = tuple(REAL_CODE_PRESETS)
+BENCHMARK = DEFAULT_BENCHMARK
 
 
 class _Result:
@@ -63,6 +70,20 @@ def _spec(**overrides) -> RunSpec:
         benchmark=BENCHMARK,
     )
     return spec if not overrides else RunSpec(**{**spec.__dict__, **overrides})
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _offline_quotes(offline_quotes):
+    """★ 这个模块**所有**真回测都跑在离线行情上（合成源 + 落盘缓存）。
+
+    autouse 而不是让每条测试自己声明：漏掉一条的症状是那条测试**悄悄联网**
+    ——本机有网，它会绿，只是慢几十秒；等到没网的环境才红，红得莫名其妙。
+
+    ★ 必须有它，而这些 fixture 又都是 module 作用域（同一个回测给十几条
+    用例复用），所以用的是 `conftest.offline_quotes` 那个模块级版本——
+    function 作用域的 `offline_real` 喂不进 module 作用域的 fixture。
+    """
+    return offline_quotes
 
 
 @pytest.fixture(scope="module")
@@ -99,7 +120,7 @@ def short_outcome():
     `summarize` 里那个分支。这条路径**真的能被用户点出来**，不是假想。
     """
     result = run(_spec(
-        codes=("沪深300ETF",), params={"weights": {"沪深300ETF": 1.0}},
+        codes=(CODES[0],), params={"weights": {CODES[0]: 1.0}},
         start="2024-01-02", end="2024-01-03", benchmark=None,
     ))
     assert result.ok
@@ -243,39 +264,58 @@ class TestDegenerateMetrics:
     def test_a_one_period_result_really_does_degrade(self, short_outcome):
         """先确认前提：短区间真的会退化。
 
-        两种退化方式**不一样**，混为一谈会写出错的断言：
+        ★ 这里原来断言的是 `"trade_win_rate" not in metrics`，理由是"`n_periods
+        <= 1` 时 `summarize` 整块跳过了交易那部分"。**那个理由从来不对**：
+        `trade_*` 那一族键的有无只看 `result.fills` 空不空（见
+        `summary.summarize`），和 `n_periods` 无关。它当时能过，是因为旧
+        fixture 那只标的（一个中文简称，走的是合成器的自选清单）在这两天里
+        **一笔都没成交**——而那是数据凑巧，不是这两条规则的关系。
 
-        * `sharpe` 这个**键在、值是 NaN**——波动率算不出来，但字段被填了；
-        * `trade_win_rate` 这些**键直接不存在**——`summarize` 在
-          `n_periods <= 1` 时整块跳过了 `all_metrics` 的交易部分。
+        换到真代码（`600519`）之后成交发生了，于是键**在、值是 NaN**：
+        两天的窗口里买入当天买、卖出要等下一次调仓，所以这一笔从头到尾
+        没平仓。三种"算不出来"必须分清楚：
 
-        如果哪天改成"永远给全键、缺的填 NaN"，下面那条断言就会退化成
-        在测一件不会发生的事，所以前提钉在这里。
+        * `sharpe`：键在，值 NaN——波动率算不出来；
+        * `trade_win_rate`：键在，值 NaN——一笔都没平仓（`n_open_lots == 1`）；
+        * 带基准的那些键（`alpha` / `beta` / `tracking_error`…）：
+          **键直接不存在**——`benchmark=None` 时整块跳过，见
+          `test_every_absent_key_lands_on_a_dash_row`。
+
+        如果哪天改成"永远给全键、缺的填 NaN"，第一条断言就会退化成在测
+        一件不会发生的事，所以前提钉在这里。
         """
         assert short_outcome.metrics["n_periods"] == 1
         assert "sharpe" in short_outcome.metrics
         assert short_outcome.metrics["sharpe"] != short_outcome.metrics["sharpe"]
-        assert "trade_win_rate" not in short_outcome.metrics
+
+        assert short_outcome.metrics["trade_n_trades"] == 0
+        assert short_outcome.metrics["trade_n_open_lots"] == 1
+        assert "trade_win_rate" in short_outcome.metrics
+        assert (short_outcome.metrics["trade_win_rate"]
+                != short_outcome.metrics["trade_win_rate"])
 
     def test_missing_keys_render_as_dash_instead_of_raising(self, short_outcome):
-        """★ 计划里那条验证：缺 `sharpe` 时渲染成「—」，不是 `KeyError`。
+        """★ 计划里那条验证：算不出来的指标渲染成「—」，不是 `KeyError`。
 
-        两种退化都要落成同一格「—」——读者在屏幕上只需要知道
-        "这个算不出来"，不需要区分"字段没了"和"字段是 NaN"。
+        两格「—」的成因并不相同（一个是波动率算不出来，一个是这一笔
+        从头到尾没平仓），但屏幕上必须是**同一个样子**——读者只需要知道
+        "这个算不出来"，不需要区分是哪种算不出来。
         """
         table = metrics_table(short_outcome.metrics)
 
         def value_of(label: str) -> str:
             return table.loc[table["项目"] == label, "数值"].item()
 
-        assert value_of("夏普比率") == MISSING        # 键在，值是 NaN
-        assert value_of("平仓胜率") == MISSING        # 键不存在
+        assert value_of("夏普比率") == MISSING        # 键在，值是 NaN（波动率为 0）
+        assert value_of("平仓胜率") == MISSING        # 键在，值是 NaN（没平过仓）
 
     def test_every_absent_key_lands_on_a_dash_row(self, outcome, short_outcome):
         """缺的键**全部**要落成「—」，不能有漏网的。
 
-        按"短区间缺了哪些键"来算，而不是手写一份清单——手写的清单
+        按"两个结果差在哪些键"来算，而不是手写一份清单——手写的清单
         会随着 `all_metrics` 演化而失效，而这条断言自动跟着走。
+        （`short_outcome` 是 `benchmark=None` 的，所以缺的正是
+        `alpha` / `beta` / `tracking_error` 那一族。）
         """
         absent = set(outcome.metrics) - set(short_outcome.metrics)
         assert absent, "前提失效：短区间没有缺任何键"
@@ -705,8 +745,9 @@ class TestSweepTable:
 def browse_data():
     """一份真的浏览数据。
 
-    标记明细的**口径**在 `quant.ui.browse` 那边（停牌按段合并、其余按天），
-    这里要验的是排版层与它的**对账**：计数行说停牌 29 天，明细表就得是 29 天。
+    标记明细的**口径**在 `quant.ui.browse` 那边（缺口按段合并、其余按天），
+    这里要验的是排版层与它的**对账**：计数行说「数据缺口 29 天（3 段）」，
+    明细表就必须是 3 行、共 29 天。
     """
     from quant.ui.browse import build_browse
 
@@ -736,11 +777,11 @@ class TestMarksTable:
         rows = [{"说明": "x", "交易日": 1, "区间": "2022-01-04", "类别": "零成交"}]
         assert list(marks_table(rows).columns) == list(MARK_COLUMNS)
 
-    def test_a_suspension_row_keeps_its_span_and_length(self):
+    def test_a_gap_row_keeps_its_span_and_length(self):
         from quant.report.tables import marks_table
 
         frame = marks_table([{
-            "类别": "停牌", "区间": "2022-01-04 → 2022-01-14",
+            "类别": GAP_LABEL, "区间": "2022-01-04 → 2022-01-14",
             "交易日": 7, "说明": "整段没有行情（按交易日历判定）",
         }])
         assert len(frame) == 1
@@ -760,27 +801,27 @@ class TestMarksTable:
         与"这个标记没有说明"没法区分。"""
         from quant.report.tables import marks_table
 
-        frame = marks_table([{"类别": "停牌"}])
+        frame = marks_table([{"类别": GAP_LABEL}])
         assert frame.loc[0, "说明"] == MISSING
         assert frame.loc[0, "区间"] == MISSING
 
     def test_every_mark_shows_up_exactly_once(self, browse_data):
         """★ 计数行与明细表**对账**（这也是人工验收里的那一条）。
 
-        `counts_text()` 说"停牌 29 天（3 段）"，这张表就必须是 3 行、共 29
-        天。两边各算一遍的话，改了一边忘另一边，屏幕上会出现"停牌 29 天"
-        配一张空表，而两边都不报错。
+        `counts_text()` 说「数据缺口 29 天（3 段）」，这张表就必须是 3 行、
+        共 29 天。两边各算一遍的话，改了一边忘另一边，屏幕上会出现"缺口 29
+        天"配一张空表，而两边都不报错。
         """
         from quant.report.tables import marks_table
 
         data = browse_data
         frame = marks_table(data.mark_rows())
 
-        assert len(data.suspended), "这份数据一个停牌标记都没有，验不出什么"
+        assert len(data.suspended), "这份数据一个缺口标记都没有，验不出什么"
         assert len(frame) == (len(data.suspension_runs()) + len(data.one_word)
                               + len(data.at_limit) + len(data.zero_volume))
 
-        suspension = frame[frame["类别"] == "停牌"]
+        suspension = frame[frame["类别"] == GAP_LABEL]
         assert len(suspension) == len(data.suspension_runs())
         # 段数对得上还不够——段长全丢了也是"3 行"，但那已经是另一份数据了。
         assert sum(int(days) for days in suspension["交易日"]) == len(data.suspended)

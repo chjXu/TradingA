@@ -23,7 +23,7 @@ A 股量化回测框架，包名 `quant`，本机自用。Python `>=3.11`（本�
 # 跑界面（工作目录不必是仓库根，app.py 自己把根塞进 sys.path）
 .venv/Scripts/python -m streamlit run quant/ui/app.py
 
-# 跑测试（全套约 2.5 分钟，1041 条）
+# 跑测试（全套约 4 分钟，1025 条）
 .venv/Scripts/python -m pytest
 .venv/Scripts/python -m pytest tests/test_broker.py -k some_name
 .venv/Scripts/python -m pytest -o addopts="" -rs        # 见下面「-q 叠加」那条
@@ -87,8 +87,10 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   而**不是**"最后一根 bar 的日期"——长期停牌股的最后一根 bar 天然更早，用它会让缓存永不命中。
 - **涨跌停幅度只有一个来源：`Instrument.limit_pct`**。凡是要判涨跌停的地方都用它，
   别用数据源或生成器的配置（曾经因此让图上的标记和拒单表互相矛盾）。
-- **真实模式不许把猜测写成事实**：`browse` 的 `BrowseData.is_real` / `gap_label` 决定说「停牌」
-  还是「数据缺口（成因未知）」。合成数据里缺口只有一种成因，真实行情里至少有三种。
+- **不许把猜测写成事实**：`browse` 一律说「数据缺口（成因未知）」（`GAP_LABEL`）。
+  判据是"交易日历上有、这份行情里没有"，而成因**至少三种**（真停牌 / 还没上市 /
+  通道缺失），从 frame 上分不出来。曾经有过"合成模式说停牌 / 真实模式说缺口"的分支，
+  随侧栏那个数据源开关一起删了。
 - **`build_source()` 是构造数据源的唯一地方**（`ui/runner.py`）。要换源就改它，别在别处 `new` 一个。
 
 ### UI 约定（碰 `ui/` 时）

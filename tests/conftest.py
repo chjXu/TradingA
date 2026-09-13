@@ -13,6 +13,7 @@ import pytest
 from quant.data.calendar import TradingCalendar
 from quant.data.sources import MemorySource
 from quant.data.synthetic import SyntheticConfig, SyntheticSource
+from quant.ui.presets import DEFAULT_BENCHMARK, REAL_CODE_PRESETS
 
 # --------------------------------------------------------------------- 日历
 
@@ -91,3 +92,129 @@ def clean_source() -> SyntheticSource:
             with_zero_volume=False,
         ),
     )
+
+
+# ------------------------------------------------------- UI 的离线"真实行情"
+
+#: 离线行情默认覆盖的代码：`REAL_CODE_PRESETS` + 默认基准。
+#: 从 `presets` 里取而不是抄一份——侧栏改了默认值而这里没跟上时，
+#: 症状是"某个标的静默消失"，而屏幕上看不出来。
+_DEFAULT_CODES: tuple[str, ...] = (*REAL_CODE_PRESETS, DEFAULT_BENCHMARK)
+
+#: 默认窗口：往前铺几年（`warmup` 与指标预热要取 `start` 之前的数），
+#: 往后铺到今天之后（结束日的初值是"最近一个已收盘交易日"）。
+_DEFAULT_START = "2020-06-01"
+_DEFAULT_END = "2026-12-31"
+
+
+def _fake_channel(inner):
+    """顶替 `HttpQuoteSource`：构造不联网，`get_bars` 转给内存里的源。"""
+
+    class _Fake:
+        name = "fake-quote"
+
+        def __init__(self, *args, **kwargs):
+            self.calls = 0
+
+        def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
+            self.calls += 1
+            assert fqt == 1, "行情固定前复权——退到别的口径会让两次运行不可比"
+            return inner.get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
+
+    return _Fake
+
+
+def _drop_cached_results() -> None:
+    """清掉 `app._cached_run` 那一层**进程级**缓存。
+
+    ★ `st.cache_data` 是跨 `AppTest` 实例共享的（实测：同一个进程里两条
+    用例跑同一份 `RunSpec`，第二条直接拿回第一条的结果，回测根本没执行）。
+    这在"只验接线"的用例里无害，但——**换上一份离线行情之后就不是了**：
+    上一个用例按另一份行情算出来的 `RunOutcome` 会被原样返回，于是
+    "运行真的落盘了吗"断言的是一个与本用例无关的目录，
+    "拒单表里的日子在浏览页也标着吗"比的是两份不同行情的日期。
+
+    streamlit 没装时**静默跳过**：那时 UI 用例整个不收集（见
+    `test_ui_app.py` 的 `importorskip`），这里无事可做。
+    """
+    try:
+        import streamlit as st
+    except ImportError:
+        return
+    st.cache_data.clear()
+
+
+@pytest.fixture
+def make_offline_real(monkeypatch, tmp_path):
+    """工厂：把界面的行情通道换成**离线**的，返回落盘缓存对象。
+
+    ★ 只 monkeypatch `runner.real_cache` 这**一个**函数。`build_source` 走它
+    拿缓存对象，于是单次回测 / 参数扫描 / 数据浏览三条路**同时**变成离线的
+    ——包括 `browse.py`（它 import 的是同一个函数对象，函数体里解析的
+    `real_cache` 仍然在 `runner` 的命名空间里找）。生产代码里不需要为测试
+    开任何后门。
+
+    ★ 默认的时间窗与标的（`_DEFAULT_WINDOW` / `_DEFAULT_CODES`）要能覆盖
+    **侧栏的默认配置**：默认三个代码 + 默认基准，以及 2022-01-01 →
+    "最近一个已收盘交易日"（今天 2026 年，所以窗口要一直铺到 2026 年底）。
+    少铺一个代码的话 `DataPortal` 会（正确地）把那只标的当成"尚未上市"
+    静默吞掉——回测照跑，但形态与真实使用完全不同，而屏幕上看不出区别。
+
+    需要自己造麻烦（停牌 / 一字板 / 零成交）时传一个 `inner` 源，
+    或用 `MemorySource.from_rows({...})` 手写几根 bar。
+    """
+
+    # ★ 计数器必须在闭包**之前**绑定。写在 `_install` 后面虽然也能跑
+    # （调用时名字已存在），但 `len(_installed)` 每次都从零开始的话，
+    # 每个 root 都叫 `bars0`——两份不同的数据装进同一个目录时，第二份会
+    # 命中第一份的缓存（缓存判据只认"窗口被覆盖"，不认内容）。
+    _installed: list = []
+
+    def _install(inner=None) -> "DiskBarCache":
+        from quant.data.cache import DiskBarCache
+        from quant.data.synthetic import SyntheticSource
+        from quant.ui import runner
+
+        if inner is None:
+            inner = SyntheticSource(
+                list(_DEFAULT_CODES), _DEFAULT_START, _DEFAULT_END
+            )
+        root = tmp_path / f"bars{len(_installed)}"
+        _installed.append(root)
+        cache = DiskBarCache(_fake_channel(inner)(), root=root)
+        monkeypatch.setattr(runner, "real_cache", lambda: cache)
+        _drop_cached_results()
+        return cache
+
+    return _install
+
+
+@pytest.fixture
+def offline_real(make_offline_real):
+    """默认的那一份离线行情（不联网），供只关心"跑得通"的测试用。"""
+    return make_offline_real()
+
+
+@pytest.fixture(scope="module")
+def offline_quotes(tmp_path_factory):
+    """**模块级**的离线行情：一个模块装一次，多次回测共用。
+
+    ★ 和 `make_offline_real` 的区别只有作用域。需要它是因为有些模块把
+    "跑一次真回测"的结果挂在 module 作用域的 fixture 上（`test_report_tables.py`
+    的 `outcome` / `churn_outcome` / `browse_data`），而 function 作用域的
+    fixture **不能**被 module 作用域的 fixture 消费——那条路只能靠把每个
+    fixture 都降到 function 作用域来走，代价是同一个回测被重跑十几遍。
+
+    ★ `pytest.MonkeyPatch` 手工实例化（而不是要 `monkeypatch` 参数）：后者是
+    function 作用域的。`tmp_path_factory` 同理——模块里只建一个目录。
+    """
+    from quant.data.cache import DiskBarCache
+    from quant.data.synthetic import SyntheticSource
+    from quant.ui import runner
+
+    source = SyntheticSource(list(_DEFAULT_CODES), _DEFAULT_START, _DEFAULT_END)
+    cache = DiskBarCache(_fake_channel(source)(), root=tmp_path_factory.mktemp("bars"))
+    patch = pytest.MonkeyPatch()
+    patch.setattr(runner, "real_cache", lambda: cache)
+    yield cache
+    patch.undo()

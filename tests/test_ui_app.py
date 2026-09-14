@@ -31,6 +31,7 @@ import pytest
 st = pytest.importorskip("streamlit", reason="UI 是可选依赖，见 requirements-ui.txt")
 from streamlit.testing.v1 import AppTest   # noqa: E402
 
+from quant.analytics import summary as _summary  # noqa: E402
 from quant.ui import keys, views            # noqa: E402
 from quant.ui.presets import REAL_CODE_PRESETS  # noqa: E402
 
@@ -1085,12 +1086,73 @@ class TestTheQuoteSourcePath:
         at = _app().run()
         assert at.date_input(key=keys.END).value == latest_closed_session().date()
 
-    def test_a_chinese_name_is_refused_and_the_button_is_disabled(self):
-        """★ 中文简称必须**当场**被拦下，而不是等几十秒网络往返。
+    def test_a_name_in_the_code_box_becomes_its_code(self, offline_real, monkeypatch,
+                                                     tmp_path):
+        """★ 代码框里可以直接填名字，而框里最后留下的是**代码**。
+
+        取数只认代码，框里留着名字会让"写的"和"跑的"分家——而两边看着都挺
+        正常。所以翻译成功之后要把它**改写**成代码，并且把名字写在旁边，
+        让用户看见自己填的东西变成了什么。
+
+        表是注入的：名字 → 代码**先查表、查不到才联网**，这条用例验的是
+        "查表就够了"这一半。
+        """
+        from quant.data import names
+
+        monkeypatch.setattr(names, "_TABLE", names.NameTable(
+            [names.NameRow("600519", "贵州茅台"), names.NameRow("000001", "平安银行")],
+            path=tmp_path / "names.csv",
+        ))
+
+        at = _app().run()
+        at.text_input(key=keys.REAL_CODES).set_value("贵州茅台, 000001").run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        assert at.text_input(key=keys.REAL_CODES).value == "600519, 000001"
+        assert any("贵州茅台" in str(c.value) for c in at.caption), \
+            [str(c.value)[:40] for c in at.caption]
+        assert not _run_button(at).disabled
+
+    def test_an_ambiguous_name_asks_which_one(self, offline_real, monkeypatch,
+                                              tmp_path):
+        """★ 重名的名字**绝不替他挑**：列出来让他点，点之前框里不动。
+
+        "沪深300ETF"实测对应四只（510300 / 510310 / 159919 / 510330），
+        静默挑一只的后果是屏幕上那串代码和他敲的名字对不上。这里断言的是
+        选中的那一只**替换**掉那个名字，而不是追加——否则跑的就成了两只。
+        """
+        from quant.data import names
+
+        monkeypatch.setattr(names, "_TABLE", names.NameTable(
+            [names.NameRow("510300", "沪深300ETF"),
+             names.NameRow("510310", "沪深300ETF")],
+            path=tmp_path / "names.csv",
+        ))
+
+        at = _app().run()
+        at.text_input(key=keys.REAL_CODES).set_value("沪深300ETF").run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        assert at.button(key=keys.name_hit_key("510300"))
+        assert at.button(key=keys.name_hit_key("510310"))
+        assert at.text_input(key=keys.REAL_CODES).value == "沪深300ETF", \
+            "点之前框里不该动"
+
+        at.button(key=keys.name_hit_key("510310")).click().run()
+
+        assert not at.exception, [str(e) for e in at.exception]
+        assert at.text_input(key=keys.REAL_CODES).value == "510310"
+
+    def test_a_name_that_resolves_to_nothing_is_refused(self, offline_real):
+        """★ 查不到的名字必须**当场**被拦下，而不是等几十秒网络往返。
 
         `_preflight` 是最后一道防线，侧栏这一层给的是**更早、更近**的反馈：
         按钮禁用 + 一行红字。两者都要在，因为 AppTest 里按钮禁用不代表
         runner 会拒绝（用户可以直接改 `session_state`）。
+
+        ★ 这里的搜索通道是 `offline_real` 堵住的（`DataSourceUnavailable`），
+        所以这一条同时验了：表里没有、网又不通时，给的是一句话而不是
+        traceback。
         """
         at = _app().run()
         at.text_input(key=keys.REAL_CODES).set_value("沪深300ETF").run()
@@ -1123,6 +1185,35 @@ class TestTheQuoteSourcePath:
         files = sorted(p.name for p in offline_real.root.rglob("*.csv"))
         assert files, f"缓存目录里一个 CSV 都没有：{list(offline_real.root.rglob('*'))}"
         assert "_meta.json" in {p.name for p in offline_real.root.rglob("_meta.json")}
+
+    def test_the_headline_cards_compare_with_the_benchmark(self, offline_real):
+        """★ KPI 卡下面那行 = **策略 − 基准的同名指标**，不是基准自己的水平值。
+
+        这两者看着像同一个数，读起来完全是两回事：把基准的收益率挂在策略卡
+        下面，用户会读成"策略在这个数附近"；只有差值的**符号**才回答"跑赢没有"。
+
+        ★ 期望值**从 `benchmark_metrics` 现算**，不写死数字——写死等于把合成
+        行情的一份采样钉进测试，行情一变就得来改。这里要钉的是**口径**
+        （减的是同名指标、格式是几位小数），不是那个数本身。
+        """
+        at = _app().run()
+        _run_button(at).click().run()
+
+        outcome = at.session_state[keys.OUTCOME]
+        result = outcome.result
+        bm = _summary.benchmark_metrics(result)
+        assert bm, "默认配置是带基准的——空字典说明这条用例什么也没验到"
+
+        cards = {m.label: m for m in at.metric}
+        assert "累计收益" in cards and "夏普比率" in cards
+
+        total = outcome.metrics["total_return"]
+        assert cards["累计收益"].delta == f"{total - bm['total_return']:+.1%} vs 基准"
+        assert cards["夏普比率"].delta.endswith("vs 基准")
+
+        # 没有对应基准项的两张卡：**整行不显示**，而不是显示 0 或 nan。
+        assert not cards["最大回撤"].delta
+        assert not cards["成交笔数"].delta
 
     def test_the_run_says_where_the_data_came_from(self, offline_real):
         """★ 取数口径必须写在屏幕上。

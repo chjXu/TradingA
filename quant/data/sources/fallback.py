@@ -42,6 +42,16 @@ __all__ = ["FallbackSource"]
 #: 可以触发回退的异常。★ 顺序无关，都是 `DataError` 的兄弟类。
 _FALLBACK_ON = (DataSourceUnavailable, DataError, NoDataError)
 
+#: 回退时要跳过的异常 = 上面三种 + "这个源**根本不支持**这个能力"。
+#:
+#: ★ `NotImplementedError` 这一条是**必需**的，不是保险。`DataSource` 给
+#: `list_symbols` / `index_members` 留了个抛 `NotImplementedError` 的**桩**，
+#: 于是 `hasattr(inner, "list_symbols")` 对**每一个**子类都为真——包括
+#: 根本没实现它的 `QstockSource`。漏掉这一条，回退会停在第一个"嘴上说支持、
+#: 一调就抛"的源上，后面真正支持的那条轮不到（实测：新浪的整市场名单
+#: 就是这么被 qstock 挡在外面的）。
+_SKIP_ON = _FALLBACK_ON + (NotImplementedError,)
+
 
 class FallbackSource(DataSource):
     """一串数据源，按顺序试，第一个成功的说了算。
@@ -105,12 +115,16 @@ class FallbackSource(DataSource):
 
     def list_symbols(self, market: str = "沪深A") -> pd.DataFrame:
         """名字搜索：用**第一条支持它**的源——这类请求与行情是两回事，
-        没有必要为它跑一遍回退（qstock 不可用时腾讯的搜索接口照样好使）。"""
+        没有必要为它跑一遍回退（qstock 不可用时腾讯的搜索接口照样好使）。
+
+        ★ 判据是 `_SKIP_ON` 而不是 `_FALLBACK_ON`：不支持的源要**跳过去**，
+        而不是把 `NotImplementedError` 抛给调用方。见 `_SKIP_ON` 的注释。
+        """
         for inner in self.sources:
             if hasattr(inner, "list_symbols"):
                 try:
                     return inner.list_symbols(market)
-                except _FALLBACK_ON:
+                except _SKIP_ON:
                     continue
         raise NotImplementedError(f"{type(self).__name__} 的各个通道都不支持 list_symbols")
 
@@ -120,7 +134,7 @@ class FallbackSource(DataSource):
             if hasattr(inner, "index_members"):
                 try:
                     return inner.index_members(index)
-                except _FALLBACK_ON:
+                except _SKIP_ON:
                     continue
         raise NotImplementedError(f"{type(self).__name__} 的各个通道都不支持 index_members")
 

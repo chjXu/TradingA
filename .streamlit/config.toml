@@ -1,0 +1,21 @@
+# Streamlit 的页级配置。**这个文件只在工作目录是仓库根时生效**——
+# streamlit 找的是 `$CWD/.streamlit/config.toml`，不往上层目录找。
+# 从别处启动（README 说工作目录不必是仓库根）时，配色回落到 streamlit
+# 出厂值，而 `app.py` 里注入的那段样式（间距 / 卡片 / 标题）照样生效。
+#
+# 调子参考聚宽 / 米筐那一类中文量化平台：**浅色页 + 白卡片 + 蓝色强调**，
+# 不用深色。深色会让 `report/` 画出来的 matplotlib 图（白底）在页面里
+# 变成一块块亮斑，而那一层刻意不依赖 streamlit、也不该为界面改配色。
+
+[theme]
+base = "light"
+primaryColor = "#2f6fdd"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f2f4f7"
+textColor = "#1f2733"
+font = "sans serif"
+
+[client]
+# 去掉右上角那排 streamlit 自己的按钮（Deploy / 开发者菜单）。
+# 本机自用的工具，那排东西只是噪声。
+toolbarMode = "minimal"

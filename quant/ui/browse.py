@@ -309,8 +309,8 @@ def build_browse(spec: RunSpec, code: str) -> BrowseData:
     if not is_quote_code(code):
         raise ConfigError(
             f"{code!r} 不是行情通道取得到的代码——只认 **6 位数字**"
-            "（如 600519 / 000001 / 510300）。要中文名，走侧栏的"
-            "「按名字搜索」；指数要带 sh/sz 前缀（如 sh000300）。"
+            "（如 600519 / 000001 / 510300）。侧栏的代码框可以直接填名字"
+            "（中文名 / 拼音），指数要带 sh/sz 前缀（如 sh000300）。"
         )
 
     # ★ `calendar` 传 `TradingCalendar()`，不传引擎默认的并集日历。

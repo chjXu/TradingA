@@ -213,6 +213,79 @@ class TestFigureConstruction:
         assert from_natural.trough == from_trading.trough
 
 
+class TestEquityDrawdownFigure:
+    """净值 + 回撤**叠在一张图**里时的那几条不变量。
+
+    ★ 这张图存在的全部理由是"共用一条时间轴"，所以第一条断言就是**它真的
+      共用了**——两张轴各自算刻度的话，同一根竖线在两半上会指向不同的日子，
+      而那正是分成两张图时的问题，等于白叠。
+    """
+
+    def test_one_shared_time_axis(self, result_with_benchmark):
+        fig = figures.equity_drawdown_figure(result_with_benchmark)
+        ax_nav, ax_dd = fig.axes
+
+        assert ax_nav.get_shared_x_axes().joined(ax_nav, ax_dd)
+        assert ax_nav.get_xlim() == ax_dd.get_xlim()
+        # 上面那张**不画**日期标签（共享轴上的第二排日期只是噪声）。
+        # ★ 刻度标签要**先触发一次布局**才会生成，所以这里显式
+        #   `draw_without_rendering()`——否则 `get_xticklabels()` 返回空表，
+        #   下面那条 `any(...)` 会因为"没有标签"而不是"标签被藏了"通过。
+        #
+        # ★ 顺便把"绘制时不许有告警"也钉住：这张图带了自定义 GridSpec 参数，
+        #   本项目的 `figure.autolayout` 会对它跑一遍注定失败的 tight_layout，
+        #   每次绘制打一条 UserWarning（理由与代价见
+        #   `figures.equity_drawdown_figure`）。自动布局已被显式关掉，所以
+        #   这里 `error` 是能立住的断言——把那行 `set_layout_engine` 删掉，
+        #   这条立刻转红。
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            fig.draw_without_rendering()
+        assert not any(t.get_visible() for t in ax_nav.get_xticklabels())
+        assert any(t.get_visible() for t in ax_dd.get_xticklabels())
+
+    def test_the_top_half_is_the_equity_line_and_is_the_taller_one(
+        self, result_with_benchmark,
+    ):
+        """上半张画的是净值（还是那条自然日网格的线），而且**比下半张高**。"""
+        result = result_with_benchmark
+        fig = figures.equity_drawdown_figure(result)
+        ax_nav, ax_dd = fig.axes
+
+        line = next(ln for ln in ax_nav.get_lines()
+                    if ln.get_label() == result.strategy_name)
+        assert len(line.get_xdata()) == len(result.equity_natural)
+
+        box_nav = ax_nav.get_position()
+        box_dd = ax_dd.get_position()
+        assert box_nav.height > box_dd.height
+
+    def test_the_bottom_half_is_the_drawdown_under_the_same_number(
+        self, result_with_benchmark,
+    ):
+        """下半张全是 ≤0 的回撤，标注的深度就是指标表里那个数。"""
+        from quant.analytics.metrics import drawdown_series
+
+        result = result_with_benchmark
+        dd = drawdown_series(result.equity_natural / result.initial_cash)
+
+        _, ax_dd = figures.equity_drawdown_figure(result).axes
+        # 按**点数**认那条线：同一个轴里还有 0 基准线（2 个点）、最大回撤的
+        # 标记（1 个点）和修复日的竖线（2 个点）。不按 `get_label()` 认——
+        # 没写 label 的艺术家拿到的是 `_child<N>` 这种顺序相关的名字。
+        drawn = [ln for ln in ax_dd.get_lines()
+                 if len(ln.get_xdata()) == len(dd)]
+        assert len(drawn) == 1, [(ln.get_label(), len(ln.get_xdata()))
+                                 for ln in ax_dd.get_lines()]
+        assert max(drawn[0].get_ydata()) <= 1e-12
+        assert min(drawn[0].get_ydata()) == pytest.approx(dd.min(), abs=1e-12)
+
+    def test_a_title_can_be_passed_in(self, result_with_benchmark):
+        """浏览页要往标题里写标的和日期，所以标题得能从外面给。"""
+        fig = figures.equity_drawdown_figure(result_with_benchmark, title="标题")
+        assert fig.axes[0].get_title() == "标题"
+
+
 class TestWeightsFigure:
 
     def test_wide_portfolios_are_merged(self, result_without_benchmark):

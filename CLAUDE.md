@@ -23,7 +23,7 @@ A 股量化回测框架，包名 `quant`，本机自用。Python `>=3.11`（本�
 # 跑界面（工作目录不必是仓库根，app.py 自己把根塞进 sys.path）
 .venv/Scripts/python -m streamlit run quant/ui/app.py
 
-# 跑测试（全套约 4 分钟，1025 条）
+# 跑测试（全套约 3.5 分钟，1032 条）
 .venv/Scripts/python -m pytest
 .venv/Scripts/python -m pytest tests/test_broker.py -k some_name
 .venv/Scripts/python -m pytest -o addopts="" -rs        # 见下面「-q 叠加」那条
@@ -77,6 +77,12 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
 
 - **`report/` 永不 import streamlit**，`quant/` 顶层也**不** import matplotlib / streamlit / qstock
   （`import quant` 实测三者都不在 `sys.modules` 里）。所以 `report/` 能在纯脚本里用。
+- **带自定义 GridSpec 的图必须 `fig.set_layout_engine("none")`**：`report/style.py` 开了
+  `figure.autolayout = True`，而 mpl 3.11.2 实测——只要 GridSpec 带了 `height_ratios` /
+  `hspace` 这类 kwargs，`get_subplotspec_list()` 就对该图**每一条轴**返回 `None`，
+  tight_layout 整张跳过，并且**每次 draw 都发一条 `UserWarning`**（`st.pyplot` 内部
+  就是 `savefig`，所以是每渲染一次一条；实测 `test_ui_app.py` 一次跑出 16 条）。
+  已在 `equity_drawdown_figure` 上踩过，细节写在那里的 docstring。
 - **`ui/` 分成两半**：`app` / `views` / `widgets` 是 UI（可以 import streamlit），
   其余（`schema` `presets` `keys` `runner` `sweep` `browse`）**必须保持 streamlit 无关**——
   它们才能被单测。`quant/ui/__init__.py` 故意只有文档字符串、**不 import 任何东西**，
@@ -92,6 +98,11 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   通道缺失），从 frame 上分不出来。曾经有过"合成模式说停牌 / 真实模式说缺口"的分支，
   随侧栏那个数据源开关一起删了。
 - **`build_source()` 是构造数据源的唯一地方**（`ui/runner.py`）。要换源就改它，别在别处 `new` 一个。
+- **观感分两处，别合并**：**配色**在仓库根 `.streamlit/config.toml` 的 `[theme]`，**骨架**
+  （间距 / 指标卡 / 小节标题）在 `app.py` 的 `_CSS`。理由是作用范围不同——配置
+  只在工作目录是仓库根时生效，而注入的 CSS 从哪启动都在。改样式**只用 `data-testid`
+  选择器**：`st-emotion-cache-xxxx` 那种哈希类名每次发版都变，写它的样式会在某次升级后
+  静默失效（页面看着只是"没那么紧凑了"）。
 
 ### UI 约定（碰 `ui/` 时）
 
@@ -100,6 +111,11 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
 - **要在渲染后写控件值，必须走 `keys.PENDING_LOAD` + `st.rerun()`**：控件已实例化时直接写
   `st.session_state` 会抛 `StreamlitWidgetAlreadyInstantiatedError`。`app._apply_pending_load()`
   在 `main()` 最开头把它倒进真正的控件键。「载入某一格参数」和「点候选代码追加进代码框」共用这一套。
+- **代码框接受名字，所以侧栏现在会联网**：`贵州茅台` → `600519` 的翻译走
+  `data/names.py`（**先查本地表、查不到才 suggest**，结果按框里的原文缓存在 `keys.NAME_HITS`
+  ——不缓存就是"每按一下别的控件搜一次网"）。于是 **UI 测试里禁止真的发出去**：
+  `offline_real` 把 `web_source.search_instruments` 换成了明确的失败，要测名字就注入一张表
+  （`monkeypatch.setattr(names, "_TABLE", names.NameTable(...))`）。
 - 校验信息在侧栏走 `st.warning`（`_render_errors`），`st.error` 留给"跑挂了"那种更硬的失败。
   **测试要断言 warning，不是 error**。
 - 权重类控件的 `key` 必须含策略名：切策略时 Streamlit 会复用 `session_state` 的旧值，

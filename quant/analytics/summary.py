@@ -34,6 +34,7 @@ __all__ = [
     "Check",
     "sanity_checks",
     "summarize",
+    "benchmark_metrics",
     "with_metrics",
     "format_summary",
 ]
@@ -221,6 +222,32 @@ def summarize(result: BacktestResult, *, rf: float = 0.02,
             result.equity, result.benchmark, rf=rf, periods_per_year=periods_per_year))
 
     return data
+
+
+def benchmark_metrics(result: BacktestResult, *, rf: float = 0.02,
+                      periods_per_year: int = PERIODS_PER_YEAR) -> dict:
+    """基准**自己**的那些数（累计 / 年化 / 夏普 / 最大回撤）。没有基准就是空字典。
+
+    ★ 为什么策略那张表里没有：`summarize` 只把**相对**基准的指标（alpha /
+      beta / 信息比率…）并进来，基准自己的收益不在里面。界面上的 KPI 卡要写
+      "比基准高多少"，就得在这里算一遍，而不是在视图里现场 `iloc[-1]/iloc[0]`。
+      算指标的地方只有一处，和策略用同一套函数。
+
+    ★ 键名刻意与 `all_metrics` **完全一致**：调用方拿着同一套 key 查两边，
+      不用记第二套命名。
+
+    ★ 开头的 NaN **先丢掉**再算（基准晚上市是常态，合成数据里
+      `listing_jitter` 就是干这个的）：`pct_change` 会把 NaN 传染给第一个
+      有效值，不丢的话年化收益会凭空变成 NaN——那是"没算"，不是"算出来是
+      nan"，卡片上分得出来。**只丢头**：尾部有 NaN 说明基准数据本身断了，
+      那是该看见的事。
+    """
+    if result.benchmark is None:
+        return {}
+    series = result.benchmark.dropna()
+    if len(series) <= 1:
+        return {}
+    return dict(_metrics.all_metrics(series, rf=rf, periods_per_year=periods_per_year))
 
 
 def with_metrics(result: BacktestResult, *, rf: float = 0.02,

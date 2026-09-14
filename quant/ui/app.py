@@ -93,6 +93,59 @@ _KEY_FAILURE = keys.FAILURE      # 上一次失败，失败时结果保持不变
 
 st.set_page_config(page_title="量化回测", page_icon="📈", layout="wide")
 
+#: 页级样式。**只管观感，不含任何判断**——它在这里而不是在 `views.py`，
+#: 是因为它和 `set_page_config` 是同一件事（页面外壳），而 `views` 负责的是
+#: 「结果长什么样」。
+#:
+#: ★ 配色**不在这里**，在仓库根的 `.streamlit/config.toml`（theme 那一段）。
+#:   两处分开是有意的：那个文件只在工作目录是仓库根时被读到，而这段样式
+#:   无论从哪个目录启动都生效——所以观感的**骨架**（间距、卡片、标题）走
+#:   这段 CSS，**配色**走配置。
+#:
+#: ★ 选择器只用 `data-testid`，不用 class 名（`st-emotion-cache-xxxx` 那种
+#:   哈希每次发版都变，写它的样式会在某次升级后**静默失效**——页面看着
+#:   只是"没那么紧凑了"，没人会去查）。`stMain` / `stMetric` 这些是
+#:   streamlit 自己的测试锚点，比 class 稳。
+_CSS = """
+<style>
+  /* 主区整体收紧一档：出厂间距在宽屏上等于把信息摊开，一屏放不下三行。 */
+  [data-testid="stMain"] .block-container { padding-top: 2.2rem; padding-bottom: 2rem; }
+  [data-testid="stMain"] [data-testid="stVerticalBlock"] { gap: 0.6rem; }
+
+  /* 小节标题加一条左侧色条——页面上"这一段在讲什么"要能一眼扫出来，
+     出厂的全靠字号差一档，长页面里扫不动。 */
+  [data-testid="stMain"] h3 {
+    font-size: 1.02rem;
+    padding: 0.1rem 0 0.1rem 0.55rem;
+    border-left: 3px solid #2f6fdd;
+  }
+
+  /* 指标卡：数字放大、标签压小，差值一行不换行。 */
+  [data-testid="stMetric"] {
+    background: #fbfcfe;
+    border: 1px solid #e3e8ef;
+    border-radius: 8px;
+    padding: 0.55rem 0.7rem;
+  }
+  [data-testid="stMetricValue"] { font-size: 1.45rem; line-height: 1.2; }
+  [data-testid="stMetricLabel"] p { font-size: 0.78rem; color: #5b6673; }
+  [data-testid="stMetricDelta"] { font-size: 0.78rem; }
+
+  /* 侧栏：标题压小，控件之间收紧 */
+  [data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: 0.55rem; }
+  [data-testid="stSidebar"] h1 { font-size: 1.25rem; }
+  [data-testid="stSidebar"] h3 { font-size: 0.95rem; }
+
+  /* 表格头稍微加深，和卡片边框同一族颜色 */
+  [data-testid="stDataFrame"] { border: 1px solid #e3e8ef; border-radius: 8px; }
+</style>
+"""
+
+
+def _inject_css() -> None:
+    """把上面那段样式塞进页面。必须在 `set_page_config` 之后调用。"""
+    st.markdown(_CSS, unsafe_allow_html=True)
+
 
 def _current_spec(ui: dict) -> RunSpec:
     """界面原始值 → `RunSpec`。翻译全在 `schema`/`runner` 里做。
@@ -116,6 +169,7 @@ def _current_spec(ui: dict) -> RunSpec:
 
 
 def main() -> None:
+    _inject_css()
     _apply_pending_load()
 
     ui, errors = widgets.render_sidebar()

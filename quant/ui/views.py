@@ -20,9 +20,10 @@ from typing import Any, Callable, Sequence
 
 import streamlit as st
 
+from ..analytics import summary as _summary
+from ..data import names
 from ..report.figures import (
-    drawdown_figure,
-    equity_figure,
+    equity_drawdown_figure,
     heatmap_figure,
     kline_figure,
     weights_figure,
@@ -59,12 +60,26 @@ __all__ = [
 ]
 
 #: 指标卡上先亮出来的几项。其余五十多个在"指标表"标签页里。
+#: KPI 卡：`(标题, 指标键, 单位, 拿来对比的基准指标键)`。
+#:
+#: ★ 对比值是**同一个键**在基准自己身上的取值（`summary.benchmark_metrics`），
+#: 卡片上写的是**差值**而不是基准的水平值。写水平值会让那张卡的绿箭头变成
+#: 一条假消息：基准涨了 12%，箭头是绿的，但用户会读成"我的策略好"。
+#: 写差值，箭头的方向才等于"比基准好还是差"。
+#:
+#: ★ 最大回撤 / 胜率 / 成交笔数**没有**对比：前两个的"好"是**越小越好**，
+#: 而 `st.metric` 的箭头只认正负；成交笔数则根本没有基准可谈（基准不交易）。
+#: 硬塞一个反色箭头只会让这一行里一半的箭头含义相反。
+#:
+#: ★ `trade_win_rate` 只在**有成交**时才存在（`summary.summarize`），没有成交
+#: 就显示「—」——那是"算不出来"，不是"胜率 0%"。
 _HEADLINE = (
-    ("累计收益", "total_return", "pct"),
-    ("年化收益", "annual_return", "pct"),
-    ("最大回撤", "max_drawdown", "pct"),
-    ("夏普比率", "sharpe", "ratio"),
-    ("成交笔数", "n_fills", "int"),
+    ("累计收益", "total_return", "pct", "total_return"),
+    ("年化收益", "annual_return", "pct", "annual_return"),
+    ("最大回撤", "max_drawdown", "pct", None),
+    ("夏普比率", "sharpe", "ratio", "sharpe"),
+    ("胜率", "trade_win_rate", "pct", None),
+    ("成交笔数", "n_fills", "int", None),
 )
 
 #: 明细页最多铺多少行。**不是分页**——v1 只在会话里看，
@@ -77,9 +92,10 @@ def render_empty() -> None:
     st.title("量化回测")
     st.info(
         "在左边选好标的与策略，点「▶ 运行回测」。\n\n"
-        "数据是**现场生成的合成行情**，不联网、不需要 token。"
-        "它的意义是让流程和口径先跑通——合成数据上的收益数字没有"
-        "任何投资含义。"
+        "**代码记不住就直接填名字**——代码框里写「贵州茅台」和写 600519 "
+        "是一回事（侧栏的「刷新名称表」会拉一份全市场名单存到本地）。\n\n"
+        "行情走腾讯 / 新浪的免费接口，抓到之后落到本地缓存：同一个区间"
+        "跑第二遍不再联网。"
     )
     st.markdown(
         """
@@ -116,13 +132,6 @@ def render_failure(outcome: RunOutcome) -> None:
     st.markdown(failure.detail)
     st.info(f"**怎么改：**{failure.hint}")
 
-    if failure.stage == "运行回测":
-        st.caption(
-            "如果怎么改都跑不过，把「合成数据 · 现实的麻烦」里的"
-            "「涨跌停」「零成交量」关掉试试——那两项会主动制造"
-            "真实的摩擦。"
-        )
-
 
 # ------------------------------------------------------------------ 结果
 
@@ -155,6 +164,11 @@ def render_results(outcome: RunOutcome) -> None:
 def _render_headline(outcome: RunOutcome) -> None:
     st.subheader("结果总览")
     metrics = outcome.metrics
+    result = outcome.result
+    assert result is not None
+    # 基准**自己**的那几个数（累计 / 年化 / 夏普），给卡片算"比基准高多少"。
+    # 没设基准时是空字典，那一行 delta 自然全都不显示。
+    bm = _summary.benchmark_metrics(result)
 
     # 净值恒等式没通过时**先说这件事**——它意味着下面所有数字都不可信，
     # 此时把收益大字报放在最上面是在误导。
@@ -173,8 +187,11 @@ def _render_headline(outcome: RunOutcome) -> None:
         )
 
     columns = st.columns(len(_HEADLINE))
-    for column, (label, key, kind) in zip(columns, _HEADLINE):
-        column.metric(label, _metric_text(metrics.get(key), kind))
+    for column, (label, key, kind, vs) in zip(columns, _HEADLINE):
+        column.metric(
+            label, _metric_text(metrics.get(key), kind),
+            delta=_delta_text(metrics.get(key), bm.get(vs) if vs else None, kind),
+        )
 
     st.caption(
         f"{outcome.spec.strategy} · {outcome.spec.start} → {outcome.spec.end} · "
@@ -190,6 +207,21 @@ def _metric_text(value: Any, kind: str) -> str:
     NaN，指标卡上就会大大地写一个 **nan**。那是"算不出来"，不是"很差"。
     """
     return format_value(value, kind)
+
+
+def _delta_text(value: Any, base: Any, kind: str) -> str | None:
+    """卡片下面那行"比基准高多少"。给不出来就返回 `None`（卡片上不显示）。
+
+    ★ **两边都得是数才给**。任何一边是 NaN 就让这一行整个不显示：差值是
+    `nan` 时 streamlit 会照画不误，而一个红色的 `+nan` 比没有更糟——它看着
+    像个结论。
+    """
+    if value is None or base is None or value != value or base != base:
+        return None
+    diff = float(value) - float(base)
+    if kind == "pct":
+        return f"{diff:+.1%} vs 基准"
+    return f"{diff:+.2f} vs 基准"
 
 
 def _render_notices(notices: Sequence[str]) -> None:
@@ -208,25 +240,37 @@ def _render_figures(outcome: RunOutcome) -> None:
         "指标表里的年化、波动、夏普只算**交易日**——把非交易日喂进去会"
         "把波动率稀释掉。"
     )
-    st.pyplot(equity_figure(result), clear_figure=True)
-    st.pyplot(drawdown_figure(result), clear_figure=True)
-
-    st.subheader("持仓权重")
-    st.pyplot(weights_figure(result), clear_figure=True)
+    # ★ 净值与回撤**画在一张图里**（共用一条时间轴），不再上下两张：
+    #   回撤的形状就是净值的导数，分开看等于让读者自己在脑子里叠，而两屏
+    #   之外的"哪一段对应哪一段"是记不住的。
+    st.pyplot(equity_drawdown_figure(result), clear_figure=True)
 
 
 def _render_tabs(outcome: RunOutcome) -> None:
     result = outcome.result
     assert result is not None
 
-    tab_metrics, tab_fills, tab_checks = st.tabs(["指标表", "成交明细", "自检清单"])
+    # ★ 顺序是**使用频率**的顺序：先看指标、再看成交，权重是"某段时间在买
+    #   什么"才翻，自检清单只在数字可疑时看。权重以前占着主区一整块，
+    #   而它是一张"偶尔才需要"的图。
+    tab_metrics, tab_fills, tab_weights, tab_checks = st.tabs(
+        ["指标表", "成交明细", "持仓权重", "自检清单"])
 
     with tab_metrics:
         _render_metrics_tab(outcome)
     with tab_fills:
         _render_fills_tab(outcome)
+    with tab_weights:
+        _render_weights_tab(outcome)
     with tab_checks:
         _render_checks_tab(outcome)
+
+
+def _render_weights_tab(outcome: RunOutcome) -> None:
+    result = outcome.result
+    assert result is not None
+
+    st.pyplot(weights_figure(result), clear_figure=True)
 
 
 def _render_metrics_tab(outcome: RunOutcome) -> None:
@@ -509,6 +553,16 @@ def render_browse(data: "browse.BrowseData") -> None:
     )
 
 
+def _titled(code: str) -> str:
+    """图标题里的那只标的：**名字在前**，表里没有就只给代码。
+
+    标题是浏览页唯一一处"我到底在看哪只"的地方，而代码记不住；但名字也**不能
+    编**——表里没有（新上市 / 已退市 / 表太旧）时就只写代码，宁缺毋滥。
+    """
+    name = names.default_table().name_of(code)
+    return f"{code} {name}" if name else code
+
+
 def _kline_figure(data: "browse.BrowseData"):
     """`BrowseData` → `figures.kline_figure` 要的裸数组。
 
@@ -531,5 +585,5 @@ def _kline_figure(data: "browse.BrowseData"):
         ma=dict(data.ma),
         marks=data.marks_for_chart(),
         mark_labels=data.mark_labels(),
-        title=f"{data.code} · {data.start:%Y-%m-%d} → {data.end:%Y-%m-%d}",
+        title=f"{_titled(data.code)} · {data.start:%Y-%m-%d} → {data.end:%Y-%m-%d}",
     )

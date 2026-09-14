@@ -763,10 +763,11 @@ def test_the_modes_are_distinct():
 def test_the_mode_key_does_not_collide_with_a_widget_key():
     """★ 状态键和控件键重名会让 Streamlit 直接抛。"""
     state_keys = {keys.OUTCOME, keys.RESULT_KEY, keys.FAILURE,
-                  keys.SWEEP_RESULT, keys.PENDING_LOAD}
+                  keys.SWEEP_RESULT, keys.PENDING_LOAD,
+                  keys.NAME_HITS, keys.NAMES_STATUS}
     widget_keys = {keys.MODE, keys.RUN, keys.REAL_CODES, keys.STRATEGY,
                    keys.SWEEP_TABLE, keys.SWEEP_AXIS_X, keys.SWEEP_AXIS_Y,
-                   keys.SWEEP_VALUES}
+                   keys.SWEEP_VALUES, keys.NAMES_REFRESH, keys.NAME_HIT}
     assert not (state_keys & widget_keys)
 
 

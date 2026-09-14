@@ -45,6 +45,7 @@ from .schema import (
     default_ui,
     validate_params,
 )
+from ..data import names
 from ..data.calendar import latest_closed_session
 from ..data.sources.web_source import is_quote_code, search_instruments
 from ..exceptions import QuantError
@@ -67,29 +68,157 @@ def _parse_codes(text: str) -> list[str]:
 
 
 def _render_real_codes(errors: list[str]) -> list[str]:
-    """真实模式的标的选择：一个 6 位代码文本框。"""
-    st.caption(
-        "真实行情**取数**只认代码。不知道代码就用下面的「按名字搜索」——"
-        "中文名、拼音、代码都能搜（`沪深300ETF` / `hs300`），搜出来的代码"
-        "直接填进这里；指数会自动带上 `sh`/`sz` 前缀。"
-    )
+    """真实模式的标的选择：一个文本框，**代码或名字都行**。
+
+    ★ 名字不是"另一个框"，而是这同一个框里的一种写法。理由是用户手上那张
+    纸上写的是「贵州茅台」，而不是"先去别处搜一下、再回来填代码"。翻译在
+    这里当场完成，框里最后留下的**永远是代码**——取数只认代码，留下名字会
+    让"框里写的"和"实际跑的"分家，而屏幕上两串字符看着都挺正常。
+
+    ★ 翻译**先表后网**（`names.resolve`）：表是离线瞬时的；只有表里查不到、
+      且用户敲的确实是名字时，才会走一次联网的 suggest。
+    """
     text = st.text_input(
-        "标的代码（逗号或空格分隔）",
+        "标的（代码或名字）",
         key=keys.REAL_CODES,
         **_initial(keys.REAL_CODES, ", ".join(REAL_CODE_PRESETS)),
-        placeholder="600519, 000001, 510300",
+        placeholder="贵州茅台, 000001, 510300",
+        help="逗号或空格分隔，**代码或名字都行**：`贵州茅台`、`600519`、"
+             "`沪深300ETF` 都可以。名字会当场换成代码——重名的"
+             "（沪深300ETF 有 4 只）会让你挑一只；取数只认代码，"
+             "所以框里最后留的是代码。",
     )
-    codes = _parse_codes(text)
-    if not codes:
-        errors.append("至少要填一个代码。")
+
+    tokens = _parse_codes(text)
+    if not tokens:
+        errors.append("至少要填一个标的。")
         return []
-    bad = [c for c in codes if not is_quote_code(c)]
-    if bad:
+
+    table = names.default_table()
+    results = _name_results(text, tokens, table)
+
+    codes: list[str] = []
+    candidates: list[tuple[str, tuple]] = []
+    unknown: list[str] = []
+    for token in tokens:
+        found = results[token]
+        if found.kind == "code" and found.code:
+            codes.append(found.code)
+        elif found.kind == "candidates":
+            candidates.append((token, found.hits))
+        else:
+            unknown.append(f"{token}（{found.note}）" if found.note else token)
+
+    if unknown:
         errors.append(
-            f"这几项不是可取的代码：{'、'.join(bad)}。"
+            f"这几项既不是代码、也没查到名字：{'、'.join(unknown)}。"
             "要 6 位数字（如 600519），指数请带 sh/sz 前缀（如 sh000300）。"
         )
+
+    if candidates:
+        token, hits = candidates[0]
+        st.caption(f"「{token}」对应好几只，点一只换进上面的框：")
+        for hit in hits:
+            if st.button(hit.label, key=keys.name_hit_key(hit.code)):
+                _replace_token(text, token, hit.code)
+
+    # 全部翻译成功、且框里确实变了 → 把它改写成代码，然后重跑，
+    # 让用户**看见**自己填的名字变成了什么。不写回去的话，框里留着名字，
+    # 而跑的是代码——两边不一致，且没有任何地方显示这件事。
+    if codes and not unknown and not candidates and codes != tokens:
+        st.session_state[keys.PENDING_LOAD] = {keys.REAL_CODES: ", ".join(codes)}
+        st.rerun()
+
+    # 代码框旁边那行小字：**只查表、不联网**。表里没有就什么都不说——
+    # 这里编不出名字（也不该编），而这里也不是搜名字的地方。
+    known = [table.label(c) for c in codes if c in table]
+    if known:
+        st.caption("已识别：" + " · ".join(known))
     return codes
+
+
+def _name_results(text: str, tokens: Sequence[str],
+                  table: names.NameTable) -> dict[str, names.Resolution]:
+    """把框里每一项翻译成代码，**结果按原文缓存一轮**。
+
+    ★ 缓存是必需的：填了表里没有的名字时，翻译要联网；而 Streamlit 每动
+    一下别处的控件就会重跑整个脚本——不缓存就是"每按一次按钮搜一次网"。
+
+    ★ 原文一变就整份作废：那一项可能已经不在框里了，而按项缓存会让一个
+    已经被删掉的项一直陪着（`NAME_HITS` 里存着它当初的原文）。
+    """
+    cache = st.session_state.get(keys.NAME_HITS)
+    if not isinstance(cache, dict) or cache.get("text") != text:
+        cache = {"text": text, "results": {}}
+        st.session_state[keys.NAME_HITS] = cache
+    results: dict[str, names.Resolution] = cache["results"]
+    for token in tokens:
+        if token not in results:
+            results[token] = names.resolve(token, table=table)
+    return results
+
+
+def _replace_token(text: str, token: str, code: str) -> None:
+    """把框里**那一项**替换成代码，然后重跑。走 `PENDING_LOAD`，
+    理由同 `_add_code`（此刻代码框早就实例化好了）。"""
+    st.session_state[keys.PENDING_LOAD] = {
+        keys.REAL_CODES: text.replace(token, code, 1)}
+    st.rerun()
+
+
+def _render_names_table() -> None:
+    """名称表：**一行**，左边状态、右边刷新按钮。
+
+    ★ 把 `as_of` 显示出来是**必需**的，不是装饰：这张表只增不删、没有任何
+    自动过期（`data/names.py` 顶部），所以它可能陈旧——改名 / ST / 新股 /
+    退市都会让它漂。不写日期，用户会默认它是"现在的名字"，而它可能是一年前的。
+
+    ★ 挤成一行是有意的：这块是**维护动作**，不是每天要看的东西，可它每次
+    渲染都占三行侧栏。按钮在右边、状态在左边，读起来是"这行是说表的"。
+    """
+    col_info, col_button = st.columns([2.2, 1])
+    with col_button:
+        clicked = st.button(
+            "刷新名称表", key=keys.NAMES_REFRESH, width="stretch",
+            help="拉一次全市场名单（几十秒，一页 100 条、约 55 页），"
+                 "并进本地那张表。之后填名字就不必联网。"
+                 "这张表只增不删，不会自动过期。",
+        )
+    # ★ 先处理点击、再画左边那行：两边都在同一次渲染里，但状态得是**刷新后**
+    #   的。列是容器，画在按钮之后的内容照样落在左列（不是落在按钮下面）。
+    if clicked:
+        _refresh_names_table()
+    with col_info:
+        st.caption(_names_line())
+
+
+def _names_line() -> str:
+    status = st.session_state.get(keys.NAMES_STATUS)
+    if status:
+        return status
+    table = names.default_table()
+    if table.as_of:
+        return f"名称表 {len(table)} 条 · 建到 {table.as_of}"
+    return "名称表未建 · 刷新一次就能离线认名字"
+
+
+def _refresh_names_table() -> None:
+    """拉全市场名单并进表。**失败只给一句话**——名称表是加速用的，
+    它挂了不影响回测，用户要做的只是继续填代码。"""
+    try:
+        with st.spinner("正在拉全市场名单…"):
+            frame = runner.real_cache().list_symbols()
+    except (QuantError, NotImplementedError) as exc:
+        st.session_state[keys.NAMES_STATUS] = f"刷新失败：{exc}"
+        return
+    rows = [names.NameRow(str(r["code"]), str(r["name"]), str(r.get("market") or ""))
+            for r in frame.to_dict("records")]
+    added = names.default_table().update(rows)
+    names.default_table().save()
+    table = names.reload_table()
+    st.session_state[keys.NAMES_STATUS] = (
+        f"已并入 {added} 条，表里共 {len(table)} 条（{table.as_of}）"
+    )
 
 
 def _render_real_search(codes: Sequence[str]) -> None:
@@ -107,7 +236,8 @@ def _render_real_search(codes: Sequence[str]) -> None:
         "按名字搜索（可留空）", key=keys.REAL_SEARCH,
         placeholder="沪深300ETF / 贵州茅台 / hs300",
         **_initial(keys.REAL_SEARCH, ""),
-        help="中文名、拼音、代码都行。搜到的是**候选列表**——同名标的（比如"
+        help="上面那个框**已经能直接填名字**，这里留的是「不知道叫什么」的时候："
+             "中文名、拼音、代码都行，搜出来是**候选列表**——同名标的（比如"
              "沪深300ETF 有好几只）要你自己挑一只。",
     )
 
@@ -150,12 +280,17 @@ def _add_code(code: str, codes: Sequence[str]) -> None:
     控件键）——「搜索」这几个按钮渲染时 `text_input(key=REAL_CODES)` 早就
     实例化好了，直接写它会抛 `StreamlitWidgetAlreadyInstantiatedError`。
     和参数扫描的「载入」是同一套机制，不另造一个。
+
+    ★ 追加到**框里原本那段文字**上，不是拼 `codes`：框里可能有还没翻译成功的
+    项（一个查不到的名字），拿 `codes` 重拼会把它**静默抹掉**——用户看着自己
+    刚敲的东西凭空少了一项。名字留给代码框自己翻译，这里只负责把代码接上去。
     """
     if code in codes:
         st.caption(f"{code} 已经在代码框里了。")
         return
-    merged = [*codes, code]
-    st.session_state[keys.PENDING_LOAD] = {keys.REAL_CODES: ", ".join(merged)}
+    text = str(st.session_state.get(keys.REAL_CODES, "")).rstrip(" \t,，、")
+    merged = f"{text}, {code}" if text else code
+    st.session_state[keys.PENDING_LOAD] = {keys.REAL_CODES: merged}
     st.rerun()
 
 
@@ -247,6 +382,7 @@ def render_sidebar() -> tuple[dict[str, Any], list[str]]:
         st.subheader("1 · 标的")
         real_target = latest_closed_session()
         codes = _render_real_codes(errors)
+        _render_names_table()
         _render_real_search(codes)
         _render_real_cache()
 
@@ -340,6 +476,11 @@ def render_sidebar() -> tuple[dict[str, Any], list[str]]:
                 f"基准 {benchmark!r} 不是可取的 6 位代码。"
                 f"中证500ETF 请填 {DEFAULT_BENCHMARK}。"
             )
+        elif benchmark and benchmark in names.default_table():
+            # 基准**不接受名字**（它只有一格，还要参与报表里的相对指标计算，
+            # 换名字＝换一整列数），所以这里只把代码翻成名字给人看——
+            # 免得用户盯着 `510500` 反复确认是不是他要的那只。
+            st.caption(f"基准是 {names.default_table().label(benchmark)}")
 
         # ---------------------------------------------------------- 浏览
         #
@@ -352,7 +493,7 @@ def render_sidebar() -> tuple[dict[str, Any], list[str]]:
             if options:
                 browse_code = st.selectbox(
                     "标的", options=options,
-                    format_func=lambda c: f"{c}（{describe_instrument(c)}）",
+                    format_func=_browse_label,
                     key=keys.BROWSE_CODE,
                     **_initial_index(keys.BROWSE_CODE, _browse_index(options)),
                 )
@@ -436,6 +577,18 @@ def _backtest_container(mode: str):
     if mode == MODE_BROWSE:
         return st.expander("策略与成本 · 数据浏览用不到", expanded=False)
     return st.container()
+
+
+def _browse_label(code: str) -> str:
+    """浏览页下拉里的一行：**名字在最前**，后面才是交易规则。
+
+    ★ 名字排第一是有意的：侧栏窄，这一行会被截断，而用户在这一格里找的是
+    "茅台"，不是"±10%"。表里没有这只（新上市 / 退市 / 表太旧）就退回只给
+    代码和规则——**不编名字**。
+    """
+    rules = describe_instrument(code)
+    name = names.default_table().name_of(code)
+    return f"{code} · {name}（{rules}）" if name else f"{code}（{rules}）"
 
 
 def _browse_index(options: Sequence[str]) -> int:

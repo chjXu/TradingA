@@ -44,6 +44,7 @@
 from __future__ import annotations
 
 import json
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, NoReturn, Sequence
@@ -58,7 +59,7 @@ from ...utils import normalize_date
 from ..base import DataSource, raise_all_channels_failed, standardize_bars
 
 __all__ = ["HttpQuoteSource", "QuoteTransport", "SinaTransport", "TencentTransport",
-           "SearchHit", "is_quote_code", "search_instruments"]
+           "SearchHit", "fetch_listing", "is_quote_code", "search_instruments"]
 
 #: 行情接口对 UA 挑剔：默认的 `Python-urllib/3.14` 会被拒。这不是伪装，
 #: 是不少接口用 UA 做第一道拦截，缺了它连 403 都拿不到、只有一个空响应。
@@ -67,6 +68,31 @@ _DEFAULT_TIMEOUT = 12.0
 
 #: 腾讯的成交量单位是手。换算成股是为了与新浪（股）可直接比对。
 _LOTS_PER_HAND = 100
+
+#: 新浪的「整市场列表」接口——`list_symbols()` 用它，也就是界面上的名称表。
+#: 参数全在**路径的查询串**里（`?page=..&node=..`），所以调用方传 params 即可。
+_LISTING_URL = ("http://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+                "Market_Center.getHQNodeData")
+
+#: 市场名 → 新浪的 node 名。**只列实测过的那几个**（2026-09-13 实测可用）：
+#: `hs_a` 含沪深京 A 股、`etf_hq_fund` 是场内基金、`sh_a` / `sz_a` 是单市场。
+_LISTING_NODES = {
+    "沪深A": "hs_a",
+    "沪A": "sh_a",
+    "深A": "sz_a",
+    "ETF": "etf_hq_fund",
+}
+
+#: 一页多少条。★ 100 是**实测的上限**：`num=500` / `num=1000` 都只回 100 条。
+#: 写大了不会报错、只会静默少给几条——那是最坏的一种，所以写死实测值。
+_LISTING_PAGE = 100
+
+#: 翻页之间的间隔（秒）。全市场是六十来页连着打，限一下速是基本的体面。
+_LISTING_PAUSE = 0.25
+
+#: 翻页上限（保险丝）：`hs_a` 实测 55 页还有货，正常永远撞不到这个数。
+#: 撞到了说明接口在无限重复同一页，那时停下来比转圈强。
+_LISTING_MAX_PAGES = 200
 
 #: `fetch_json(url, params, timeout) -> 解析好的 JSON`。
 #: 这是整个模块**唯一**碰网络的地方，也是测试的注入点：测试传一个假函数进来，
@@ -421,6 +447,11 @@ class HttpQuoteSource(DataSource):
         #: 上一次取数真正用到的通道名，以及需要告诉用户的话（例如"区间被截断了"）。
         self.last_transport: str | None = None
         self.notes: list[str] = []
+        #: 留一份给 `list_symbols` —— 那个接口跟行情通道无关（它打的是新浪的
+        #: 列表接口，不是腾讯/新浪的 K 线接口），但同样只用标准库，也同样
+        #: 需要一个测试注入点。
+        self._fetch_json = fetch_json or _http_json
+        self._timeout = timeout
 
     def get_bars(self, code: str, start=None, end=None, freq: str = "d", fqt: int = 1) -> pd.DataFrame:
         if freq != "d":
@@ -470,6 +501,14 @@ class HttpQuoteSource(DataSource):
             return bars
 
         _raise_all_failed(code, failures)
+
+    def list_symbols(self, market: str = "沪深A") -> pd.DataFrame:
+        """整个市场的 `代码 / 名称`——名称表（`data/names.py`）的数据来源。
+
+        ★ 它跟**行情**是两回事：打的不是 K 线接口，而是新浪的列表接口，
+          所以行情通道全挂了它照样好使（反过来也一样）。
+        """
+        return fetch_listing(market, fetch_json=self._fetch_json, timeout=self._timeout)
 
     def __repr__(self) -> str:
         return f"HttpQuoteSource({[t.name for t in self.transports]})"
@@ -602,3 +641,69 @@ def search_instruments(
 def _http_text(url: str, params: Mapping[str, Any], timeout: float = _DEFAULT_TIMEOUT) -> str:
     """默认搜索实现：同一个 urllib，返回文本（搜索接口不是 JSON）。"""
     return _decode(_http_raw(url, params, timeout))
+
+
+def fetch_listing(
+    market: str = "沪深A",
+    *,
+    fetch_json: Fetcher | None = None,
+    timeout: float = _DEFAULT_TIMEOUT,
+    pause: float = _LISTING_PAUSE,
+    max_pages: int = _LISTING_MAX_PAGES,
+    progress=None,
+) -> pd.DataFrame:
+    """整个市场的列表 → `code / name / market`（**不带前缀的 6 位代码**）。
+
+    ★ 一页 100 条、沪深 A 股六十来页，所以要限速、要能中途停下来。翻到
+      **不足一页**就说明到底了；接口在末尾给空数组也是同一个意思。
+    ★ 某几页失败**不放弃整张表**：已经拿到的那些照样有用（名称表是"越全越好"
+      而不是"全有或全无"）。但一页都拿不到时抛 `DataSourceUnavailable` ——
+      那说明是通道不通，不是"这个市场没有标的"。
+    ★ `progress(done, got)` 是给界面用的：六十页要跑几十秒，没有进度条用户
+      会以为它卡死了。
+    """
+    node = _LISTING_NODES.get(market)
+    if node is None:
+        raise DataError(
+            f"没有 {market!r} 这个市场。可选：{'、'.join(_LISTING_NODES)}"
+        )
+    fetch = fetch_json or _http_json
+
+    rows: list[dict] = []
+    failures: list[tuple[str, Exception]] = []
+    page = 1
+    while page <= max_pages:
+        try:
+            payload = fetch(_LISTING_URL, {
+                "page": page, "num": _LISTING_PAGE,
+                "sort": "symbol", "asc": 1, "node": node,
+            }, timeout)
+        except (DataSourceUnavailable, DataError) as exc:
+            failures.append((f"第 {page} 页", exc))
+            break
+        if not isinstance(payload, list) or not payload:
+            break            # 到底了（接口末尾给空数组）
+        for item in payload:
+            code = str(item.get("code") or "").strip()
+            name = str(item.get("name") or "").strip()
+            if not code or not name:
+                continue
+            rows.append({
+                "code": code,
+                "name": name,
+                # `symbol` 是带市场前缀的那个（`sh600000` / `bj920000`），
+                # 前缀就是市场——不需要另查一张表。
+                "market": str(item.get("symbol") or "")[:2].upper(),
+            })
+        if progress is not None:
+            progress(page, len(rows))
+        if len(payload) < _LISTING_PAGE:
+            break            # 最后一页
+        page += 1
+        if pause:
+            time.sleep(pause)
+
+    if not rows:
+        _raise_all_failed(market, failures or [(market, NoDataError("列表接口返回了空表"))])
+    frame = pd.DataFrame(rows)
+    return frame.drop_duplicates(subset=["code"]).reset_index(drop=True)

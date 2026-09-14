@@ -47,6 +47,7 @@ from .tables import format_value
 __all__ = [
     "equity_figure",
     "drawdown_figure",
+    "equity_drawdown_figure",
     "weights_figure",
     "kline_figure",
     "heatmap_figure",
@@ -91,13 +92,11 @@ def _empty(figsize=(9, 4.2)) -> tuple[Figure, object]:
     return fig, fig.add_subplot(111)
 
 
-def equity_figure(
-    result: BacktestResult,
-    *,
-    title: str | None = None,
-    log_y: bool = False,
-) -> Figure:
-    """净值曲线：策略 vs 基准，起点归一为 1.0。
+def _draw_equity(ax, result: BacktestResult, *, title: str | None = None,
+                 log_y: bool = False) -> None:
+    """把净值曲线画进**给定的** axes。`equity_figure` 与合并图共用这一半。
+
+    `title=None` 时用默认标题（策略名 + 起止日）；合并图自己传标题进来。
 
     ★ **用 `equity_natural` 而不是 `equity`。**
 
@@ -111,9 +110,6 @@ def equity_figure(
     单轴，**绝不双轴**：两条净值曲线的量纲完全相同，双轴只会让"哪个涨得快"
     变成一个取决于左右刻度怎么选的视觉把戏。
     """
-    _ensure_style()
-    fig, ax = _empty()
-
     if len(result.equity_natural):
         nav = result.equity_natural / result.initial_cash
         ax.plot(nav.index, nav.to_numpy(), lw=1.6,
@@ -142,26 +138,39 @@ def equity_figure(
                  fontsize=11)
     ax.legend(loc="best", fontsize=9)
     _style_axis(ax)
+
+
+def equity_figure(
+    result: BacktestResult,
+    *,
+    title: str | None = None,
+    log_y: bool = False,
+) -> Figure:
+    """净值曲线：策略 vs 基准，起点归一为 1.0。**单独一张。**
+
+    画法与理由在 `_draw_equity`（合并图用的是同一份）。需要"净值 + 回撤
+    一起看"时用 `equity_drawdown_figure`——那条路只有一条时间轴。
+    """
+    _ensure_style()
+    fig, ax = _empty()
+    _draw_equity(ax, result, title=title, log_y=log_y)
     return fig
 
 
-def drawdown_figure(result: BacktestResult) -> Figure:
-    """回撤水下图，并标出最大回撤的峰、谷与修复日。
+def _draw_drawdown(ax, result: BacktestResult) -> None:
+    """把回撤水下图画进**给定的** axes。`drawdown_figure` 与合并图共用这一半。
 
-    ★ 与 `equity_figure` 用同一条序列（`equity_natural`），所以两图的时间轴
-    与形状是对得上的。这里不会和 `metrics["max_drawdown"]` 打架：净值补满
-    自然日只是把同一个数重复了几天，`cummax` 的取值只可能在交易日被刷新，
-    因此**逐日回撤在交易日上与 `equity` 版本完全相同**，深度与三个日期都不变。
+    ★ 与净值图用同一条序列（`equity_natural`），所以两图的时间轴与形状是对得
+    上的。这里不会和 `metrics["max_drawdown"]` 打架：净值补满自然日只是把同一个
+    数重复了几天，`cummax` 的取值只可能在交易日被刷新，因此**逐日回撤在交易日上
+    与 `equity` 版本完全相同**，深度与三个日期都不变。
 
     这张图**全靠负号表达**，也正是旧代码 `axes.unicode_minus` 缺失时
     整张图变成方框的那张。
     """
-    _ensure_style()
-    fig, ax = _empty(figsize=(9, 2.8))
-
     if not len(result.equity_natural):
         ax.set_ylabel("回撤")
-        return fig
+        return
 
     nav = result.equity_natural / result.initial_cash
     dd = drawdown_series(nav)
@@ -189,6 +198,61 @@ def drawdown_figure(result: BacktestResult) -> Figure:
     ax.set_ylabel("回撤")
     ax.yaxis.set_major_formatter(lambda v, _pos: f"{v:.0%}")
     _style_axis(ax)
+
+
+def drawdown_figure(result: BacktestResult) -> Figure:
+    """回撤水下图，并标出最大回撤的峰、谷与修复日。**单独一张。**
+
+    画法与理由在 `_draw_drawdown`。
+    """
+    _ensure_style()
+    fig, ax = _empty(figsize=(9, 2.8))
+    _draw_drawdown(ax, result)
+    return fig
+
+
+def equity_drawdown_figure(
+    result: BacktestResult,
+    *,
+    title: str | None = None,
+    log_y: bool = False,
+) -> Figure:
+    """净值 + 回撤**上下叠在一张图里，共用一条时间轴**。
+
+    ★ 为什么要有这张：分成两张全宽的图时，"哪一段回撤对应净值上哪一段"
+      要靠上下滚动去对——而回撤的形状本来就是净值的导数，两件事分开看等于
+      让读者自己在脑子里叠。叠起来之后，同一根竖线同时穿过两边的同一个日子，
+      **回撤的颜色带直接长在净值曲线的正下方**。
+
+    ★ 高度比 2.6 : 1。回撤是配角，给它一半高度会让净值的形态压扁；而给得
+      太小（<0.8）则最深的那一段挤成一条线，深度看不出来。
+
+    ★ 只有**下面**那条轴有日期标签（`labelbottom=False`）：共享 x 轴时两排
+      一模一样的日期只是噪声，中间那行还会和图例抢位置。
+
+    ★ **这张图显式关掉自动布局**（`set_layout_engine("none")`），这是必需的，
+      不是洁癖。本项目的样式开了 `figure.autolayout`（`style.apply_style`），
+      每张图绘制时都会跑一遍 tight_layout；而 mpl 3.11.2 **实测**：只要
+      GridSpec 带了自定义 kwargs（`height_ratios` / `hspace`），
+      `get_subplotspec_list()` 对这张图的每一条轴都返回 `None` —— tight_layout
+      于是整张跳过，**并每次绘制都打一条** `UserWarning: ... not compatible
+      with tight_layout`。`st.pyplot` 内部就是 `savefig`，所以那是**每渲染
+      一次一条**，会把日志淹掉（实测：`tests/test_ui_app.py` 一次跑出 16 条）。
+
+      关掉之后拿到的是**默认 `figure.subplot.*` 边距 + gridspec 自己的比例**，
+      正好是想要的：2.6:1 的高度比是这张图存在的意义，而它丢掉的只是自动
+      外边距——两条轴共用 x 轴、上面那条不画日期标签，边距够用。
+    """
+    _ensure_style()
+    fig = Figure(figsize=(9, 5.6), dpi=110)
+    fig.set_layout_engine("none")      # 见上面那条 ★：本图的位置由 gridspec 定死
+    grid = fig.add_gridspec(2, 1, height_ratios=[2.6, 1.0], hspace=0.10)
+    ax_nav = fig.add_subplot(grid[0])
+    ax_dd = fig.add_subplot(grid[1], sharex=ax_nav)
+
+    _draw_equity(ax_nav, result, title=title, log_y=log_y)
+    _draw_drawdown(ax_dd, result)
+    ax_nav.tick_params(labelbottom=False)
     return fig
 
 

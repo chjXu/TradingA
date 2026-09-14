@@ -34,7 +34,12 @@
 .venv/Scripts/python -m streamlit run quant/ui/app.py
 ```
 
-工作目录不必是仓库根（`app.py` 自己把仓库根塞进 `sys.path`）。三个模式：
+工作目录不必是仓库根（`app.py` 自己把仓库根塞进 `sys.path`）。
+**配色除外**：`.streamlit/config.toml` 只在工作目录就是仓库根时被读到
+（streamlit 不往上层目录找配置）。从别处启动时配色回落到出厂值，页面的
+间距 / 卡片 / 标题那些骨架样式照样生效——它们在 `app.py` 里注入。
+
+三个模式：
 
 | 模式 | 干什么 |
 |---|---|
@@ -46,8 +51,13 @@
 
 一条路：**真实行情**。零依赖（stdlib `urllib`，无第三方 SDK），通道按
 **qstock → 腾讯 → 新浪** 依次回退，取到**最近一个已收盘交易日**；落盘缓存在
-`data/cache/bars`，当天内不重复联网。按名字搜代码（中文名 / 拼音 / 代码都行，
-腾讯 suggest 通道）。
+`data/cache/bars`，当天内不重复联网。
+
+**代码记不住，所以填名字也行**：标的框里可以直接写「贵州茅台」，名字当场换成
+代码（取数只认代码，框里最后留的是代码）。重名的（沪深300ETF 有 4 只）会列出来
+让你点，不替你挑。翻译**先查本地名称表、查不到才联网**——表是
+`data/cache/names.csv`（`data/` 不进版本控制），点侧栏「刷新名称表」建一份，
+之后断网也认得出名字。表只增不删、不会自动过期，所以界面上写着它的日期。
 
 ★ 侧栏原来有个「数据源：合成 / 真实」的开关，**已删除**。合成源（`quant/data/synthetic.py`）
 还在，但只服务测试：集成测试要的是离线、确定性、以及刻意造出来的缺口 / 一字板 /
@@ -64,7 +74,7 @@
 ## 开发
 
 ```bash
-.venv/Scripts/python -m pytest            # 全套，约 4 分钟
+.venv/Scripts/python -m pytest            # 全套，约 3.5 分钟
 .venv/Scripts/python -m pytest tests/test_broker.py    # 单文件
 ```
 

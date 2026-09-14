@@ -373,9 +373,9 @@ def _check_codes(spec: RunSpec) -> None:
     if bad:
         raise ConfigError(
             f"行情通道只认 6 位数字代码，这几个不行：{bad}。"
-            "不知道代码就用侧栏的「按名字搜索」——中文名 / 拼音 / 代码都能搜"
-            "（'沪深300ETF' / 'hs300'），点一个候选就会填进来；指数会自动带"
-            "前缀（如 'sh000300'），手填的话前缀得自己写。"
+            "侧栏的代码框里**可以直接填名字**（中文名 / 拼音都行），名字会当场"
+            "换成代码；换不掉的再用「按名字搜索」（'沪深300ETF' / 'hs300'）。"
+            "指数要带前缀（如 'sh000300'）。"
         )
 
     if spec.benchmark and not is_quote_code(spec.benchmark):

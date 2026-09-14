@@ -37,6 +37,7 @@ __all__ = [
     # 控件键 · 真实行情
     "REAL_CODES", "REAL_BENCHMARK", "CACHE_CLEAR",
     "REAL_SEARCH", "REAL_SEARCH_RUN", "real_search_hit_key",
+    "NAMES_REFRESH", "NAME_HIT", "name_hit_key",
     # 控件键 · 数据浏览
     "BROWSE_CODE",
     # 控件键 · 扫描
@@ -44,7 +45,7 @@ __all__ = [
     "SWEEP_METRIC",
     # 状态键（非控件）
     "OUTCOME", "RESULT_KEY", "FAILURE", "SWEEP_RESULT", "PENDING_LOAD",
-    "BROWSE_TARGET", "REAL_SEARCH_HITS",
+    "BROWSE_TARGET", "REAL_SEARCH_HITS", "NAME_HITS", "NAMES_STATUS",
 ]
 
 PREFIX = "q_"
@@ -124,6 +125,26 @@ def real_search_hit_key(code: str) -> str:
     """某个候选标的的按钮 key：`q_real_search_hit_<code>`。"""
     return f"{REAL_SEARCH_HIT}_{code}"
 
+
+#: 「刷新名称表」按钮：一次拉全市场的名单（几十秒），并进 `data/names.py` 那张表。
+#:
+#: ★ 它**必须**是个显式按钮。表是给"每次渲染都要问一遍"用的（代码框旁边那行
+#: 小字、浏览页的下拉项），那种地方不能联网；而建表是一次**几十秒**的联网动作，
+#: 更不能挂在渲染上。
+NAMES_REFRESH = global_key("names_refresh")
+
+#: 代码框里"名字撞了多个"时，候选按钮的 key 前缀。
+#:
+#: ★ 和 `REAL_SEARCH_HIT` **不能共用一个前缀**：两处可能在同一轮渲染里给出
+#: 同一个代码的候选（代码框里填了「沪深300ETF」，搜索框也搜了它），撞 key
+#: 直接抛 `StreamlitDuplicateElementKey`，整页白屏。
+NAME_HIT = global_key("name_hit")
+
+
+def name_hit_key(code: str) -> str:
+    """某个名字候选的按钮 key：`q_name_hit_<code>`。"""
+    return f"{NAME_HIT}_{code}"
+
 # --------------------------------------------------------- 控件键 · 数据浏览
 
 #: 数据浏览看哪一只标的。
@@ -182,3 +203,17 @@ BROWSE_TARGET = global_key("browse_target")
 #: ★ 也不能只存 `hits`：还要能区分"搜过了但没匹配"和"还没搜过"。前者要给出
 #: 一句「没有匹配」，后者什么都不该显示。
 REAL_SEARCH_HITS = global_key("real_search_hits")
+
+#: 代码框里**每项**的解析结果：`{"text": 那一轮的原文, "results": {项: Resolution}}`。
+#:
+#: ★ 存下来是为了**不重复联网**。代码框里填了表里没有的名字时，`names.resolve`
+#: 会走一次 suggest；而 Streamlit 每动一下控件就重跑整个脚本——按别的控件一下
+#: 就再搜一次，是完全不能接受的。所以按「原文没变就复用」来记：原文一变（用户
+#: 改了框）整份作废，因为那一项可能已经不在里面了。
+#:
+#: ★ 存的是 `Resolution` 而不是命中的那些行：**"没搜到"也要记**。只记命中的话，
+#: 一个查不到的名字会在每次重跑时反复联网。
+NAME_HITS = global_key("name_hits")
+
+#: 上一次「刷新名称表」的结果（一句话）。**非控件键**。
+NAMES_STATUS = global_key("names_status")

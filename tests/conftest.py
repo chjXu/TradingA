@@ -13,6 +13,7 @@ import pytest
 from quant.data.calendar import TradingCalendar
 from quant.data.sources import MemorySource
 from quant.data.synthetic import SyntheticConfig, SyntheticSource
+from quant.exceptions import DataSourceUnavailable
 from quant.ui.presets import DEFAULT_BENCHMARK, REAL_CODE_PRESETS
 
 # --------------------------------------------------------------------- 日历
@@ -172,6 +173,7 @@ def make_offline_real(monkeypatch, tmp_path):
 
     def _install(inner=None) -> "DiskBarCache":
         from quant.data.cache import DiskBarCache
+        from quant.data.sources import web_source
         from quant.data.synthetic import SyntheticSource
         from quant.ui import runner
 
@@ -183,6 +185,19 @@ def make_offline_real(monkeypatch, tmp_path):
         _installed.append(root)
         cache = DiskBarCache(_fake_channel(inner)(), root=root)
         monkeypatch.setattr(runner, "real_cache", lambda: cache)
+        # ★ 名字搜索也得堵上。侧栏的代码框现在**没有表就联网查名字**
+        #   （`names.resolve`——表里没有的非代码项会走一次 suggest），于是
+        #   "往代码框里填了个中文"这种用例会真的发出一次请求：慢、看运气，
+        #   而且和这个仓库"联网测试在收集时门控"的规矩冲突。
+        #   这里把它换成一句明确的失败，而不是让它悄悄发出去。
+        def _no_search(query, **kw):
+            raise DataSourceUnavailable(
+                "UI 测试不联网搜名字：给用例注入一张表"
+                "（`names.NameTable` + `monkeypatch.setattr(names, '_TABLE', …)`），"
+                "或自己 monkeypatch 掉搜索通道"
+            )
+
+        monkeypatch.setattr(web_source, "search_instruments", _no_search)
         _drop_cached_results()
         return cache
 

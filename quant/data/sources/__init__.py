@@ -17,7 +17,13 @@ qstock 适配器在这里是被**延迟导入**的：没装 qstock 时
 from .csv_source import CsvSource
 from .fallback import FallbackSource
 from .memory import MemorySource
-from .web_source import HttpQuoteSource, QuoteTransport, SinaTransport, TencentTransport
+from .web_source import (
+    HttpQuoteSource,
+    QuoteTransport,
+    SinaTransport,
+    TencentTransport,
+    TencentUsTransport,
+)
 
 __all__ = [
     "MemorySource",
@@ -26,6 +32,7 @@ __all__ = [
     "HttpQuoteSource",
     "QuoteTransport",
     "TencentTransport",
+    "TencentUsTransport",
     "SinaTransport",
     "QstockSource",
 ]

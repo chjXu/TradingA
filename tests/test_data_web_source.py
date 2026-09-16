@@ -26,7 +26,12 @@ import types
 import pandas as pd
 import pytest
 
-from quant.data.sources import HttpQuoteSource, SinaTransport, TencentTransport
+from quant.data.sources import (
+    HttpQuoteSource,
+    SinaTransport,
+    TencentTransport,
+    TencentUsTransport,
+)
 from quant.data.sources.qstock_source import _tolerate_signal_in_worker, QstockSource
 from quant.data.sources.web_source import (
     _decode,
@@ -125,9 +130,25 @@ class TestSecid:
         ("920001", "bj920001"),      # ★ 北交所新代码段：首位是 9，但不是沪市
         ("sh000300", "sh000300"),    # 显式前缀原样保留
         ("SH600519", "sh600519"),    # 大写也认
+        ("usDJI", "usDJI"),          # ★ 境外：大小写**不**归一，见下
+        ("usIXIC", "usIXIC"),
     ])
     def test_prefix_by_code(self, code, expected):
         assert _secid(code) == expected
+
+    def test_a_us_code_keeps_its_case(self):
+        """★ `lower()` 会把 `usDJI` 变成一个**取不到数**的代码。
+
+        腾讯那边 `usdji` 回的是 `{"msg":"param error"}`（实测 2026-09-16），
+        而报出来的症状是"这只标的没行情"——把"前缀大小写错了"说成"没有行情"，
+        正好把人往错方向指。所以境外那一段必须原样透传。
+
+        A 股的空格照旧要 strip（`" 600519 "` 那种粘贴进来的）。
+        """
+        assert _secid("usDJI") == "usDJI"
+        assert _secid("  usDJI  ") == "usDJI"
+        assert _secid("usdji") == "usdji"      # 归一了就等于替用户猜，不猜——错了由通道报
+        assert is_quote_code("usDJI")
 
     def test_a_chinese_name_is_rejected_before_any_request(self):
         """真实行情取不了中文名，而且要**在发请求之前**就拒绝。"""
@@ -325,6 +346,112 @@ class TestTheReasonForAnEmptyPage:
 
         with pytest.raises(NoDataError, match="没有 000001 的行情"):
             transport.fetch("000001", _START, _END, fqt=1)
+
+
+# --------------------------------------------------------------------------- 腾讯美股
+
+#: 美股那条接口（`usfqkline/get`）的真实形态：节点名**永远是 `day`**，
+#: 哪怕请求里给的是 `qfq`；`data[code]` 里没有 `qfqday` 这个键。
+US_PAYLOAD = {
+    "code": 0, "msg": "",
+    "data": {"usDJI": {
+        "day": [
+            ["2024-12-16", "43800.00", "43720.00", "43900.00", "43700.00", "310000000"],
+            ["2024-12-17", "43720.00", "43450.00", "43760.00", "43300.00", "330000000"],
+            ["2024-12-18", "43450.00", "42330.00", "43500.00", "42250.00", "410000000"],
+            ["2024-12-19", "42330.00", "42350.00", "42900.00", "42200.00", "380000000"],
+            ["2024-12-20", "42350.00", "42840.00", "43000.00", "42300.00", "350000000"],
+            ["2024-12-23", "42840.00", "42900.00", "43100.00", "42700.00", "290000000"],
+        ],
+        "qt": {}, "prec": "0", "version": "6",
+    }},
+}
+
+
+class TestTencentUsTransport:
+    """美股指数是**另一个接口**。这里钉的是三条会让"取不到数"被误诊的差异。"""
+
+    def _transport(self, payload=None):
+        recorder = _Recorder(lambda url, params, timeout: payload or US_PAYLOAD)
+        return recorder, TencentUsTransport(recorder)
+
+    def test_it_makes_exactly_one_request_and_sends_no_dates(self):
+        """★ 防的是分页空转。
+
+        这条接口**忽略起止日期**，只认"最近 N 根"。父类那段"把 `end` 往前挪
+        一页"的循环在这里每一页拿回的都是同一批，`first <= start` 永远不成立，
+        会一路转到 `max_pages=400`——400 次请求换回同一份数据，**而且不报错**。
+        """
+        recorder, transport = self._transport()
+        transport.fetch("usDJI", _START, _END, fqt=0)
+
+        assert len(recorder.calls) == 1, f"只该发一次请求，实际 {len(recorder.calls)} 次"
+        url, params = recorder.calls[0]
+        assert url.endswith("/usfqkline/get"), url
+        assert params["param"] == "usDJI,day,,,640,qfq", params["param"]
+
+    def test_the_suffix_is_a_switch_not_an_adjustment(self):
+        """后缀 `qfq` 只是"请给数据"的开关——实测不带后缀回的是零行。
+
+        所以这条通道 `supports(1)` 必须是 **False**：它拿回来的数字无论请求里
+        写的是 `qfq` 还是 `hfq` 都**一模一样**，把它说成"前复权"是在一个根本
+        没做复权的地方挂上"前复权"这个说法。
+        """
+        _, transport = self._transport()
+        assert transport.supports(0) is True
+        assert transport.supports(1) is False
+        assert transport.supports(2) is False
+
+        with pytest.raises(DataError, match="美股指数没有复权序列"):
+            transport.fetch("usDJI", _START, _END, fqt=1)
+
+    def test_it_reads_the_day_node_not_qfqday(self):
+        """节点名永远是 `day`。按父类那张表去找 `qfqday` 会取空。"""
+        _, transport = self._transport()
+        frame = transport.fetch("usDJI", _START, _END, fqt=0)
+
+        assert len(frame) == 5, "夹具里 12-23 在区间外，应被裁掉"
+        assert frame["date"].iloc[-1] == pd.Timestamp("2024-12-20")
+
+    def test_it_does_not_multiply_the_volume_by_a_hundred(self):
+        """★ 同一个列名，两个市场**不是一个量纲**：A 股给「手」，美股给**股数**。
+
+        沿用父类的 ×100 不会报错——图上只是柱子矮了一截，看着完全正常。
+        """
+        _, transport = self._transport()
+        frame = transport.fetch("usDJI", _START, _END, fqt=0)
+        assert frame["volume"].iloc[0] == 310_000_000
+
+    def test_the_column_order_is_the_same_as_the_a_share_endpoint(self):
+        """第 2 列收盘、第 3 列最高——和 A 股那条接口一致，别在美股这边读成 OHLC。"""
+        _, transport = self._transport()
+        row = transport.fetch("usDJI", _START, _END, fqt=0).iloc[0]
+        assert (row["open"], row["high"], row["low"], row["close"]) == (
+            43800.0, 43900.0, 43700.0, 43720.0)
+
+    def test_the_a_share_endpoint_refuses_us_codes_outright(self):
+        """★ 门卫在**父类**这边。
+
+        父类那条接口对美股**不报错、回一根当天**（实测 `usDJI` 请求一个月只给
+        1 行）——那是个成功的返回值，回退链会就此停下，屏幕上出现一根孤零零的
+        K 线。所以必须在这里就拒绝，让回退链走到美股那条去。
+        """
+        recorder = _Recorder(lambda url, params, timeout: US_PAYLOAD)
+        transport = TencentTransport(recorder)
+        with pytest.raises(DataSourceUnavailable, match="不服务美股"):
+            transport.fetch("usDJI", _START, _END, fqt=0)
+        assert recorder.calls == [], "拒绝要在**发请求之前**，不然就是白跑一趟"
+
+    def test_the_default_chain_routes_us_codes_to_the_us_transport(self):
+        """端到端：默认通道链拿到 `usDJI` 会走到美股那条，而不是就地返回一根。"""
+        recorder = _Recorder(lambda url, params, timeout: US_PAYLOAD)
+        source = HttpQuoteSource(fetch_json=recorder)
+        frame = source.get_bars("usDJI", _START, _END, fqt=0)
+
+        assert source.last_transport == "腾讯美股"
+        assert len(frame) == 5
+        assert len(recorder.calls) == 1, \
+            f"腾讯那条应当在发请求前就拒绝，实际发生 {len(recorder.calls)} 次请求"
 
 
 # --------------------------------------------------------------------------- 新浪通道

@@ -20,6 +20,10 @@
 新浪 `getKLineData`  ✅                  只有不复权  ✗（只有 datalen）   ≤1023 根
 ===================  ==================  =========  ==================  ==============
 
+★ **美股指数是另一个接口**（2026-09-16 实测）：`ifzq` 那条对美股**只回当天一根**
+（`usDJI` 请求一个月给 1 行，而同参数的 `sh000001` 给 20 行），得走
+`appstock/app/usfqkline/get`。那条**认根数不认日期**，且根数超过 640 直接返空
+（不是截断，是零行）。差异与理由见 `TencentUsTransport` 的 docstring。
 （东财 `1.push2his` / `7.push2his` 分片域名同样被拒。`quote.eastmoney.com`
 和 `datacenter-web.eastmoney.com` 是通的——**被拦的是行情域名，不是这台机器没网**。）
 
@@ -59,7 +63,8 @@ from ...utils import normalize_date
 from ..base import DataSource, raise_all_channels_failed, standardize_bars
 
 __all__ = ["HttpQuoteSource", "QuoteTransport", "SinaTransport", "TencentTransport",
-           "SearchHit", "fetch_listing", "is_quote_code", "search_instruments"]
+           "TencentUsTransport", "SearchHit", "fetch_listing", "is_quote_code",
+           "search_instruments"]
 
 #: 行情接口对 UA 挑剔：默认的 `Python-urllib/3.14` 会被拒。这不是伪装，
 #: 是不少接口用 UA 做第一道拦截，缺了它连 403 都拿不到、只有一个空响应。
@@ -157,9 +162,19 @@ def _secid(code: str) -> str:
 
     手敲代码容易踩这个歧义，`search_instruments` 给的是**带前缀**的那一个，
     所以"搜出来的代码"永远比"凭记忆敲的代码"可靠。
+
+    ★ 境外市场另有一套前缀，**大小写不能归一**：腾讯那边 `usDJI` 取得回来、
+    `usdji` 报 `{"msg":"param error","data":[]}`（实测 2026-09-16，同批
+    `usIXIC` / `usINX` / `usNDX` 一致）。A 股那三个前缀后面只跟数字，所以
+    原来的 `lower()` 无害；境外前缀后面跟的是**大写符号**，`lower()` 会把
+    一个能用的代码改成一个取不到数的代码，而报出来的是"这只标的没行情"
+    ——正好指错方向。所以境外这一段**原样透传**。
     """
-    text = str(code).strip().lower()
-    if text[:2] in ("sh", "sz", "bj"):
+    text = str(code).strip()
+    lowered = text.lower()
+    if lowered[:2] in ("sh", "sz", "bj"):
+        return lowered
+    if lowered[:2] == "us":
         return text
     if not (len(text) == 6 and text.isdigit()):
         raise DataError(
@@ -253,6 +268,12 @@ class TencentTransport(QuoteTransport):
     #: 这里会跟着缺一项——那是故意的：缺了会 `KeyError`，而不是悄悄回退成一句含糊话。
     _FQ_NAMES = {1: "前复权", 2: "后复权"}
 
+    #: 响应里成交量那一列 → **股** 要乘多少。腾讯给 A 股的是「手」。
+    #: ★ 做成类属性而不是写死在 `_parse` 里，是因为**同一列在不同市场不是一个量纲**：
+    #:   美股给的是原始股数（见 `TencentUsTransport`）。写死的话，那个通道回来的
+    #:   成交量会被凭空乘 100，而屏幕上只是一根高矮不同、看着完全正常的柱子。
+    _volume_scale = _LOTS_PER_HAND
+
     def __init__(self, fetch_json: Fetcher | None = None, timeout: float = _DEFAULT_TIMEOUT):
         self._fetch = fetch_json or _http_json
         self._timeout = timeout
@@ -263,6 +284,16 @@ class TencentTransport(QuoteTransport):
     def fetch(self, code: str, start, end, fqt: int = 1) -> pd.DataFrame:
         if not self.supports(fqt):
             raise DataError(f"{self.name}通道不支持 fqt={fqt}（可选 0 不复权 / 1 前复权 / 2 后复权）")
+        # ★ 这条通道**不服务美股**，而且必须**主动拒绝**，不能靠"取回来是空的"
+        #   来兜住：实测它对美股指数**不报错、回一根当天**（`usDJI` 请求一个月
+        #   只给 1 行）。那是个成功的返回值，回退链会就此停下，屏幕上出现一根
+        #   孤零零的 K 线——比报错难查得多。美股走下面那个
+        #   `TencentUsTransport`（同站点、另一个接口）。
+        if str(code).strip().lower().startswith("us"):
+            raise DataSourceUnavailable(
+                f"{self.name}通道不服务美股（{code}）：这个接口对美股只回当天一根。"
+                "美股指数由 `TencentUsTransport` 负责。"
+            )
         suffix, node_key = self._FQ[int(fqt)]
         secid = _secid(code)
         start_ts, end_ts = normalize_date(start), normalize_date(end)
@@ -329,8 +360,7 @@ class TencentTransport(QuoteTransport):
         )
         return ((payload or {}).get("data") or {}).get(secid) or {}
 
-    @staticmethod
-    def _parse(rows: Sequence, code: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    def _parse(self, rows: Sequence, code: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
         records = []
         for row in rows:
             # 正常的行是 6 个字段；偶尔会多一个 dict（除权除息信息，例如
@@ -344,7 +374,7 @@ class TencentTransport(QuoteTransport):
                 "close": float(row[2]),
                 "high": float(row[3]),
                 "low": float(row[4]),
-                "volume": float(row[5]) * _LOTS_PER_HAND,
+                "volume": float(row[5]) * self._volume_scale,
             })
         if not records:
             raise NoDataError(f"腾讯通道返回的 {code} 行情为空或格式无法识别")
@@ -356,6 +386,85 @@ class TencentTransport(QuoteTransport):
         #   任何直接用通道返回值的地方都会踩到（这一条是被分页测试抓出来的）。
         frame = frame.sort_values("date").drop_duplicates("date", keep="last")
         return frame.reset_index(drop=True)
+
+
+class TencentUsTransport(TencentTransport):
+    """腾讯的**美股指数**通道：同一个站点，**另一个接口**。
+
+    ★ 为什么不给 `TencentTransport` 加个 if 就完事——三条实测差异，
+    每一条单独看都能让人把"取不到数"误诊成"这只标的没有行情"：
+
+    1. `fqkline/get`（父类那个接口）对美股指数**只回当天一根**：实测
+       `usDJI,day,2026-08-20,2026-09-16,640,qfq` 只给 1 行，而同参数的
+       `sh000001` 给 20 行。所以那个接口在这里是废的。
+    2. `usfqkline/get` **认根数、不认日期**：带上起止日期请求
+       2026-01-01~2026-09-16，回来的仍是"最近 641 根"。于是父类那段
+       "把 `end` 往前挪一页"的分页循环在这里**一步都走不动**——每一页拿回
+       同一批，`first <= start` 永远不成立，会一路空转到 `max_pages=400`。
+       400 次请求换回同一份数据，而且**不报错**。
+    3. 根数上限是硬边界，且**失败方式是返空**：`N=640` 给 641 行，
+       `N=2000` 给 **0 行**（不是截断到 640，是干净的 `{"version"}`）。
+       所以根数按实测的 640 取死，不去试探上限。
+
+    另外两条口径上的事：
+
+    * **后缀必须给，且给 `qfq`**。不给后缀（`usDJI,day,,,640,`）回的是
+      `{"version"}` 零行——和"这只标的没数据"长得一模一样。给了之后
+      `qfq` 与 `hfq` 回的**数字完全相同**，节点名也**永远是 `day`**
+      （不是 `qfqday`）。也就是说这个后缀只是一个"请给数据"的开关，
+      返回值是**不复权**的。指数本来就没有除权除息，所以这不是问题，
+      但 `supports()` 必须照实说：**只支持 `fqt=0`**。
+    * 因此父类的 `_FQ` 在这里**不能用**——那张表的节点名是按后缀变的。
+      下面自己写一张，只有一列。
+    """
+
+    name = "腾讯美股"
+    url = "https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get"
+    #: 一次要多少根。640 是实测的上限（再多直接返空，见 docstring 第 3 条）。
+    #: 640 个交易日 ≈ 2.5 年，够看。
+    rows = 640
+
+    #: 请求里的固定后缀。**不是**复权口径，是"请给数据"的开关（见 docstring）。
+    _REQUEST_SUFFIX = "qfq"
+    #: 响应里的节点名。**永远是 `day`**，不随后缀变。
+    _NODE_KEY = "day"
+    #: ★ 美股指数这一列给的是**原始股数**，不是「手」。沿用父类的 ×100 会让
+    #: 成交量凭空大 100 倍——图上只是一根高矮不同、看着完全正常的柱子。
+    _volume_scale = 1
+
+    def supports(self, fqt: int) -> bool:
+        """只有不复权。指数没有除权除息，`fqt=1` 在这条通道上**不存在**
+        ——报 False 而不是悄悄按 0 处理：那会让"前复权"这个说法出现在
+        一个根本没做复权的地方。"""
+        return int(fqt) == 0
+
+    def fetch(self, code: str, start, end, fqt: int = 1) -> pd.DataFrame:
+        if not self.supports(fqt):
+            raise DataError(
+                f"{self.name}通道只有**不复权**价（fqt=0），给不了 fqt={fqt}。"
+                "美股指数没有复权序列——指数本身不做除权除息调整。"
+            )
+        secid = _secid(code)
+        start_ts, end_ts = normalize_date(start), normalize_date(end)
+
+        payload = self._fetch(
+            self.url,
+            {"param": f"{secid},day,,,{self.rows},{self._REQUEST_SUFFIX}"},
+            self._timeout,
+        )
+        node = ((payload or {}).get("data") or {}).get(secid) or {}
+        rows = list(node.get(self._NODE_KEY) or [])
+        if not rows:
+            # ★ 拿父类的 `_empty`：它分辨"没数据"和"没有复权序列"的那套逻辑
+            #   在这里退化成一个分支（这里只有不复权这一种序列），但报错
+            #   措辞仍然比一句光秃秃的"没有行情"准确。
+            raise self._empty(node, fqt, code, start, end)
+
+        # ★ 这里**只有一次请求**，没有分页——见 docstring 第 2 条。
+        #   接口忽略日期，所以"取回最近 640 根再裁到区间"是唯一可行的做法：
+        #   区间比 640 个交易日更早时，早的那一段**取不到**，`_clamp_range`
+        #   会把它静静切掉。这是这条通道的真实边界，不是 bug。
+        return self._parse(rows, code, start_ts, end_ts)
 
 
 class SinaTransport(QuoteTransport):
@@ -438,9 +547,16 @@ class HttpQuoteSource(DataSource):
     def __init__(self, transports: Iterable[QuoteTransport] | None = None, *,
                  fetch_json: Fetcher | None = None, timeout: float = _DEFAULT_TIMEOUT):
         #: 顺序即优先级。腾讯在前：它给前复权，而回测要的正是复权价。
-        #: 传 `fetch_json` 时两个通道共用它——测试只需要注入一次。
+        #: ★ 美股指数**必须**排在腾讯后面、新浪前面：它是同站点的另一个接口，
+        #:   而腾讯那条对 `us*` 是主动拒绝的（见 `TencentTransport.fetch`），
+        #:   所以两家不会互相抢。新浪不认识 `us` 前缀，排最后只是兜个底。
+        #: 传 `fetch_json` 时几个通道共用它——测试只需要注入一次。
         if transports is None:
-            transports = (TencentTransport(fetch_json, timeout), SinaTransport(fetch_json, timeout))
+            transports = (
+                TencentTransport(fetch_json, timeout),
+                TencentUsTransport(fetch_json, timeout),
+                SinaTransport(fetch_json, timeout),
+            )
         self.transports = tuple(transports)
         if not self.transports:
             raise ValueError("至少要有一个行情通道")

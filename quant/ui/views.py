@@ -18,11 +18,15 @@ from __future__ import annotations
 
 from typing import Any, Callable, Sequence
 
+import plotly.graph_objects as go
 import streamlit as st
+from plotly.subplots import make_subplots
 
 from ..analytics import summary as _summary
 from ..data import names
 from ..report.figures import (
+    DOWN_COLOR,
+    UP_COLOR,
     equity_drawdown_figure,
     heatmap_figure,
     kline_figure,
@@ -39,7 +43,7 @@ from ..report.tables import (
     sweep_table,
     weights_table,
 )
-from . import browse, keys, sweep
+from . import browse, keys, market, presets, sweep
 from .browse import GAP_LABEL
 from .runner import RunOutcome
 
@@ -47,12 +51,17 @@ from .runner import RunOutcome
 LoadCell = Callable[["sweep.Cell"], None]
 
 __all__ = [
+    "MARKET_CALIBER",
     "render_browse",
     "render_browse_blocked",
     "render_browse_empty",
     "render_empty",
     "render_failure",
+    "render_market_header",
+    "render_market_panel",
+    "render_market_title",
     "render_results",
+    "render_section_placeholder",
     "render_stale_warning",
     "render_sweep",
     "render_sweep_blocked",
@@ -87,8 +96,25 @@ _HEADLINE = (
 _ROW_LIMIT = 500
 
 
+def render_section_placeholder(section: str, blurb: str) -> None:
+    """一级导航那一格的**内容还没接上**时，主区写什么。
+
+    ★ 必须点出**是哪一格**、以及它以后装什么（`blurb` 来自 `widgets`，别在这里
+    再抄一份）。用户点「行情」看见一片空白，分不清是"还没做"还是"坏了"——
+    而这两件事他该做的下一步完全不同。
+    """
+    st.title(section)
+    st.info(f"**「{section}」还没接内容。**{blurb}")
+    st.caption("四个分区现在都只是壳，接一个开一个。")
+
+
 def render_empty() -> None:
-    """还没有任何结果时的首屏。"""
+    """还没有任何结果时的首屏。
+
+    ★ **暂时没有调用点**：配置面板摘下来之后跑不出结果，这个首屏也就无从显示
+    （`app.main` 现在走 `render_section_placeholder`）。原样留着——见 `app.py`
+    末尾那段 ★。
+    """
     st.title("量化回测")
     st.info(
         "在左边选好标的与策略，点「▶ 运行回测」。\n\n"
@@ -587,3 +613,169 @@ def _kline_figure(data: "browse.BrowseData"):
         mark_labels=data.mark_labels(),
         title=f"{_titled(data.code)} · {data.start:%Y-%m-%d} → {data.end:%Y-%m-%d}",
     )
+
+
+# ------------------------------------------------------------------ 行情
+
+#: 行情页的口径说明。**每一格下面都印一遍**——四个区域并排看的时候，最上面
+#: 那行字离第二排已经很远了，而"这是不复权价"是读这张图的前提。
+#:
+#: ★ 为什么是不复权（`presets.MARKET_FQT = 0`）写在那个常量的注释里；
+#:   这里只说**后果**：ETF 与股票图上会出现除权日的跳空，那不是行情。
+MARKET_CALIBER = (
+    "**不复权价**（指数没有复权口径；场内基金里有一批根本没有复权序列，"
+    "按区域分开设会让一半选项点下去报错）。所以 ETF 与股票图上的**除权日跳空**"
+    "是分红/送股，不是行情。回测那条路仍然是前复权，两边是分开的。"
+)
+
+
+def render_market_header() -> None:
+    """行情页的抬头：标题 + 口径 + 那句"不是投资依据"。"""
+    st.title("行情")
+    st.caption(MARKET_CALIBER)
+
+
+def render_market_title(panel: "presets.MarketPanel") -> None:
+    """一个区域的标题。**画在框外面**。
+
+    ★ 和 `render_market_panel` 分成两个函数，是因为它们要落在**两个不同的
+      块**里：标题在框上方，框里是下拉 + K 线。`app._market_page` 为此铺了
+      两行列——上一行不带边框放标题，下一行 `border=True` 放框。两个函数
+      各自只画自己的那一半，谁也不必知道版面怎么摆。
+    """
+    st.markdown(f"#### {panel.title}")
+
+
+def render_market_panel(view: "market.PanelView") -> None:
+    """一个区域：K 线；取不到就写清楚为什么。
+
+    ★ 取不到时**照样写清代码和名字**。"这一格是空的"和"这一格是空的，因为
+    513880 在腾讯没有前复权序列"是两件事，后者才能让人知道下一步干什么。
+
+    ★ 区域自带的 `note`（见 `presets.MarketPanel`）印在这个区域下面，不是
+    页面顶上：它是**这一格特有**的说明，比如「日韩指数」画的是代理基金。
+    """
+    if not view.ok:
+        st.error(f"**{view.code} {view.name}**：{view.error}")
+    else:
+        st.plotly_chart(_market_chart(view), width="stretch",
+                        config=_MARKET_CONFIG)
+
+    if view.panel.note:
+        st.caption(view.panel.note)
+
+
+#: plotly 图的交互配置。
+#:
+#: ★ `scrollZoom`：滚轮缩放。**默认是关的**——plotly 的原生行为里滚轮是
+#:   滚页面，而这一页要的是"滚轮缩放 K 线"，所以必须显式打开。
+#: ★ `displaylogo`：右下角那个 plotly 水印，页面里不该有。
+#:
+#: ★ 拖动是**移动**（`dragmode="pan"`，在 `_market_chart` 里）而不是 plotly
+#:   默认的框选缩放：用户说的"移动"就是按住拖走。框选缩放留在工具栏里，
+#:   滚轮已经能缩放了，不需要让拖拽也变成缩放。
+_MARKET_CONFIG = {"scrollZoom": True, "displaylogo": False}
+
+#: 图高（像素）。★ 上下两块（K 线 + 成交量）加起来的高度：太高会把第二排
+#: 挤出屏幕，四张图要能同屏对比才有意义；太矮则 K 线的形态挤没了。
+_MARKET_CHART_HEIGHT = 340
+
+#: 成交量那一块占整张图的比例。★ K 线是主角：给成交量和 K 线一样高的话，
+#: 图上的信息量翻倍但可读量减半（看 K 线的人先看形态，成交量是佐证）。
+#: 0.22 大约是一格 75px——分得清放量缩量，又不至于抢走 K 线的地方。
+_MARKET_VOLUME_SHARE = 0.22
+
+
+def _market_chart(view: "market.PanelView"):
+    """`PanelView` → 一张**可缩放、可拖动**的 plotly K 线，下面挂成交量。
+
+    ★ 为什么这一页不用 `figures.kline_figure`（浏览页那张 matplotlib 图）：
+      静态 PNG 缩放不了。这一页要的是"先看最近三个月，想看更多自己缩"，
+      而 matplotlib 那张只能整段画完。代价是两张 K 线的画法各有一套，
+      共同的那部分（**红涨绿跌**）靠 `report.figures` 的色号对齐。
+
+    ★ 横轴是**日期轴**，不是浏览页那种位置轴。浏览页用位置轴是因为它要
+      对着交易日历标缺口——那需要"一格 = 一个交易日"。这一页不标缺口，
+      而日期轴上周末与休市**自然断开**，缩放的时候看到的是真实的时间跨度。
+
+    ★ y 轴**不设固定区间**（`autorange`）：初始视野是三个月，而取到的是一年，
+      若把 y 钉在三个月的高低点上，缩回一年时上面那段就被裁掉了——**图上
+      少一截而不报错**，这种最危险。代价是初次渲染时 y 的跨度是一年的，
+      三个月那段看着会扁一点；用户一缩放，y 就跟着可见窗口重算了。
+
+    ★ **没有 rangeslider**（图下面那条能拖的条）：那一块地方给了成交量。
+      "移动"由 `dragmode="pan"` 承担（按住图拖走），"缩放"由滚轮承担——
+      少了 rangeslider 并不少一项能力。
+
+    ★ 成交量**按当根 K 线的方向着色**（收 ≥ 开用涨色，否则用跌色），和上面
+      那根蜡烛是同一个判据。成交量本身只有大小没有方向，单独一排灰柱子读不
+      出"放量上涨还是放量下跌"——而那正是这一排要回答的问题。
+
+    ★ 成交量那一块的 y **不给缩放**（`fixedrange`）：它和 K 线共用横轴，
+      滚轮缩放时两条轴会一起被拉，成交量被拉成一条直线之后就没法看了。
+    """
+    frame = view.frame
+    assert frame is not None                  # 调用方只在 `ok` 时进来
+    assert len(frame) > 0
+    start, end = market.view_window(frame)
+
+    volume_colors = [UP_COLOR if up else DOWN_COLOR
+                     for up in (frame["close"] >= frame["open"])]
+
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True,
+        row_heights=[1.0 - _MARKET_VOLUME_SHARE, _MARKET_VOLUME_SHARE],
+        vertical_spacing=0.02,
+    )
+    fig.add_trace(
+        go.Candlestick(
+            x=frame.index,
+            open=frame["open"], high=frame["high"],
+            low=frame["low"], close=frame["close"],
+            # ★ 两根都要给：`line.color` 是影线，`fillcolor` 是实体。只给一个
+            #   的话另一半还是 plotly 出厂配色——**绿涨红跌**，正好反过来。
+            increasing={"line": {"color": UP_COLOR}, "fillcolor": UP_COLOR},
+            decreasing={"line": {"color": DOWN_COLOR}, "fillcolor": DOWN_COLOR},
+            name=f"{view.code} {view.name}",
+            showlegend=False,
+        ),
+        row=1, col=1,
+    )
+    fig.add_trace(
+        go.Bar(
+            x=frame.index, y=frame["volume"],
+            marker={"color": volume_colors},
+            name="成交量",
+            showlegend=False,
+        ),
+        row=2, col=1,
+    )
+
+    # ★ 默认视野（最近三个月）。**两条横轴都写**，而且必须是同一个表达式：
+    #   `shared_xaxes=True` 会把 `matches: "x2"` 挂在**上面**那条上（上面
+    #   跟随下面），于是写在上面那条的 `range` 会被覆盖——覆盖之后**不报错**，
+    #   只是"一打开就是一年"。写下面那条是跟着 `matches` 的方向走；上面那条
+    #   再写一份，是防那个方向在别的版本里反过来。两处用同一个变量，
+    #   所以不存在"两处不一致"这种失效方式。
+    view_range = [start, end]
+
+    fig.update_layout(
+        height=_MARKET_CHART_HEIGHT,
+        # ★ 底下留 26px 给刻度日期。别压到 6：那排字高 20 上下，压没了不会报错，
+        #   只是图上没有日期——而 K 线图没有日期基本等于没有用。
+        margin={"l": 46, "r": 8, "t": 6, "b": 26},
+        dragmode="pan",
+        # ★ **不弹悬停浮层**（`hovermode=False`）。
+        #   原来这里是 `"x unified"`：鼠标扫过时在**被悬停那一格的顶部**弹一块
+        #   汇总框（当天的开高低收 + 成交量）。落在成交量那格上时，那块框正好
+        #   压在成交量上面——用户要的就是它别在。想要回悬停读数，把它改回
+        #   `"x unified"`（汇总框）或 `"x"`（跟着光标的小标签，不占图顶）就行。
+        hovermode=False,
+        # ★ 刻度字压小：一格只有半屏宽，出厂字号会跟 K 线抢地方。
+        font={"size": 11},
+        xaxis={"range": view_range, "type": "date", "title": None},
+        xaxis2={"range": view_range, "type": "date", "title": None},
+        yaxis={"title": None, "autorange": True, "fixedrange": False},
+        yaxis2={"title": None, "fixedrange": True, "tickformat": ".2s"},
+    )
+    return fig

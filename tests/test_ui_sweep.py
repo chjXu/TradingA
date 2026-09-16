@@ -764,11 +764,27 @@ def test_the_mode_key_does_not_collide_with_a_widget_key():
     """★ 状态键和控件键重名会让 Streamlit 直接抛。"""
     state_keys = {keys.OUTCOME, keys.RESULT_KEY, keys.FAILURE,
                   keys.SWEEP_RESULT, keys.PENDING_LOAD,
-                  keys.NAME_HITS, keys.NAMES_STATUS}
+                  keys.NAME_HITS, keys.NAMES_STATUS, keys.NAV}
     widget_keys = {keys.MODE, keys.RUN, keys.REAL_CODES, keys.STRATEGY,
                    keys.SWEEP_TABLE, keys.SWEEP_AXIS_X, keys.SWEEP_AXIS_Y,
-                   keys.SWEEP_VALUES, keys.NAMES_REFRESH, keys.NAME_HIT}
+                   keys.SWEEP_VALUES, keys.NAMES_REFRESH, keys.NAME_HIT,
+                   keys.NAV_BUTTON, keys.MARKET_SELECT}
     assert not (state_keys & widget_keys)
+
+
+def test_the_market_select_keys_do_not_collide_either():
+    """行情页每个区域的下拉各自一个 key——撞了就是整页白屏。
+
+    ★ 用**区域名**而不是下标，所以这里顺手钉一句：区域名本身不能重复。
+    """
+    from quant.ui.presets import MARKET_PANELS
+
+    titles = [p.title for p in MARKET_PANELS]
+    assert len(set(titles)) == len(titles), f"区域名重复：{titles}"
+
+    generated = [keys.market_key(t) for t in titles]
+    assert len(set(generated)) == len(generated)
+    assert all(m.startswith(keys.MARKET_SELECT + "_") for m in generated)
 
 
 def test_the_sweep_axis_keys_do_not_collide_with_param_keys():

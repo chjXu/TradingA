@@ -1,23 +1,28 @@
-"""入口。**很薄**——配置面板在 `widgets.py`，结果渲染在 `views.py`。
+"""入口。**很薄**——侧栏在 `widgets.py`，主区各分区的渲染在 `views.py`。
 
 ```bash
 streamlit run quant/ui/app.py
 ```
 
-## 这个文件只做四件事
+## 这个文件只做三件事
 
-1. 画左侧面板、拿回配置；
-2. 点运行 → `runner.run()`；
-3. 把结果写进 `session_state`；
-4. 渲染。
+1. 画左侧面板、拿回**一级导航选中的那一格**；
+2. 按那一格决定主区画什么（`行情` 走 `_market_page`，其余三格一句占位）；
+3. 把各分区需要的接线摆好。
 
-所有真实逻辑都在 `runner.py`（不依赖 streamlit，可单测）。这里刻意
-不写任何判断——`if strategy == ...`、`if costs == zero` 这类分支一个
-都不该出现在这里，它们属于 `schema.py` 和 `views.py`。
+所有真实逻辑都在 `runner.py` / `market.py` / `browse.py`（都不依赖 streamlit，
+可单测）。这里刻意不写任何判断——`if strategy == ...`、`if costs == zero`
+这类分支一个都不该出现在这里，它们属于 `schema.py` 和 `views.py`。
 
-## 为什么不用 `st.form`
+## 四个分区一个接一个地建
 
-表单提交按钮在 `AppTest` 里的取用方式和普通按钮不同，而 v1 只需要
+配置面板那整套（模式 radio、标的、策略、区间、基准、运行按钮）连同它下面
+的接线**整段摘下来了**，见本文件末尾那段 ★。`量化` 接手时把它挂回去，
+挂回去的同时删掉 `CLAUDE.md` 里那句"侧栏只有一级导航"的说明。
+
+## 那时仍然不要用 `st.form`
+
+表单提交按钮在 `AppTest` 里的取用方式和普通按钮不同，而配置面板只需要
 "改配置 → 点运行"，普通按钮足够。用普通按钮还多一个好处：**每改一个
 控件就重跑一次脚本**，于是"结果已过期"的警示能立刻出现，而表单要等
 提交才更新——那就没机会提示了。
@@ -46,9 +51,11 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from quant.data.calendar import latest_closed_session       # noqa: E402
 from quant.exceptions import ConfigError, QuantError        # noqa: E402
-from quant.ui import keys, presets, runner, sweep, views, widgets  # noqa: E402
+from quant.ui import keys, market, presets, runner, sweep, views, widgets  # noqa: E402
 from quant.ui.browse import build_browse                    # noqa: E402
+from quant.ui.presets import MARKET_PANELS                  # noqa: E402
 from quant.ui.runner import RunOutcome, RunSpec             # noqa: E402
 from quant.ui.schema import params_from_ui                  # noqa: E402
 
@@ -91,7 +98,14 @@ _KEY_RESULT = keys.OUTCOME       # 上一次成功的 RunOutcome
 _KEY_KEY = keys.RESULT_KEY       # 那份结果对应的配置指纹
 _KEY_FAILURE = keys.FAILURE      # 上一次失败，失败时结果保持不变
 
-st.set_page_config(page_title="量化回测", page_icon="📈", layout="wide")
+#: 应用图标：Material Symbols 的连字名。**两处共用这一个常量**——浏览器标签页
+#: （下面的 `page_icon`）和侧栏标题前那块方牌（`_CSS` 里的 `::before` 用
+#: `.replace` 塞进去，因为那段样式里满是 CSS 的花括号，用不了 f-string）。
+_APP_ICON = "insights"
+
+st.set_page_config(
+    page_title="量化回测", page_icon=f":material/{_APP_ICON}:", layout="wide"
+)
 
 #: 页级样式。**只管观感，不含任何判断**——它在这里而不是在 `views.py`，
 #: 是因为它和 `set_page_config` 是同一件事（页面外壳），而 `views` 负责的是
@@ -131,6 +145,31 @@ _CSS = """
   [data-testid="stMetricLabel"] p { font-size: 0.78rem; color: #5b6673; }
   [data-testid="stMetricDelta"] { font-size: 0.78rem; }
 
+  /* 侧栏标题（「量化回测」）前面挂一块**应用图标**：窄牌 + 边框，1.1rem × 1.5rem。
+     要更窄/更小，改这组数就行（`width` / `height` / `flex-basis` 三处一起改，
+     不然 flex 会把宽度拉回去）。
+     ★ 用 `::before` 而不是往标题里塞 HTML：`st.title` 仍然是个正经的 h1
+       （语义、搜索、无障碍都在），而"长什么样"整块留在样式里——和这个文件
+       的分工一致（观感在这，结构在 `widgets.py`）。
+     ★ `content` 是 Material Symbols 的**连字**，字体是 streamlit 自己打包的
+       （`@font-face` 里就叫 `Material Symbols Rounded`，在
+       `static/css/index.*.css` 里核过）。字形与一级导航那四个是同一套，
+       图标名与浏览器标签页共用 `_APP_ICON`。 */
+  [data-testid="stSidebar"] h1::before {
+    content: "__APP_ICON__";
+    font-family: "Material Symbols Rounded";
+    font-feature-settings: "liga";
+    font-size: 0.8rem;
+    color: #2f6fdd;
+    width: 1.1rem; height: 1.5rem; flex: 0 0 1.1rem;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid #d8e2f4;
+    border-radius: 0.3rem;
+    background: #ffffff;
+    margin-right: 0.4rem;
+    vertical-align: middle;
+  }
+
   /* 侧栏：标题压小，控件之间收紧 */
   [data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: 0.55rem; }
   [data-testid="stSidebar"] h1 { font-size: 1.25rem; }
@@ -139,7 +178,7 @@ _CSS = """
   /* 表格头稍微加深，和卡片边框同一族颜色 */
   [data-testid="stDataFrame"] { border: 1px solid #e3e8ef; border-radius: 8px; }
 </style>
-"""
+""".replace("__APP_ICON__", _APP_ICON)
 
 
 def _inject_css() -> None:
@@ -170,60 +209,86 @@ def _current_spec(ui: dict) -> RunSpec:
 
 def main() -> None:
     _inject_css()
-    _apply_pending_load()
 
-    ui, errors = widgets.render_sidebar()
+    # ★ 一级导航决定主区画什么。**只有「行情」接上了**，另外三格照旧是占位
+    #   ——四个分区一个接一个地建，建好一区开一区。
+    #   配置面板与它下面那一整段接线（跑回测 / 扫描 / 浏览）暂时摘下来了，
+    #   见本文件末尾那段 ★。
+    section = widgets.render_sidebar()
+    if section == "行情":
+        _market_page()
+    else:
+        views.render_section_placeholder(section, widgets.nav_blurb(section))
 
-    right = st.container()
 
-    if ui["mode"] == presets.MODE_SWEEP:
-        with right:
-            _sweep_page(ui, errors)
-        return
+# ------------------------------------------------------------------ 行情
 
-    # ★ 浏览模式的**分派必须在 `_current_spec` 之前**：这一页不跑策略，
-    # 也就不该因为"权重之和不是 1"这类与它无关的问题而渲染不了。参数控件
-    # 仍然照常渲染（折在 expander 里），所以 `_current_spec` 照样能跑通——
-    # 它只是构造数据源要的那几个字段。
-    if ui["mode"] == presets.MODE_BROWSE:
-        with right:
-            _browse_page(ui)
-        return
+#: 行情页几列。★ 两列是**版面**决定的：四张 K 线并排都放得下宽度，但横轴
+#: 会被压到看不清蜡烛；一列四张则第一张和第四张隔了几屏，四张之间的对比
+#: 就没了。2×2 是"四张同屏又各自看得清"的那一档。
+_MARKET_COLUMNS = 2
 
-    try:
-        spec = _current_spec(ui)
-        current_key = runner.spec_cache_key(spec)
-    except Exception:
-        # 兜底。**这条路理论上走不到**：`spec_from_ui` 对任何策略名都能给出
-        # 配置（未知策略得到空参数），`codes=()` 也合法。
-        #
-        # 留着是因为真抛了就意味着 schema 有 bug，而此时给用户一个"还没跑"
-        # 的可用界面，比让 Streamlit 甩一屏 traceback 好——用户至少还能
-        # 改配置自救。注意这里**不是**在兜框架 bug 的底：渲染期的异常由
-        # app 外面那层 Streamlit 自己的错误界面负责。
-        with right:
-            views.render_empty()
-        return
 
-    # 只有**按钮按下且配置合法**时才真的跑。`errors` 非空时按钮是禁用的，
-    # 这个条件是对"禁用没生效"这类前端问题的兜底。
-    if ui["submitted"] and not errors:
-        _run_and_store(current_key)
+def _market_page() -> None:
+    """行情：四个区域各一张 K 线，每格一个选标的的下拉。
 
-    with right:
-        # 过期的结果**照样显示**（用户要能对着旧数字看），只是顶上挂一条
-        # 警示。所以这里只调它、不看返回值：没有"因为过期就不显示"这条路径。
-        views.render_stale_warning(current_key, st.session_state.get(_KEY_KEY))
+    ★ 取数走 `runner.real_cache()`——和回测、浏览**同一条路**：同一份落盘
+    缓存、同一套通道回退（腾讯 → 腾讯美股 → 新浪）。在这一页另开一条取数
+    路径的话，"界面上看到的行情"和"回测真正用的行情"会是两份东西，而它们
+    只会在某天悄悄分叉。
 
-        failure = st.session_state.get(_KEY_FAILURE)
-        outcome = st.session_state.get(_KEY_RESULT)
+    ★ 区间由 `market.window()` 定（最近一年），端点取**最近一个已收盘的
+    交易日**：和回测用的是同一个 `latest_closed_session()`，所以这一页的
+    最后一根 K 线和回测能拿到的最新一根是同一根。
 
-        if failure is not None:
-            views.render_failure(failure)
-        if outcome is not None:
-            views.render_results(outcome)
-        elif failure is None:
-            views.render_empty()
+    ★ 一格里取不到**不影响**另外三格：`market.build` 把失败变成一句话，
+    不往外抛（理由在那个函数里）。
+
+    ★ 每一格**带边框**（`st.columns(..., border=True)`）——四张图并排时，
+      没有框的话四格之间只有空白，分不清"哪张图归哪个下拉、哪个标题"。
+      这里用的是 streamlit 自己画的框，不往 `_CSS` 里加列样式：`stColumn`
+      是全应用共用的 testid，按它写规则会把**所有**页面的列一起改掉，
+      而那是另一个改动。
+
+    ★ 标题在**框外面**，所以每排铺**两行**列：上一行不带边框、只放标题，
+      下一行带边框、放框里的东西。两行列数相同（`len(row)`），所以标题正好
+      落在自己的框正上方。之所以不让标题待在框里（那样一行就够），是因为
+      用户要的是"标题在框上方"——而"框"就是那个带边框的列，包含它的一切。
+    """
+    views.render_market_header()
+
+    source = runner.real_cache()
+    start, end = market.window(latest_closed_session())
+
+    for row_start in range(0, len(MARKET_PANELS), _MARKET_COLUMNS):
+        row = MARKET_PANELS[row_start:row_start + _MARKET_COLUMNS]
+
+        for panel, column in zip(row, st.columns(len(row))):
+            with column:
+                views.render_market_title(panel)
+
+        for panel, column in zip(row, st.columns(len(row), border=True)):
+            with column:
+                code = widgets.market_select(panel)
+                views.render_market_panel(market.build(source, panel, code, start, end))
+
+
+# ========================================================== 暂时摘下来的部分
+#
+# ★ 下面这些是**摘下来的接线**：把侧栏那套配置面板（`widgets._render_config_panel`）
+#   接到 runner / sweep / browse 上去的那几段。侧栏只剩一级导航之后，它们
+#   一个调用点都没有了。
+#
+#   和 `widgets._render_config_panel` 是同一记号、同一件事：四个分区接手各自
+#   那一段时把它们挂回去（`量化` 要 `_current_spec` + `_run_and_store` +
+#   `_cached_run`，`行情` 要 `_browse_page`，`工具` 要名称表那一套）。
+#
+#   `_apply_pending_load()` 也在这里——它往控件键里倒值，而现在一个控件键
+#   都没有。`keys.PENDING_LOAD` 本身留着。
+#
+#   上面的 import 也照旧留着（`presets` / `sweep` / `build_browse` 现在只被
+#   这些摘下来的函数用到）：挂回去的时候少一个 import 就是一个 `NameError`，
+#   而那是运行时才炸的。
 
 
 def _run_and_store(cache_key: str) -> None:

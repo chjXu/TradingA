@@ -34,18 +34,21 @@ __all__ = [
     # 控件键 · 全局
     "STRATEGY", "START", "END", "CASH",
     "COST", "FILL", "WARMUP", "RUN", "MODE",
+    "NAV_BUTTON", "nav_key",
     # 控件键 · 真实行情
     "REAL_CODES", "REAL_BENCHMARK", "CACHE_CLEAR",
     "REAL_SEARCH", "REAL_SEARCH_RUN", "real_search_hit_key",
     "NAMES_REFRESH", "NAME_HIT", "name_hit_key",
     # 控件键 · 数据浏览
     "BROWSE_CODE",
+    # 控件键 · 行情
+    "MARKET_SELECT", "market_key",
     # 控件键 · 扫描
     "SWEEP_AXIS_Y", "SWEEP_AXIS_X", "SWEEP_VALUES", "SWEEP_TABLE",
     "SWEEP_METRIC",
     # 状态键（非控件）
     "OUTCOME", "RESULT_KEY", "FAILURE", "SWEEP_RESULT", "PENDING_LOAD",
-    "BROWSE_TARGET", "REAL_SEARCH_HITS", "NAME_HITS", "NAMES_STATUS",
+    "BROWSE_TARGET", "REAL_SEARCH_HITS", "NAME_HITS", "NAMES_STATUS", "NAV",
 ]
 
 PREFIX = "q_"
@@ -104,6 +107,20 @@ RUN = global_key("run")
 #: 模式开关。**是控件键**——「载入」要把它切回单次回测。
 MODE = global_key("mode")
 
+#: 一级导航那四个按钮的 key 前缀（一个分区一个），与选中态 `NAV`（见「状态键」
+#: 一节）配对。
+NAV_BUTTON = global_key("nav_button")
+
+
+def nav_key(section: str) -> str:
+    """某个一级分区的按钮 key：`q_nav_button_<分区名>`。
+
+    ★ **必须含分区名**：四个按钮是**同一轮渲染里的四个控件**，共用一个 key 会
+    抛 `StreamlitDuplicateElementKey`——整页白屏。和 `param_key` 含策略名、
+    `sweep_values_key` 含轴名是同一条规矩。
+    """
+    return f"{NAV_BUTTON}_{section}"
+
 # --------------------------------------------------------- 控件键 · 真实行情
 
 #: 代码文本框与基准文本框。
@@ -154,6 +171,25 @@ def name_hit_key(code: str) -> str:
 #: 第一项**（实测）。所以另存一个非控件键 `BROWSE_TARGET` 当记忆，
 #: 重建控件时用它选初值。
 BROWSE_CODE = global_key("browse_code")
+
+# --------------------------------------------------------------- 控件键 · 行情
+
+#: 行情页每个区域一个「看哪只标的」的下拉，key 前缀。
+MARKET_SELECT = global_key("market_select")
+
+
+def market_key(panel: str) -> str:
+    """某个行情区域的下拉 key：`q_market_select_<区域名>`。
+
+    ★ **必须含区域名**：四个下拉是**同一轮渲染里的四个控件**，共用一个 key 会抛
+    `StreamlitDuplicateElementKey`，整页白屏。和 `nav_key` / `param_key` /
+    `sweep_values_key` 是同一条规矩。
+
+    ★ 用**区域名**（`"国内指数"`）而不是下标：区域是可增删的，下标会随着插入
+    一个区域而整体挪位——那时 `session_state` 里存着的选择会**静默跑到另一个
+    区域头上**，看起来像"下拉自己变了"。区域名是稳定的。
+    """
+    return f"{MARKET_SELECT}_{panel}"
 
 # --------------------------------------------------------------- 控件键 · 扫描
 
@@ -217,3 +253,11 @@ NAME_HITS = global_key("name_hits")
 
 #: 上一次「刷新名称表」的结果（一句话）。**非控件键**。
 NAMES_STATUS = global_key("names_status")
+
+#: 一级导航现在停在哪一格。**状态键**——四个按钮各自是控件键
+#: （`nav_key`），这个只记"选中的是哪一个"。
+#:
+#: ★ 必须自己存一份：`st.button` 的返回值**只在被按下的那一轮为真**，下一轮
+#: 就变回 False。光靠按钮的返回值记不住选中态，页面上会变成"刚才点亮的那个
+#: 又灭了"。
+NAV = global_key("nav")

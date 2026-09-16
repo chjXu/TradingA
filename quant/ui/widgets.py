@@ -34,7 +34,10 @@ from .presets import (
     MODE_SINGLE,
     MODE_SWEEP,
     MODES,
+    NAV_DEFAULT,
+    NAV_SECTIONS,
     REAL_CODE_PRESETS,
+    MarketPanel,
     describe_instrument,
 )
 from .schema import (
@@ -50,7 +53,7 @@ from ..data.calendar import latest_closed_session
 from ..data.sources.web_source import is_quote_code, search_instruments
 from ..exceptions import QuantError
 
-__all__ = ["render_sidebar"]
+__all__ = ["market_select", "nav_blurb", "render_sidebar"]
 
 
 def _parse_codes(text: str) -> list[str]:
@@ -342,8 +345,121 @@ def _initial_default(key: str, value: Any) -> dict[str, Any]:
     return {} if key in st.session_state else {"default": value}
 
 
-def render_sidebar() -> tuple[dict[str, Any], list[str]]:
-    """画出整个左侧面板，返回 `(界面原始值, 错误列表)`。
+#: 一级导航每个分区的**图标与一句话说明**。
+#:
+#: ★ 图标串（`:material/xxx:`）是 streamlit 自己的语法，所以这张表住在这里而不是
+#: `presets.py`——那个模块必须保持 streamlit 无关（见模块顶部那条铁律）。分区
+#: 名字本身在 `presets.NAV_SECTIONS`，那里才是"界面词汇"该待的地方。
+#:
+#: ★ 图标名写错**不报错**：前端在字体里找不到这个名字就什么都不画，页面上只是
+#: 空一块——看不出是 bug。所以只挑 Material 那一套里标准的名字，别用品牌图标。
+_NAV_STYLE: dict[str, tuple[str, str]] = {
+    "行情": (":material/candlestick_chart:", "看行情本身：K 线、缺口、涨跌停一字板、零成交。"),
+    "交易": (":material/swap_horiz:", "下单与成交。还没有实盘那套东西，这一格先空着。"),
+    "工具": (":material/build:", "名称表、行情缓存这些杂项。还没搬进来。"),
+    "量化": (":material/functions:", "策略回测与参数扫描。"),
+}
+
+
+def _render_nav() -> str:
+    """侧栏顶部的**一级导航**：四个带图标的按钮，选中的那个是蓝底。
+
+    ★ 这一层**目前只是壳**：点它只换高亮，下面的内容不动。所以选中的那一格会
+    把自己的说明写一行小字出来（`_NAV_STYLE` 的第二项）——"点了一下什么都没
+    发生"必须看得出来是还没接上，而不是坏了。
+
+    ★ 选中态存在 `session_state[keys.NAV]`，不靠按钮的返回值：`st.button` 只在
+    **被按下的那一轮**返回真，下一轮就变回 False——光靠它记不住"现在在哪一格"，
+    页面上会变成"刚点亮的那个又灭了"。写 `NAV` 是安全的：它是我们自己拥有的
+    状态键，不是控件键，不受"渲染后不能赋值"那条限制（见 `keys.PENDING_LOAD`）。
+
+    ★ 但**光写状态还不够，必须 `st.rerun()`**。`type=` 是**画的参数**：它在这一轮
+    渲染这个按钮的时候就已经定了，而"被按下"是渲染**之后**才知道的——于是
+    不 rerun 的话，点完的那一轮高亮还留在**旧**格子上，要等下一次交互才跟上
+    （实测：`.click().run()` 之后断言 `proto.type == "primary"` 拿到 `secondary`）。
+    这和「载入某一格」需要 `st.rerun()` 是同一个坑，同一套解法。
+
+    ★ 说明那行小字**不在这里画**：主区（`views.render_section_placeholder`）已经
+    写了同一句话，侧栏再写一遍就是同一屏上两遍。
+    """
+    current = st.session_state.setdefault(keys.NAV, NAV_DEFAULT)
+    for section in NAV_SECTIONS:
+        icon, blurb = _NAV_STYLE[section]
+        if st.button(
+            section, key=keys.nav_key(section), icon=icon, help=blurb,
+            type="primary" if section == current else "secondary",
+            width="stretch",
+        ):
+            st.session_state[keys.NAV] = section
+            st.rerun()
+    return current
+
+
+def nav_blurb(section: str) -> str:
+    """某一格的一句话说明。主区的占位要用它——**别在 `views` 里再抄一份**。"""
+    return _NAV_STYLE[section][1]
+
+
+def market_select(panel: MarketPanel) -> str:
+    """行情页一个区域的选标的下拉。返回**选中的代码**。
+
+    ★ 选项标签是 `代码 · 中文名`：只给代码没人认得出（`sh513880` 是什么？），
+      只给名字又取不了数（真实通道只认代码）。两个都给，用户才知道自己在选
+      什么，也才看得出**选中的是哪一只**。
+
+    ★ `key` 含**区域名**（`keys.market_key`）：四个下拉是同一轮渲染里的四个
+      控件，共用 key 会抛 `StreamlitDuplicateElementKey` 整页白屏。不用下标
+      是因为区域可增删，下标一挪位，存着的选择会**静默跑到别的那一格头上**。
+
+    ★ `format_func` 而不是把标签拼进选项值：`session_state` 里存的必须是
+      **代码**（`views` 要拿它去取数），存的要是 `"sh513880 · 日经225ETF华安"`
+      那种字符串，取数时还得再切一刀——而那一刀切错了没人会发现。
+
+    ★ **标签不显示**（`label_visibility="collapsed"`），但不是删掉：下拉里
+      每一行已经写着「代码 · 中文名」，上面再印一句「看哪只」是重复；而这一格
+      的边界由外面那个带边框的列画（`app._market_page` 的 `st.columns(border=True)`），
+      四个下拉各自已经在自己的框里，不需要再靠一行字去认。
+      留着 label 本身是因为它还在 DOM 里（无障碍读屏要念它），只是肉眼看不见。
+    """
+    options = [code for code, _ in panel.choices]
+    labels = dict(panel.choices)
+    return st.selectbox(
+        "看哪只", options,
+        key=keys.market_key(panel.title),
+        format_func=lambda code: f"{code} · {labels[code]}",
+        label_visibility="collapsed",
+        width="stretch",
+    )
+
+
+def render_sidebar() -> str:
+    """画出左侧面板，返回**一级导航选中的那一格**。
+
+    ★ 侧栏现在**只有那四个按钮**。原来的配置面板（模式 radio、标的、策略、
+    区间、基准、运行按钮）整段摘下来了，见下面 `_render_config_panel` 的 ★。
+    """
+    with st.sidebar:
+        st.title("量化回测")
+        return _render_nav()
+
+
+# ========================================================== 暂时摘下来的部分
+#
+# ★ 下面这个函数是**原来的整个配置面板**：模式 radio + 标的 + 策略 + 区间 +
+#   基准 + 运行按钮。一级导航改版之后侧栏只剩那四个按钮，所以它**现在没有
+#   调用点**。
+#
+#   原样留着（而不是删掉再从 git 里捡）是因为四个分区迟早要把各自那一段挂
+#   回去：`量化` 要策略与区间，`工具` 要名称表与行情缓存，`行情` 要浏览那一套。
+#   挂回去的时候**连 `app.main()` 那边的接线一起**——那边也摘了一段，
+#   标了同样的记号。
+#
+#   还有一处一起摘了：`app._apply_pending_load()`（它给控件键倒值，而现在
+#   一个控件键都没有）。`keys.PENDING_LOAD` 本身留着。
+
+
+def _render_config_panel() -> tuple[dict[str, Any], list[str]]:
+    """画出整个配置面板，返回 `(界面原始值, 错误列表)`。
 
     这个函数**只负责画和收值**，不做校验以外的任何判断——校验本身也调用
     `schema.validate_params`，规则只有一份。

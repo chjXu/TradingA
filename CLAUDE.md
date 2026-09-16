@@ -23,7 +23,7 @@ A 股量化回测框架，包名 `quant`，本机自用。Python `>=3.11`（本�
 # 跑界面（工作目录不必是仓库根，app.py 自己把根塞进 sys.path）
 .venv/Scripts/python -m streamlit run quant/ui/app.py
 
-# 跑测试（全套约 3.5 分钟，1032 条）
+# 跑测试（全套约 2 分钟，1026 条）
 .venv/Scripts/python -m pytest
 .venv/Scripts/python -m pytest tests/test_broker.py -k some_name
 .venv/Scripts/python -m pytest -o addopts="" -rs        # 见下面「-q 叠加」那条
@@ -64,13 +64,13 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
 |---|---|
 | `exceptions.py` `utils.py` | 异常层级；日期归一与日历网格 |
 | `data/` | `base`（`DataSource` 抽象）、`calendar`、`instrument`、`portal`（前视守卫）、`synthetic`、`cache` |
-| `data/sources/` | `csv_source`、`memory`、`qstock_source`（惰性 import）、`web_source`（零依赖 stdlib HTTP：腾讯为主、新浪兜底，含按名字搜代码） |
+| `data/sources/` | `csv_source`、`memory`、`qstock_source`（惰性 import）、`web_source`（零依赖 stdlib HTTP：腾讯为主、腾讯美股次之、新浪兜底，含按名字搜代码） |
 | `backtest/` | `order` `sizer` `broker` `engine` `recorder` |
 | `portfolio/` | `cost`（费用模型）`position`（T+1）`portfolio` |
 | `strategy/` | `base` `registry` + `buy_and_hold` `momentum` `diversification` `equal_weight` |
 | `analytics/` | `returns` `metrics` `benchmark` `trades` `summary` |
 | `report/` | `style`（中文字体）`figures` `tables` |
-| `ui/` | `app`（入口）`schema` `presets` `keys` `runner` `sweep` `browse` `widgets` `views` |
+| `ui/` | `app`（入口）`schema` `presets` `keys` `runner` `sweep` `browse` `market` `widgets` `views` |
 | `compat/` | 旧语义复刻，**只为对照**，不是可用路径 |
 
 ### 承重规则（改了会静默出错的）
@@ -106,6 +106,76 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
 
 ### UI 约定（碰 `ui/` 时）
 
+- ★ **侧栏现在只有一级导航，跑不了回测**。四个按钮（行情 / 交易 / 工具 / 量化）竖排
+  一列，点它换高亮 + 换主区。`行情` 已经接上（`app._market_page`），另外三格仍是
+  一句占位。原来的配置面板（模式 radio、标的、策略、区间、基准、运行按钮）整段摘下来了，
+  **代码没删**：`widgets._render_config_panel`（带 ★ 记号），`app.py` 末尾那一段接线
+  （`_current_spec` / `_run_and_store` / `_cached_run` / `_browse_page` / `_sweep_page` /
+  `_apply_pending_load`）同理。剩下的分区接手各自那一段时把它们挂回去。
+  跟着摘下来的还有 `tests/test_ui_app.py` 那 60 多条端到端用例（在 `0857091` 里，
+  `git checkout 0857091 -- tests/test_ui_app.py` 取回）。
+- **行情页（`ui/market.py` + `app._market_page`）的四条约定**：
+  ①**四个区域是四次独立取数**，一格失败只写一句话，不带走另外三格——所以
+  `market.build` **不抛**（和 `browse.build_browse` 故意相反），但只接
+  `QuantError` / `ValueError`，框架 bug 照旧往外抛。
+  ②一口径 **`presets.MARKET_FQT = 0`（不复权），四个区域一起**：指数没有复权序列，
+  而 `sh513520` / `sz159915` 这一批常见场内基金也没有——按区域分开设会让"下拉里
+  一半选项点下去报错"。代价是除权日跳空，所以 `views.MARKET_CALIBER` **必须**印在
+  页面上。回测那条路不受影响（`runner.build_source` 里钉死 `fqt=1`）。
+  ③下拉的 `key` 含**区域名**（`keys.market_key`），不含下标：区域可增删，下标一挪位，
+  `session_state` 里的选择会**静默跑到别的那一格头上**。
+  ④`presets.MARKET_PANELS` 的每个代码都要过 `is_quote_code`；指数的代码**必须
+  显式带 `sh`/`sz` 前缀**（`000001` 的歧义），美股**必须带 `us` 前缀**（走的是
+  `TencentUsTransport` 那条另一个接口）。这三条都有测试钉着。
+- **美股指数不是腾讯那条接口**：`fqkline/get` 对美股**只回当天一根**（是个成功的
+  返回值，回退链会就此停下），得走 `usfqkline/get`——而那条**认根数不认日期**、
+  根数超 640 **直接返空**。差异全写在 `TencentUsTransport` 的 docstring 里。
+- **行情页那四张 K 线是 plotly 画的**（`views._market_chart`），不是
+  `report.figures.kline_figure`：那一页要**缩放和拖动**，静态 PNG 做不到。
+  六件事必须一起有，少一件就是"看着像有、其实没有"：
+  ①`scrollZoom`（plotly **默认关**，不显式打开就只能滚页面）；
+  ②`dragmode="pan"`（出厂是框选**缩放**，用户说的"移动"是按住拖走）；
+  ③K 线下面那一格是**成交量**（`make_subplots` 两块共用横轴），**不是**
+  rangeslider——用户明确不要那条能拖的滑块。柱子按当根方向着色（收 ≥ 开
+  用涨色），和蜡烛同一个判据；成交量只有大小没有方向，一排灰柱子读不出
+  "放量上涨还是放量下跌"。成交量那格的 y 要 `fixedrange`，否则滚轮缩放
+  会把两条轴一起拉，柱子被拉成一条直线；
+  ④**默认视野（最近三个月）的 `range` 必须写在 `xaxis2` 上**：
+  `shared_xaxes=True` 把 `matches: "x2"` 挂在**上面**那条（上面跟随下面），
+  写在上面会被覆盖——**覆盖不报错**，只是一打开就是一年。上面那条也写了
+  一份（同一个变量），防那个方向在别的版本里反过来；
+  ⑤**红涨绿跌要两根都给**——`increasing`/`decreasing` 各有 `line.color`
+  （影线）和 `fillcolor`（实体），只给一半的话另一半还是 plotly 出厂的
+  **绿涨红跌**，图看着很正常但每根蜡烛都在说反话。色号引
+  `report.figures.UP_COLOR` / `DOWN_COLOR`（为此把它们从 `_UP_COLOR` 改成公开名），
+  不在这里重写一份。
+  ★ K 线那格的 y **不设固定区间**（`autorange`）：初始视野是三个月而数据是
+  一年，把 y 钉在三个月的高低点上，缩回一年时上面那段就被**裁掉**——图上
+  少一截而不报错。代价是初次渲染时三个月那段看着扁一点，一缩放 y 就重算了；
+  ⑥**`hovermode=False`——不要悬停浮层**。原来开的是 `"x unified"`，它把当天
+  的开高低收 + 成交量列成一块浮层，而浮层贴在**被悬停那一格的顶部**：鼠标扫到
+  成交量上时，它正好压在成交量上面（用户的原话是"成交量上面的区间统计"）。
+  ★ 别把 `False` 写成"缺省就行"——plotly 的缺省是 `"closest"`，照样弹框，
+  只是小一点、跟着光标跑。
+- **行情页「取多少」和「先看多少」是两个值**（`market.LOOKBACK_DAYS` = 365 天、
+  `DEFAULT_VIEW_MONTHS` = 3 个月，`market.view_window` 算后者）。别合并成
+  一个：只取三个月的话，图上"缩小"就没有东西可缩。★ 三个月按
+  `DateOffset(months=3)` 算**日历年**，不是"90 天"（5 月 31 日往回是 2 月 29 日，
+  不是 3 月 2 日）；起点还要**夹在数据第一根上**，不然刚上市的标的图左边会空一块。
+- **行情页的版面是"两行同宽"**：标题在**框外面**，所以 `app._market_page`
+  每一排铺**两行**列——上一行 `st.columns(len(row))` 放标题，下一行
+  `st.columns(len(row), border=True)` 放框（下拉 + 图）。两行列数必须相同，
+  改一个就得改另一个，否则标题会错到别的框头上（有测试钉着）。
+- **一级导航的三个坑**（都是实测）：①选中态在 `keys.NAV`（状态键），按钮键走
+  `keys.nav_key(分区名)`——四个是**同轮渲染的四个控件**，共用一个 key 会白屏。
+  ②`type=`（蓝底）是**画的参数**，而"被按下"是渲染**之后**才知道的：写完状态
+  **必须 `st.rerun()`**，否则高亮晚一轮（实测：`.click().run()` 之后断言 `primary`
+  拿到 `secondary`）；「载入某一格」踩的是同一个坑。③`icon=":material/xxx:"` 写错
+  **不报错**，只是空白——所以只挑 Material 标准名。
+  ④「一列」这件事在 `AppTest` 里只能这样断言：元素树按**父块**铺开，两列时
+  `at.sidebar.button` 的顺序会变成 行情 / 工具 / 交易 / 量化。
+- **下面的约定描述的是摘下来的那套配置面板**（以及它那条端到端的路）——挂回去后
+  照旧适用，别因为现在没渲染就把它们删了。
 - **每个控件都要显式 `key`**（`ui/keys.py` 的 `global_key` / `real_search_hit_key`）：
   `AppTest` 按下标取控件（`at.number_input[3]`）会随渲染分支漂移，只有带 `key` 才能稳定定位。
 - **要在渲染后写控件值，必须走 `keys.PENDING_LOAD` + `st.rerun()`**：控件已实例化时直接写

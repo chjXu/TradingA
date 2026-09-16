@@ -55,6 +55,8 @@ __all__ = [
     "MarkStyle",
     "MAX_WEIGHT_SERIES",
     "MAX_ANNOTATED_CELLS",
+    "UP_COLOR",
+    "DOWN_COLOR",
 ]
 
 #: 堆叠面积图最多画几条。超过就按期间平均权重取前 N-1 条，其余并入"其他"——
@@ -301,8 +303,12 @@ def _top_n(weights, n: int):
 # ---------------------------------------------------------------------- K 线
 
 #: 蜡烛配色。**红涨绿跌**（A 股惯例）——用西方惯例会主动误导一半的读者。
-_UP_COLOR = "#c0504d"          # 沿用净值图里基准的那支红
-_DOWN_COLOR = "#2e8b57"
+#:
+#: ★ 公开（不带下划线）是有意的：行情页那张 K 线是 plotly 画的（静态 PNG
+#:   缩放不了，那一页要的是可缩放、可拖动），**配色必须和这张一致**——
+#:   同一个涨，两张图一个深红一个浅红，用户来回看会以为有一张画错了。
+UP_COLOR = "#c0504d"          # 沿用净值图里基准的那支红
+DOWN_COLOR = "#2e8b57"
 #: 均线配色。窗口不在表里时退到灰。
 _MA_COLORS = {5: "#1f6fb4", 10: "#e08214", 20: "#6a3d9a"}
 
@@ -524,18 +530,18 @@ def _draw_candles(ax, bar_x, o, h, low, c) -> None:
     （四价相同），影线长度 0 自然看不见，只剩那条横线。
     """
     up = c >= o
-    for mask, color in ((up, _UP_COLOR), (~up, _DOWN_COLOR)):
+    for mask, color in ((up, UP_COLOR), (~up, DOWN_COLOR)):
         if not mask.any():
             continue
         ax.bar(bar_x[mask], np.abs(c[mask] - o[mask]),
                bottom=np.minimum(o[mask], c[mask]),
                width=0.7, color=color, edgecolor=color, linewidth=0.6, zorder=3)
     ax.vlines(bar_x, low, h, linewidth=0.8,
-              colors=np.where(up, _UP_COLOR, _DOWN_COLOR), zorder=3)
+              colors=np.where(up, UP_COLOR, DOWN_COLOR), zorder=3)
 
 
 def _draw_volume(axv, bar_x, v, *, up: np.ndarray) -> None:
-    for mask, color in ((up, _UP_COLOR), (~up, _DOWN_COLOR)):
+    for mask, color in ((up, UP_COLOR), (~up, DOWN_COLOR)):
         if not mask.any():
             continue
         axv.bar(bar_x[mask], v[mask], width=0.7, color=color,

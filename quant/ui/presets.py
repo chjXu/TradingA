@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from ..portfolio.cost import CostModel
 
@@ -18,9 +19,10 @@ __all__ = [
     "FILL_MODES",
     "MARKET_FQT",
     "MARKET_PANELS",
-    "MARKET_RANGE_DEFAULT",
-    "MARKET_RANGES",
+    "MARKET_PERIOD_DEFAULT",
+    "MARKET_PERIODS",
     "MarketPanel",
+    "MarketPeriod",
     "MODE_BROWSE",
     "MODE_SINGLE",
     "MODE_SWEEP",
@@ -130,33 +132,57 @@ class MarketPanel:
 MARKET_FQT = 0
 
 
-#: 行情页「取数区间」的选项：界面上那句话 → 往回多少**年**。
+class MarketPeriod(NamedTuple):
+    """一个 K 线周期：界面上那句话 + 怎么合并 + 去取多久。
+
+    ★ **周期不是去调通道的周/月线接口**，是**在本地把日线合并**（`market.resample`）。
+      理由：`web_source.py` 里那几条周月线端点在这台机器上**从没实测过**，
+      而"不写没验证的代码"是这个仓库的规矩；本地合并还白送一个年线——没有任何
+      通道提供它。
+    """
+
+    #: 界面上的中文，同时也是写进 `session_state[keys.MARKET_PERIOD]` 的值
+    #: （和 `MODES` / `NAV_SECTIONS` 同一条规矩：改文案等于改状态键里存的东西）。
+    label: str
+    #: pandas 重采样规则。`None` = 就是日线，原样画。
+    rule: str | None
+    #: 往回取多少年**日线**。
+    #:
+    #: ★ 周期越长取得越久，这样切周期时图上的**根数**差不多（不然切到年线
+    #:   就只剩一根，切到周线是密密麻麻的一片，两次都很像"坏了"）。
+    #:   换算：1 年 ≈ 244 根日线，5 年 ≈ 260 根周线，10 年 ≈ 120 根月线。
+    lookback_years: int
+    #: 打开时**先显示**多少个月。按"三个月日线"折成该周期的自然单位
+    #: （周线 ×5、月线 ×21、年线 ×244），所以四种周期的初始密度是接近的。
+    #:
+    #: ★ 年线那一档（240 个月 = 20 年）**故意大于任何通道能给的长度**：反正是
+    #:   "全画出来"，而 `market.view_window` 会把起点夹在数据第一根上——不需要
+    #:   为它写一个"全部"的特例。
+    view_months: int
+
+
+#: 行情页「周期」的四个选项。★ **顺序就是下拉的顺序**，日线在最前面（默认）。
 #:
-#: ★ 值就是界面上的中文（和 `MODES` / `NAV_SECTIONS` 同一条规矩）：这个下拉的
-#:   选项列表**同时**是写进 `session_state[keys.MARKET_RANGE]` 的东西，改文案
-#:   等于改状态键里存的值。
+#: ★ `lookback_years` 是按**根数**定的，不是按通道上限定的：四种周期都想要
+#:   "默认视野约 60 根 + MA20 的 20 根预热"，折成日线就是 1 / 5 / 10 / 20 年。
 #:
-#: ★ 上界为什么是 3 年，不是"3 年是个整数"：回退链里**最短的那条通道**决定
-#:   能取多久，而它给的比要的短时**不报错**（见 `market.short_note`）。三条
-#:   通道的实测上限（`web_source.py` 顶部那张表）：
-#:
-#:   * 腾讯 A 股 —— 按日期取、会分页，多长都行；
-#:   * 新浪 —— `datalen` 一次最多 1023 根 ≈ 4 年（回退链最后一条）；
-#:   * 腾讯美股 —— 只有 640 根 ≈ **2.5 年**，超了直接返空（`usfqkline/get`）。
-#:
-#:   3 年 ≈ 732 个交易日：A 股和新浪都够，**美股那一格够不着**——所以选到 3 年
-#:   时道琼斯那张图会短一截。那一截不藏：`market.short_note` 会在图下面写明
-#:   图上第一根是哪天（措辞**不说成因**——"通道只能给 2.5 年"和"这只标的上市晚"
-#:   从 frame 上分不出来，和浏览页那条「数据缺口（成因未知）」同一个道理）。
-MARKET_RANGES: tuple[tuple[str, int], ...] = (
-    ("1 年", 1),
-    ("2 年", 2),
-    ("3 年", 3),
+#: ★ 于是后面三档**明知**超过回退链里那两条通道（`web_source.py` 顶部那张表）：
+#:   新浪一条最多 1023 根日线（≈4 年）、腾讯美股 640 根（≈2.5 年）。只有主通道
+#:   （腾讯 A 股，按日期分页，实测 20 年 = 4861 根）给得起。
+#:   ★ 超出**不等于**可以不说：够不着的那一截由 `market.short_note` 在图下面
+#:   写明图上第一根是哪天（措辞**不说成因**——"通道只能给 2.5 年"和"这只标的
+#:   上市晚"从 frame 上分不出来，和浏览页那条「数据缺口（成因未知）」同一个
+#:   道理）。实测：上证指数取 20 年拿到 4861 根，道琼斯取 3 年只剩 641 根。
+MARKET_PERIODS: tuple[MarketPeriod, ...] = (
+    MarketPeriod("日线", None, 1, 3),
+    MarketPeriod("周线", "W-FRI", 5, 15),
+    MarketPeriod("月线", "ME", 10, 63),
+    MarketPeriod("年线", "YE", 20, 240),
 )
 
-#: 默认选哪一档。★ 是 `MARKET_RANGES` 里的**一句话**，不是下标——下标会在
+#: 默认选哪个周期。★ 是 `MARKET_PERIODS` 里的 `label`，不是下标——下标会在
 #: 增删档位时静默指到别的档上。
-MARKET_RANGE_DEFAULT = "1 年"
+MARKET_PERIOD_DEFAULT = "日线"
 
 
 MARKET_PANELS: tuple[MarketPanel, ...] = (

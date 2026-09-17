@@ -31,7 +31,7 @@ from quant.data.sources.web_source import is_quote_code
 from quant.exceptions import DataError, NoDataError
 from quant.report.figures import MA_COLORS
 from quant.ui import market
-from quant.ui.presets import MARKET_FQT, MARKET_PANELS, MarketPanel
+from quant.ui.presets import MARKET_FQT, MARKET_PANELS, MarketPanel, MarketPeriod
 
 #: 最新一个"已收盘交易日"。**写死**，不取 `latest_closed_session()`——那会让
 #: 断言随运行日期变（跨一次长假就红一次，而且是假红）。
@@ -112,65 +112,235 @@ class TestTheWindow:
         assert (end - start).days == 365 > 250
 
 
-class TestTheFetchRange:
-    """「取数区间」那个下拉给的档位，以及每一档往回推多久。
+# --------------------------------------------------------------------------- 周期
 
-    ★ 页面上第一档写着「1 年」，所以默认那一档必须**恰好**是 `window()` 的
-      默认值——两处各写一个"1"，改一处忘另一处就会出现"打开时是 1 年、
-      下拉里显示的是 2 年"。
+
+class TestThePeriods:
+    """「周期」那个下拉：日 / 周 / 月 / 年，以及每一档往回取多久。
+
+    ★ 页面上第一档是「日线」，所以默认那一档必须**恰好**是 `window()` 的
+      默认值——两处各写一个"日线"，改一处忘另一处就会出现"打开时是日线、
+      下拉里显示的是周线"。
     """
 
-    def test_the_default_is_the_first_offered_range(self):
-        from quant.ui.presets import MARKET_RANGES, MARKET_RANGE_DEFAULT
+    def test_the_default_is_the_first_offered_period(self):
+        from quant.ui.presets import MARKET_PERIOD_DEFAULT, MARKET_PERIODS
 
-        assert MARKET_RANGES[0][0] == MARKET_RANGE_DEFAULT
-        assert MARKET_RANGES[0][1] == market.DEFAULT_LOOKBACK_YEARS
-        assert market.window(AS_OF) == market.window(AS_OF, market.DEFAULT_LOOKBACK_YEARS)
+        assert MARKET_PERIODS[0].label == MARKET_PERIOD_DEFAULT
+        assert market.DEFAULT_PERIOD is MARKET_PERIODS[0]
+        assert market.window(AS_OF) == market.window(AS_OF, market.DEFAULT_PERIOD)
 
-    def test_every_label_is_a_number_of_years(self):
-        """档位的值是**年数**（不是天数、不是下标）——`window` 直接拿它算。"""
-        from quant.ui.presets import MARKET_RANGES
+    def test_the_four_periods_are_what_the_dropdown_shows(self):
+        from quant.ui.presets import MARKET_PERIODS
 
-        assert MARKET_RANGES == (("1 年", 1), ("2 年", 2), ("3 年", 3))
-        for label, years in MARKET_RANGES:
-            start, end = market.window(AS_OF, years)
-            assert start == pd.Timestamp(AS_OF) - pd.DateOffset(years=years)
-            assert f"{years} 年" == label, "标签和值对不上就是在骗人"
+        assert [p.label for p in MARKET_PERIODS] == ["日线", "周线", "月线", "年线"]
+        assert [p.rule for p in MARKET_PERIODS] == [None, "W-FRI", "ME", "YE"]
+
+    def test_the_day_period_is_not_a_no_op_resample(self):
+        """★ 日线那一档的 `rule` 是 `None`，**不是** `"D"`。
+
+        写 `"D"` 也能跑，但那会多走一趟重采样、还会把 index 换成一张新的
+        （丢掉 `freq` 属性），而"日线不动"本来就是最简单也最该保持的样子。
+        """
+        from quant.ui.presets import MARKET_PERIODS
+
+        assert MARKET_PERIODS[0].rule is None
+        frame = _frame(n=5)
+        assert market.resample(frame, MARKET_PERIODS[0]) is frame
+
+    def test_the_month_and_year_rules_are_the_ones_pandas_3_still_wants(self):
+        """★ 必须是 `ME` / `YE`，**不是** `M` / `Y`。
+
+        `"M"` 在 pandas 3 里被 `FutureWarning` 换掉了（`"Y"` 同理）；这个仓库
+        的 `filterwarnings` 把 `quant` 自己发出的 FutureWarning 直接判成失败，
+        所以写成 `"M"` 会在某次跑测试时突然红——而它究竟什么时候红取决于
+        pandas 版本，不是取决于这段代码。这里直接把名字钉住，那就不用猜了。
+        """
+        from quant.ui.presets import MARKET_PERIODS
+
+        rules = {p.rule for p in MARKET_PERIODS}
+        assert "M" not in rules and "Y" not in rules, "pandas 3 里要用 ME / YE"
+        assert {"ME", "YE"} <= rules
 
     def test_it_asks_for_years_not_a_fixed_number_of_days(self):
-        """★ 2 年不是 730 天：跨过闰年时 `DateOffset` 会多给一天。
+        """★ 往回两年不是 730 天：跨过闰年时 `DateOffset` 会多给一天。
 
-        页面上写着「2 年」，那就得**真的是两年**。写成 730 天的话，从
-        2024-03-01 往回会落在 2022-03-02（少一天），而没人会去核这件事。
+        写成 730 天的话，从 2024-03-01 往回会落在 2022-03-02（少一天），
+        而没人会去核这件事——少给才是问题（少一段就是图上少一截，不报错）。
         """
-        start, _ = market.window("2024-03-01", 2)
+        two_years = MarketPeriod("两年", None, 2, 3)
+        start, _ = market.window("2024-03-01", two_years)
         assert start == pd.Timestamp("2022-03-01")
         assert start != pd.Timestamp("2024-03-01") - pd.Timedelta(days=730)
 
-    def test_the_longest_range_still_fits_the_shortest_channel(self):
-        """★ 最长的档位不能超过**回退链里最短的那条通道**能给的量。
+    def test_the_longer_the_period_the_further_back_it_looks(self):
+        """★ 周期越长取得越久——不然切到年线就只剩一根，切到周线是一大片。
 
-        三条通道里最短的是腾讯美股（`usfqkline/get`，只认根数、**上限 640 根**
-        ≈ 2.5 年，超了直接返空）——所以「3 年」在美股那一格是够不着的。够不着
-        不等于不能选（A 股那三格能取满），但**必须说得出话**：那条短路由
-        `market.short_note` 在图下面讲明白。这条断言钉的是另一头——新浪那条
-        兜底通道的 1023 根上限（≈4 年）：档位一旦开到 5 年，连 A 股都会静默
-        少一截，而那时候 page 上连一句话都没有。
+        这条钉的是"每个周期图上都有差不多的**根数**"：1 年日线 ≈ 244 根、
+        5 年周线 ≈ 260 根、10 年月线 ≈ 120 根。单调递增就够了，精确值
+        （`lookback_years`）是给人调的表。
         """
-        from quant.ui.presets import MARKET_RANGES
+        from quant.ui.presets import MARKET_PERIODS
 
-        #: 新浪 `datalen` 实测上限（`web_source.SinaTransport.max_rows`）。
-        sina_max_bars = 1023
-        #: 一个交易日历年大约多少根日线。偏大取值，宁可高估。
-        bars_per_year = 250
+        years = [p.lookback_years for p in MARKET_PERIODS]
+        assert years == sorted(years) and len(set(years)) == len(years)
+        for period in MARKET_PERIODS:
+            start, end = market.window(AS_OF, period)
+            assert start == pd.Timestamp(AS_OF) - pd.DateOffset(years=period.lookback_years)
 
-        longest = max(years for _, years in MARKET_RANGES)
-        assert longest * bars_per_year <= sina_max_bars, \
-            f"{longest} 年 ≈ {longest * bars_per_year} 根，超过新浪的 {sina_max_bars} 根"
+    def test_every_period_looks_back_far_enough_for_its_view_and_its_ma(self):
+        """★ 取得比看的**多一截**：默认视野之外还要够 MA20 的预热。
+
+        取得刚刚好（"我看到六十根，就取六十根"）的话，视野里能看到多少根、
+        均线开头就有多少根是空的——MA20 要 20 根预热。这条把"取多少"和
+        "看多少"**绑在一起**，而不是让两张表各写一个数、等着哪天对不上。
+
+        ★ 年线那一档**故意不在这个断言里**：它取到的是通道能给的上限（20 年
+          ≈ 20 根年线），20 根里再扣掉 20 根预热，MA20 就只剩一个点。这是
+          "通道只有这么多年"的直接后果，不是取值取错了——`short_note` 那边
+          也一样：够不着就说出来，不假装够得着。
+        """
+        from quant.ui.presets import MARKET_PERIODS
+
+        #: 一个交易日历年大约多少根日线 / 周线 / 月线。
+        per_year = {None: 244, "W-FRI": 52, "ME": 12}
+        for period in MARKET_PERIODS:
+            if period.rule not in per_year:
+                continue
+            have = period.lookback_years * per_year[period.rule]
+            view = {None: 61, "W-FRI": 65, "ME": 63}[period.rule]
+            # 最长的那根均线（`market.MA_WINDOWS` = 浏览页那张表）。
+            need = view + max(market.MA_WINDOWS)
+            assert have >= need, \
+                (f"{period.label}取 {have} 根，而看要 {view} + 预热 {max(market.MA_WINDOWS)}")
+
+    def test_the_year_period_asks_for_more_than_the_fallback_can_give(self):
+        """★ 年线那一档**明知**超过回退链里那两条通道，这是有意的。
+
+        `web_source.py` 顶部那张表：新浪一条最多 1023 根日线（≈4 年），腾讯
+        美股 640 根（≈2.5 年）。年线要"能画多久画多久"，所以它必然够不着
+        ——够不着**不等于不能说**：那一截由 `market.short_note` 在图下面讲
+        明白（实测：上证指数 20 年拿得到 4861 根，道琼斯 3 年就只剩 641 根）。
+        ★ 换句话说不许静默：这条断言存在的意义是"当初知道自己在超出"。
+        """
+        from quant.ui.presets import MARKET_PERIODS
+
+        year = next(p for p in MARKET_PERIODS if p.rule == "YE")
+        assert year.lookback_years * 244 > 1023
+
+    def test_an_unknown_period_is_an_error_not_a_fallback(self):
+        """★ 不认识的标签**抛**，不回退到日线。
+
+        回退的话会画出一张**频率不对**的图，而图上没有任何东西说明它不对
+        ——横轴还是那根横轴，蜡烛还是那么几根，看着完全正常。
+        """
+        with pytest.raises(ValueError, match="没有这个周期"):
+            market.period_of("季线")
+
+    def test_every_period_gets_a_comparable_number_of_bars(self):
+        """★ 四种周期打开时，图上的**密度**是接近的（都约 60 根）。
+
+        这是 `view_months` 那张表存在的理由：日线三个月、周线十五个月、
+        月线六十三个月，折成各自的根数差不多。★ 年线那一档故意给到超过任何
+        通道能提供的长度，于是它落到 `view_window` 的夹取上、变成"全部画出来"
+        ——不需要为它写一个"全部"的特例。
+        """
+        from quant.ui.presets import MARKET_PERIODS
+
+        #: 一个"三个月"里各有几根：日线 ≈ 61 个交易日、周线 ≈ 13 周、月线 = 3 个月。
+        #: ★ 日线那份是 `1 年 ≈ 244 根` 折算来的，三个都是粗略值——这条断言要的
+        #:   是"量级一致"，不是精确根数。
+        per_three_months = {None: 61, "W-FRI": 13, "ME": 3}
+        day_months = market.period_of("日线").view_months
+
+        for period in MARKET_PERIODS:
+            if period.rule == "YE":
+                assert period.view_months >= 12 * 20, "年线那一档该长到夹在数据第一根上"
+                continue
+            shown = per_three_months[period.rule] * (period.view_months / day_months)
+            assert 40 <= shown <= 80, f"{period.label} 打开时是 {shown:.0f} 根"
+
+
+class TestTheResampling:
+    """日线 → 该周期的 K 线。**本地合并**，不去调通道的周月线接口。"""
+
+    def test_the_bars_are_merged_the_usual_way(self):
+        """手算：周一到周三三根日线 → 一根周线。
+
+        开=第一根的开、高=最高的高、低=最低的低、收=最后一根的收、量=三天之和。
+        """
+        frame = pd.DataFrame(
+            {"open": [10.0, 11.0, 12.0], "high": [11.0, 12.0, 13.0],
+             "low": [9.0, 10.0, 11.0], "close": [10.5, 11.5, 12.5],
+             "volume": [100.0, 200.0, 300.0]},
+            index=pd.bdate_range("2026-09-14", periods=3),      # 周一到周三
+        )
+        bars = market.resample(frame, market.period_of("周线"))
+        assert len(bars) == 1
+        bar = bars.iloc[0]
+        assert (bar["open"], bar["high"], bar["low"], bar["close"]) == \
+            (10.0, 13.0, 9.0, 12.5)
+        assert bar["volume"] == 600.0
+
+    def test_a_week_with_no_trading_at_all_is_not_a_bar(self):
+        """★ 整周休市（春节）**不产生一根幽灵蜡烛**。
+
+        这是这个函数里最容易写错的一处：`sum()` 对"这一段一根 K 线都没有"
+        的 bin 返回的是 **0.0 而不是 NaN**（pandas 的 `min_count` 缺省是 0），
+        所以 `dropna(how="all")` 会看着 volume 非空、把这一行留下——图上于是
+        多出一根开高低收全是 NaN、成交量 0 的蜡烛，而那看起来就是一根
+        "跌到底"的蜡烛。判据只能是 `close`。
+        """
+        #: 2026-02-16 那一周整周休市（春节），前后各有行情。
+        index = pd.DatetimeIndex(["2026-02-09", "2026-02-10",
+                                  "2026-02-23", "2026-02-24"])
+        frame = pd.DataFrame(
+            {"open": [10.0, 11.0, 12.0, 13.0], "high": [11.0, 12.0, 13.0, 14.0],
+             "low": [9.0, 10.0, 11.0, 12.0], "close": [10.5, 11.5, 12.5, 13.5],
+             "volume": [100.0, 200.0, 300.0, 400.0]},
+            index=index,
+        )
+        bars = market.resample(frame, market.period_of("周线"))
+        assert len(bars) == 2, "休市那一周不该变成一根蜡烛"
+        assert bars["close"].notna().all()
+
+    def test_the_axis_takes_the_last_real_day_of_each_bar(self):
+        """★ 横轴刻度是**这一格里最后一根真实行情的那天**，不是区间的末尾。
+
+        两者在走完的周期上一样，但**最后一格不一样**：`W-FRI` / `ME` / `YE`
+        的标签是这一段区间的末尾，而当前这一周 / 月 / 年还没走完——标签会落在
+        **未来**（今天是周三，标签是这周五），图上于是出现一根画在"今天右边"
+        的蜡烛，横轴也白白多出一截。
+        """
+        frame = _frame(n=3, start="2026-09-14")          # 周一到周三
+        bars = market.resample(frame, market.period_of("周线"))
+        assert bars.index[0] == pd.Timestamp(frame.index[-1]) == pd.Timestamp("2026-09-16")
+        # 而 pandas 自己给的标签是那一周的周五，落在数据**后面**。
+        assert bars.index[0] != pd.Timestamp("2026-09-18")
+
+    def test_the_unfinished_bar_is_kept(self):
+        """★ 当前这一根**故意不剔除**：收盘价就是最新价、量是"至今为止"的和。
+
+        剔掉它 = 图上看不到今天，那比"最后一根的量看着小"糟得多。
+        """
+        frame = _frame(n=3, start="2026-09-14")
+        bars = market.resample(frame, market.period_of("年线"))
+        assert len(bars) == 1
+        assert bars["close"].iloc[-1] == frame["close"].iloc[-1]
+
+    def test_a_weekly_bar_never_holds_more_than_its_own_week(self):
+        """一周一根：五周的行情合出来就是五根，不是一根。"""
+        frame = _frame(n=25, start="2026-07-06")         # 五个完整自然周
+        assert len(market.resample(frame, market.period_of("周线"))) == 5
+        assert len(market.resample(frame, market.period_of("月线"))) == 2
 
 
 class TestTheDefaultView:
-    """打开时先显示哪一段。**取一年，先看三个月**——这是两件事，别合并。"""
+    """打开时先显示哪一段。**取多少 ≠ 先看多少**——这是两件事，别合并。
+
+    ★ 长度跟着**周期**走：日线三个月、周线十五个月、月线六十三个月，都是
+      约 60 根（见 `TestThePeriods.test_every_period_gets_a_comparable_number_of_bars`）。
+    """
 
     def test_it_shows_the_last_three_months(self):
         frame = _frame(n=200, start="2026-01-02")
@@ -179,6 +349,27 @@ class TestTheDefaultView:
         assert start == end - pd.DateOffset(months=3)
         assert (end - start).days < 365, \
             "默认视野必须比取到的区间窄，否则「缩放」没有东西可缩"
+
+    def test_the_length_follows_the_period(self):
+        """★ 换了周期，**打开时显示的那一段跟着换**。
+
+        不换的话：月线上"最近三个月"= 三根蜡烛，而年线上 = 一根——同一个
+        `DateOffset(months=3)` 在四种周期上是四种完全不同的东西。
+        ★ 年线那一档给到 20 年，比任何通道能提供的都长，于是它落到下面那条
+        "夹在数据第一根上"里、变成"全部画出来"——不需要为它写一个特例。
+        """
+        # ★ 这个 frame 得**比周线那一档（15 个月）还长**，否则起点一路夹到
+        #   第一根上，三种周期算出来是同一段——那样这条断言什么都测不出来。
+        frame = _frame(n=400, start="2024-01-02")
+        week = market.view_window(frame, market.period_of("周线"))
+        year = market.view_window(frame, market.period_of("年线"))
+
+        # 周线一屏是 15 个月，比日线那 3 个月**更早**开始——起点是往前推的，
+        # 不是往后挪的（写反了在图上看着是"周线只显示最近三个月"）。
+        assert week[0] == week[1] - pd.DateOffset(months=15)
+        assert week[0] < market.view_window(frame)[0], "周线的视野该比日线更长"
+        assert week[1] == year[1] == pd.Timestamp(frame.index[-1])
+        assert year[0] == pd.Timestamp(frame.index[0]), "年线该落到'全部画出来'那一条上"
 
     def test_it_counts_months_on_the_calendar_not_in_days(self):
         """★ 三个月**不是一个固定天数**。
@@ -331,6 +522,25 @@ class TestTheShortNote:
             _panel("国内指数"), "sh000001",
             pd.Timestamp("2026-09-16"), pd.Timestamp("2026-09-16"))
         assert on_time.ok and on_time.note is None
+
+    def test_it_is_judged_on_the_daily_bars_not_on_the_merged_ones(self):
+        """★ 判在**日线**上：合并成周 / 月 / 年线**之前**就得判完。
+
+        合并之后 frame 的第一根是"这一段区间的**末尾**"（周末 / 月末 / 年末），
+        拿它和起点比会平白多出几十天——年线上会冒出一句"图上的第一根比这段
+        区间的起点晚了三百多天——前面那一段是空的"，而前面一根都不缺。
+        ★ 这句话是**假的**，而且看起来完全像真的：它给的日期和天数都算得对，
+          只有那句结论不对。
+        """
+        frame = _frame(n=30, start="2026-09-16")
+        for label in ("周线", "月线", "年线"):
+            view = market.build(
+                _FakeSource({"sh000001": frame}), _panel("国内指数"), "sh000001",
+                pd.Timestamp("2026-09-16"), pd.Timestamp("2026-10-30"),
+                market.period_of(label))
+            assert view.ok
+            assert len(view.frame) >= 1, f"{label}该合并出至少一根"
+            assert view.note is None, f"{label}上冒出一句不该有的短窗口提示：{view.note}"
 
     def test_a_failed_panel_does_not_get_one(self):
         """取不到时那句是"为什么没画出来"，不是"图上的第一根是……"。"""

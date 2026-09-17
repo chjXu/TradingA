@@ -43,13 +43,13 @@ from streamlit.testing.v1 import AppTest   # noqa: E402
 import quant.ui.runner as runner            # noqa: E402
 from quant.exceptions import NoDataError    # noqa: E402
 from quant.report.figures import DOWN_COLOR, MA_COLORS, UP_COLOR   # noqa: E402
-from quant.ui import keys, widgets          # noqa: E402
+from quant.ui import keys, market, widgets   # noqa: E402
 from quant.ui.market import MA_WINDOWS      # noqa: E402
 from quant.ui.presets import (              # noqa: E402
     MARKET_FQT,
     MARKET_PANELS,
-    MARKET_RANGE_DEFAULT,
-    MARKET_RANGES,
+    MARKET_PERIOD_DEFAULT,
+    MARKET_PERIODS,
     NAV_DEFAULT,
     NAV_SECTIONS,
 )
@@ -390,27 +390,33 @@ class TestTheMarketPage:
             assert [int(np.isnan(_plain_array(t["y"])).sum()) for t in mas] == \
                 [w - 1 for w in MA_WINDOWS]
 
-    def test_the_fetch_range_is_one_page_level_dropdown(self, offline):
-        """★ 「取数区间」是**页级**的一个下拉，不是每格一个。
+    def test_the_period_is_one_page_level_dropdown(self, offline):
+        """★ 「周期」是**页级**的一个下拉，不是每格一个。
 
-        每格一个就是八个控件挤四格，而且"这格看三年、那格看一年"会让四张图
+        每格一个就是八个控件挤四格，而且"这格看年线、那格看日线"会让四张图
         没法对比——并排比正是这一页的全部意义。
 
-        ★ 它的标签**要显**（"取数区间"）：页级控件上面没有别的东西说明自己
-          是干什么的——和四个区域下拉那边**相反**（那四个的 label 是收起的）。
+        ★ 它的标签**要显**（"周期"）：页级控件上面没有别的东西说明自己是
+          干什么的——和四个区域下拉那边**相反**（那四个的 label 是收起的）。
+
+        ★ 页面上**没有**「取数区间」这种控件：取多少由周期自己决定。这条
+          断言是反着写的——多一个"取数区间"下拉会让它红。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        boxes = [s for s in at.selectbox if s.key == keys.MARKET_RANGE]
-        assert len(boxes) == 1, "取数区间只该有一个（页级）"
-        assert boxes[0].label == "取数区间"
-        assert boxes[0].value == MARKET_RANGE_DEFAULT
-        assert list(boxes[0].options) == [label for label, _ in MARKET_RANGES]
+        boxes = [s for s in at.selectbox if s.key == keys.MARKET_PERIOD]
+        assert len(boxes) == 1, "周期只该有一个（页级）"
+        assert boxes[0].label == "周期"
+        assert boxes[0].value == MARKET_PERIOD_DEFAULT
+        assert list(boxes[0].options) == [p.label for p in MARKET_PERIODS]
         assert boxes[0].proto.label_visibility.value != LabelVisibility.COLLAPSED
 
-    def test_switching_the_range_asks_for_a_longer_window(self, offline):
-        """★ 换了区间，**问出去的取数窗口真的跟着变**。
+        labels = {s.label for s in at.selectbox}
+        assert "取数区间" not in labels, "取多少由周期决定，不该再有第二个下拉"
+
+    def test_switching_the_period_asks_for_a_longer_window(self, offline):
+        """★ 换了周期，**问出去的取数窗口真的跟着变**。
 
         断的是"起点变了"，不是"图上多了一截"：后者要真数据，而真数据里
         "多了一截"和"那只标的就这么多"从图上分不出来。
@@ -426,15 +432,44 @@ class TestTheMarketPage:
         old_start = next(iter({start for _, start, _ in first}))
 
         seen = len(offline.windows)
-        box = next(s for s in at.selectbox if s.key == keys.MARKET_RANGE)
-        box.set_value("3 年").run()
+        box = next(s for s in at.selectbox if s.key == keys.MARKET_PERIOD)
+        box.set_value("周线").run()
 
         asked = offline.windows[seen:]
         assert asked, "改了下拉之后一次数都没取——窗口算在下拉前面了？"
+        weekly = market.period_of("周线")
         for _, start, end in asked:
-            assert start == pd.Timestamp(end) - pd.DateOffset(years=3)
+            assert start == pd.Timestamp(end) - pd.DateOffset(years=weekly.lookback_years)
         assert pd.Timestamp(old_start) - pd.Timestamp(asked[0][1]) > \
-            pd.Timedelta(days=600), "起点只挪了一点点，那不像换了两年"
+            pd.Timedelta(days=1000), "起点只挪了一点点，那不像换了周期"
+
+    def test_switching_the_period_merges_the_bars_on_screen(self, offline):
+        """★ 换成周线之后，图上真的**变成周线**了。
+
+        两条一起钉：蜡烛少了一大截（合并生效），而且**均线跟着重算**（窗口数
+        的是"根数"，所以周线上的 MA5 是 5 周）。只钉"变短了"是不够的——把
+        蜡烛砍掉一半但不重算均线，图上看着也"变了"，但那根 MA5 是骗人的。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        def bars_and_ma():
+            chart = at.get("plotly_chart")[0]
+            traces = json.loads(chart.proto.spec)["data"]
+            return (len(_plain_array(traces[0]["close"])),
+                    [len(_plain_array(t["y"])) for t in traces[1:-1]])
+
+        daily_bars, daily_ma = bars_and_ma()
+
+        box = next(s for s in at.selectbox if s.key == keys.MARKET_PERIOD)
+        box.set_value("周线").run()
+
+        weekly_bars, weekly_ma = bars_and_ma()
+        assert weekly_bars < daily_bars, "换成周线之后蜡烛没有变少"
+        assert weekly_ma == [weekly_bars] * len(MA_WINDOWS), \
+            "均线和蜡烛不一样长——均线是在日线上算的？"
+        # 日线 200 根 → 周线约 40 根（假数据是 200 个交易日）。
+        assert 30 <= weekly_bars <= 45, f"周线该是 40 来根，实际 {weekly_bars}"
 
     def test_the_chart_opens_on_the_last_three_months(self, offline):
         """默认视野：最近三个月。
@@ -458,7 +493,7 @@ class TestTheMarketPage:
             assert (end - start).days < 120, "默认视野不该接近一年"
 
     def test_every_panel_has_its_own_selectbox(self, offline):
-        """★ 四格各一个下拉，**外加页级那一个**（取数区间）。
+        """★ 四格各一个下拉，**外加页级那一个**（周期）。
 
         所以这里按前缀过滤，不是列表全等：全等的话，页面上任何地方多一个
         selectbox 都会让这条红，而它想说的只是"四格各有一个、各自停在自己
@@ -494,7 +529,7 @@ class TestTheMarketPage:
 
         两行同宽是这件事的全部实现方式，所以这里连"带标题的列 = 四个框"一起钉：
         哪一行的列数改了，标题就会错到别的框头上。
-        （页面上还有第三行列——抬头下面那行「取数区间」——它不带边框也不带
+        （页面上还有第三行列——抬头下面那行「周期」——它不带边框也不带
         标题，所以这里按"有没有标题"挑，见下。）
         """
         at = _app().run()
@@ -510,7 +545,7 @@ class TestTheMarketPage:
                     if type(child).__name__ == "Markdown"
                     and str(child.value).startswith("#### ")]
 
-        # ★ 不带边框的列**不止四列**：抬头下面那行「取数区间」也是
+        # ★ 不带边框的列**不止四列**：抬头下面那行「周期」也是
         #   （`app._market_page` 铺的 `st.columns([1, 2])`）。所以这里数的是
         #   **带标题的那些列**——"所有无边框列都恰好一个标题"这句话现在
         #   已经不成立了，而它从来不是这条测试想说的东西。
@@ -526,8 +561,8 @@ class TestTheMarketPage:
         标签是 `collapsed` 而不是删掉：删了就只剩一个读屏软件念不出来的
         控件。所以这条断言的是**看不见**，不是"没有 label"。
 
-        ★ 页级那个「取数区间」**相反**：它上面没有别的东西说明自己是干什么的，
-          所以它那一格不在这个名单里（见 `widgets.market_range`）。
+        ★ 页级那个「周期」**相反**：它上面没有别的东西说明自己是干什么的，
+          所以它那一格不在这个名单里（见 `widgets.market_period`）。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()

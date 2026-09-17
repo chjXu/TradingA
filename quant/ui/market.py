@@ -17,6 +17,19 @@
 是同一个 `close.rolling(w).mean()`，配色用 `report.figures.MA_COLORS`（同一张
 表）。不另立一份的理由和红涨绿跌那两个色号一样——同一根 MA5 在两个页面得是
 同一个颜色、同一条线，不然用户来回看会以为有一张画错了。
+
+## 周期（日 / 周 / 月 / 年）
+
+★ **四种周期都是同一份日线在本地合并出来的**（`resample`），不是去调通道的
+周 / 月线接口——那几条端点在这台机器上从没实测过（"不写没验证的代码"），
+而本地合并还白送一个年线：没有任何通道提供它。
+
+★ 于是取数路径只有一条，**缓存也只有一份**：`get_bars` 永远按日线取，换周期
+不产生新的缓存条目，只是把同一份日线换个方式合并。
+
+★ 界面上的「周期」是**页级**的一个下拉（四个区域共用），"取多少历史"由周期
+自己决定（`MarketPeriod.lookback_years`）——图上能看多少根才是用户关心的，
+"取多少根日线"是实现细节，不该再要用户调第二个互相牵扯的下拉。
 """
 
 from __future__ import annotations
@@ -28,35 +41,40 @@ import pandas as pd
 from ..data.base import DataSource
 from ..exceptions import QuantError
 from .browse import MA_WINDOWS
-from .presets import MARKET_FQT, MarketPanel
+from .presets import MARKET_FQT, MARKET_PERIODS, MARKET_PERIOD_DEFAULT, MarketPanel, MarketPeriod
 
 __all__ = [
-    "DEFAULT_LOOKBACK_YEARS",
-    "DEFAULT_VIEW_MONTHS",
     "MA_WINDOWS",
     "PanelView",
     "build",
     "moving_averages",
+    "period_of",
+    "resample",
     "short_note",
     "view_window",
     "window",
 ]
 
-#: 默认往回取多少**年**（页面上那个「取数区间」下拉的默认档）。
-#:
-#: ★ 这是**取多少**，不是**先看多少**——后者是 `DEFAULT_VIEW_MONTHS`。
-#:   两个值分工不同，别合并：只取三个月的话，图上"缩小"就没有东西可缩。
-#:
-#: ★ 以前这里是写死的 365 **天**，页面的 docstring 里写着"要调再把它提出来"
-#:   ——现在提出来了（`presets.MARKET_RANGES` + `keys.MARKET_RANGE`），单位也
-#:   跟着从"天"变成"年"，理由见 `window`。
-DEFAULT_LOOKBACK_YEARS = 1
 
-#: 每个区域**打开时先显示**多久（月）。图上可以缩放 / 拖动，这一段只是初始视野。
-DEFAULT_VIEW_MONTHS = 3
+def period_of(label: str) -> MarketPeriod:
+    """界面标签 → `MarketPeriod`。默认周期也是这么来的。
+
+    ★ 找不到就**抛**，不回退到日线：错配的周期会画出一张**频率不对**的图，
+      而图上没有任何东西说明它不对——横轴还是那根横轴，蜡烛还是那么几根，
+      看着完全正常。这一页里所有"看着正常但其实错了"的失败都当异常处理。
+    """
+    for period in MARKET_PERIODS:
+        if period.label == label:
+            return period
+    raise ValueError(f"没有这个周期：{label!r}")
 
 
-def window(as_of, years: int = DEFAULT_LOOKBACK_YEARS) -> tuple[pd.Timestamp, pd.Timestamp]:
+#: 默认那个周期（下拉的第一档）。★ 从 `MARKET_PERIOD_DEFAULT` 查出来，
+#: 不是 `MARKET_PERIODS[0]` ——"第一档"和"默认档"是两件事，虽然现在重合。
+DEFAULT_PERIOD = period_of(MARKET_PERIOD_DEFAULT)
+
+
+def window(as_of, period: MarketPeriod = DEFAULT_PERIOD) -> tuple[pd.Timestamp, pd.Timestamp]:
     """`as_of` → `(起始, 结束)`，两个都是归一化到零点的 `Timestamp`。
 
     ★ 按**自然日**往回推，不按"250 个交易日"：后者要一份交易日历，而日历
@@ -70,20 +88,67 @@ def window(as_of, years: int = DEFAULT_LOOKBACK_YEARS) -> tuple[pd.Timestamp, pd
     实测差别：`window("2024-03-01")` 是 2023-03-01（DateOffset）不是
     2023-03-02（往回 365 天）——**多给一天**，方向是安全的。
 
-    ★ `years` 由调用方给（页面上那个下拉），`end` 也由调用方给
-    （`data.calendar.latest_closed_session()`），不在这里取"今天"：那样这个
-    函数就没法测了——它会随运行日期变。
+    ★ **取多长由周期决定，不由用户另外选**（`period.lookback_years`）：图上
+      能看多少根是用户真正关心的，而"取多少根日线"只是它的实现细节——
+      要用户同时调两个互相牵扯的下拉，是把这个细节推给了用户。
+      ★ 取回来的**永远是日线**（`build` 里那句 `get_bars` 不传 freq），合并
+      发生在本地（`resample`）；所以同一个标的在不同周期下命中**同一份缓存**。
+
+    ★ `end` 由调用方给（`data.calendar.latest_closed_session()`），不在这里取
+    "今天"：那样这个函数就没法测了——它会随运行日期变。
     """
     end = pd.Timestamp(as_of).normalize()
-    return end - pd.DateOffset(years=years), end
+    return end - pd.DateOffset(years=period.lookback_years), end
 
 
-def view_window(frame) -> tuple[pd.Timestamp, pd.Timestamp]:
+#: 合并 K 线用的聚合：开=第一根、高=最高、低=最低、收=最后一根、量=求和。
+_BAR_AGG = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+
+
+def resample(frame: pd.DataFrame, period: MarketPeriod = DEFAULT_PERIOD) -> pd.DataFrame:
+    """日线 → 该周期的 K 线（`period.rule` 是 pandas 的重采样规则）。
+
+    ★ 日线那一档 `rule is None`，**原样返回**（不是"按日重采样一遍"——那会
+      多走一趟、还会把 index 的 freq 属性改掉）。
+
+    ★ **空 bin 必须扔掉，而且判据只能是 `close`**：`sum()` 对"这一段一根
+      K 线都没有"的 bin 返回的是 **0.0 而不是 NaN**（pandas 的 `min_count`
+      缺省是 0），所以 `dropna(how="all")` 会看着 volume 非空、把这一行留下
+      ——图上于是多出一根开高低收全是 NaN、成交量 0 的**幽灵蜡烛**。春节
+      整周休市就会这样，而幽灵蜡烛看起来就是一根"跌到底"的蜡烛。
+      ★ 判 `close` 是安全的：它和 open / high / low 来自同一批行，一起是 NaN
+      一起有值。
+
+    ★ 最后一根**故意不剔除**：本周 / 本月 / 今年还没走完，那根 K 线的收盘价
+      就是最新价、成交量是"至今为止"的和。剔掉它 = 图上看不到今天，那比
+      "最后一根的量看着小"糟得多。
+
+    ★ 横轴的刻度**不用 pandas 给的 bin 标签，改成"这一格里最后一根真实行情
+      的那天"**。两者在完整的周期上一样，但**最后一格不一样**：`W-FRI` /
+      `ME` / `YE` 的标签是这一段区间的**末尾**，而当前这一周 / 月 / 年还没走完
+      ——那一格的标签会落在**未来**（今天是周三，标签是这周五），图上于是
+      出现一根画在"今天右边"的蜡烛，横轴也白白多出一截。取最后一根真实
+      行情的日期就没有这个问题，而且"这一根是到哪天的"本来就是读 K 线时
+      要知道的事。
+    """
+    if period.rule is None:
+        return frame
+    bars = frame.resample(period.rule).agg(_BAR_AGG)
+    last_day = frame.index.to_series().resample(period.rule).last()
+    bars.index = last_day.reindex(bars.index)
+    return bars.dropna(subset=["close"])
+
+
+def view_window(frame, period: MarketPeriod = DEFAULT_PERIOD) -> tuple[pd.Timestamp, pd.Timestamp]:
     """一帧 K 线 → 图上**打开时**显示的那一段 `(起始, 结束)`。
 
     ★ 用 `DateOffset(months=...)` 而不是"90 天"：页面上写着"最近 3 个月"，
       而三个月不是一个固定天数（7 月 31 天、2 月 28 天），写成 90 天就是一句
       和事实对不上的话——这种偏差没人会去核，但它是错的。
+
+    ★ 长度跟着周期走（`period.view_months`），所以四种周期打开时的**密度**
+      是接近的（都约 60 根）。★ 年线那一档故意长到超过任何通道能给的长度，
+      于是它落到下面那条夹取上、变成"全部画出来"——不需要为它写特例。
 
     ★ 起点**夹在数据自己的第一根上**：刚上市的标的只有几周行情，不夹的话
       图左边会空出一大块，看着像"这段时间没行情"（`build` 专门为空 frame
@@ -97,7 +162,7 @@ def view_window(frame) -> tuple[pd.Timestamp, pd.Timestamp]:
 
     first = pd.Timestamp(frame.index[0]).normalize()
     last = pd.Timestamp(frame.index[-1]).normalize()
-    return max(last - pd.DateOffset(months=DEFAULT_VIEW_MONTHS), first), last
+    return max(last - pd.DateOffset(months=period.view_months), first), last
 
 
 def moving_averages(frame, windows: tuple[int, ...] = MA_WINDOWS) -> dict[int, pd.Series]:
@@ -132,10 +197,15 @@ _FIRST_BAR_GRACE = 15
 def short_note(frame, start) -> str | None:
     """图**左边少的那一截**：第一根比区间起点晚得离谱时，用一句话说明白。
 
-    ★ 为什么必须有这条：区间成了控件之后，"选 3 年"对**美股指数**那一格是
-      够不着的——`usfqkline/get` 只认根数、上限 640 根 ≈ 2.5 年（`web_source.py`
-      顶部那张表）。通道给的比要的短时**不抛异常**，于是图上会静静地短一截，
-      而"少一段不报错"正是这一页最不能接受的那种失败。
+    ★ 为什么必须有这条：周期决定取多久之后，**年线**（往回取 20 年）对
+      **美股指数**那一格是够不着的——`usfqkline/get` 只认根数、上限 640 根
+      ≈ 2.5 年（`web_source.py` 顶部那张表）。通道给的比要的短时**不抛异常**，
+      于是图上会静静地短一截，而"少一段不报错"正是这一页最不能接受的那种失败。
+
+    ★ 判的是**日线**：调用方（`build`）要在合并成周 / 月 / 年线**之前**调它。
+      合并之后 frame 的第一根是"这一段区间的末尾"（周末 / 月末 / 年末），拿它
+      和起点比会平白多出几十天——年线上会冒出一句"前面那一段是空的"，而前面
+      一根都不缺。
 
     ★ 措辞**不说成因**。判据只有"frame 的第一根比要我取的第一天晚"，而成因
       至少三种：通道只能给这么久 / 这只标的上市晚 / 那一段真的没有行情。
@@ -165,7 +235,11 @@ class PanelView:
     panel: MarketPanel
     code: str
     name: str
-    #: 取到的 K 线。失败时是 `None`。
+    #: 这张图是哪个周期。★ **必须带着**：`views._market_chart` 要用它算默认
+    #:   视野（`view_window` 的长度跟着周期走），而画图那一层不该再去猜
+    #:   "这帧数据是日线还是年线"——重采样之后从 frame 上是看不出来的。
+    period: MarketPeriod
+    #: 取到的 K 线（**已经合并成 `period` 那个周期**）。失败时是 `None`。
     frame: pd.DataFrame | None
     #: 一句话说明为什么没画出来。成功时是 `None`。
     error: str | None
@@ -182,7 +256,8 @@ class PanelView:
         return self.frame is not None
 
 
-def build(source: DataSource, panel: MarketPanel, code: str, start, end) -> PanelView:
+def build(source: DataSource, panel: MarketPanel, code: str, start, end,
+          period: MarketPeriod = DEFAULT_PERIOD) -> PanelView:
     """取一个区域的那只标的。
 
     ★ **不抛异常**：四个区域是并排画的，其中一个取不到不该把另外三个也带走。
@@ -198,17 +273,24 @@ def build(source: DataSource, panel: MarketPanel, code: str, start, end) -> Pane
     """
     name = dict(panel.choices).get(code, code)
     try:
+        # ★ 不传 `freq`：**永远按日线取，合并放在本地**（`resample`）。通道那些
+        #   周 / 月线端点在这台机器上从没实测过，而缓存本来就是按 freq 分区的
+        #   ——在这里传 freq 会让同一个标的的日线和周线落成两份缓存。
         frame = source.get_bars(code, start, end, fqt=MARKET_FQT)
     except (QuantError, ValueError) as exc:
-        return PanelView(panel, code, name, None, _say(exc, code, start, end))
+        return PanelView(panel, code, name, period, None, _say(exc, code, start, end))
 
     if frame is None or len(frame) == 0:
         # 通道没抛但给了空表：**不能说成"取到了"**——那样图上是一片空白，
         # 而空白和"这只标的歇了半年"在屏幕上是同一个样子。
-        return PanelView(panel, code, name, None,
+        return PanelView(panel, code, name, period, None,
                          f"{code} 在 {start:%Y-%m-%d}~{end:%Y-%m-%d} 一根 K 线都没有。")
 
-    return PanelView(panel, code, name, frame, None, short_note(frame, start))
+    # ★ 这句话判的是**日线**，必须赶在合并**之前**算：合并之后第一根的时间戳
+    #   是"这段区间的末尾"（周末 / 月末 / 年末），拿它和起点比会凭空多出几十天
+    #   ——年线上更是会平白冒出一句"前面那一段是空的"，而前面其实一根不缺。
+    note = short_note(frame, start)
+    return PanelView(panel, code, name, period, resample(frame, period), None, note)
 
 
 def _say(exc: Exception, code: str, start, end) -> str:

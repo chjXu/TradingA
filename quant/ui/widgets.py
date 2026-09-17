@@ -24,14 +24,14 @@ from typing import Any, Sequence
 
 import streamlit as st
 
-from . import keys, runner, sweep
+from . import keys, market, runner, sweep
 from .presets import (
     COST_PRESETS,
     DEFAULT_BENCHMARK,
     DEFAULT_START,
     FILL_MODES,
-    MARKET_RANGE_DEFAULT,
-    MARKET_RANGES,
+    MARKET_PERIOD_DEFAULT,
+    MARKET_PERIODS,
     MODE_BROWSE,
     MODE_SINGLE,
     MODE_SWEEP,
@@ -40,6 +40,7 @@ from .presets import (
     NAV_SECTIONS,
     REAL_CODE_PRESETS,
     MarketPanel,
+    MarketPeriod,
     describe_instrument,
 )
 from .schema import (
@@ -434,30 +435,31 @@ def market_select(panel: MarketPanel) -> str:
     )
 
 
-def market_range() -> int:
-    """行情页的「取数区间」下拉。返回**年数**。
+def market_period() -> MarketPeriod:
+    """行情页的「周期」下拉（日线 / 周线 / 月线 / 年线）。返回**周期对象**。
 
-    ★ 这是**页级**控件，四个区域共用一档（`presets.MARKET_RANGES`）：一格里
-      再塞一个区间下拉就是八个控件挤在四格里，而且"这一格看三年、那一格看一年"
+    ★ 这是**页级**控件，四个区域共用一档（`presets.MARKET_PERIODS`）：一格里
+      再塞一个周期下拉就是八个控件挤在四格里，而且"这一格看年线、那一格看日线"
       只会让四张图没法对比——这一页的全部意义就是并排比。
 
-    ★ 标签**要显**（"取数区间"）：和上面那个区域下拉**相反**。那边的标签可以
+    ★ 标签**要显**（"周期"）：和上面那个区域下拉**相反**。那边的标签可以
       收起来是因为每格上方已经有一行区域标题替它说话，这里没有别的东西说明
       这个控件是干什么的。
 
-    ★ `session_state` 里存的是**标签**（"3 年"），和 `MODES` / `NAV_SECTIONS`
-      同一条规矩——所以返回给调用方的是**年数**，翻译只在这一处做：`views`
-      和 `market` 拿到的直接是能算的数，不必各自再解析一遍中文。
+    ★ `session_state` 里存的是**标签**（"周线"），和 `MODES` / `NAV_SECTIONS`
+      同一条规矩——所以返回给调用方的是**周期对象**，翻译只在这一处做：
+      `market` 拿到的是能直接用的东西（`window` / `resample` / `view_window`
+      都要它），不必各自再解析一遍中文。
     """
-    labels = [label for label, _ in MARKET_RANGES]
-    index = labels.index(MARKET_RANGE_DEFAULT)
+    labels = [period.label for period in MARKET_PERIODS]
+    index = labels.index(MARKET_PERIOD_DEFAULT)
     choice = st.selectbox(
-        "取数区间", labels,
-        key=keys.MARKET_RANGE,
+        "周期", labels,
+        key=keys.MARKET_PERIOD,
         width="stretch",
-        **_initial_index(keys.MARKET_RANGE, index),
+        **_initial_index(keys.MARKET_PERIOD, index),
     )
-    return dict(MARKET_RANGES)[choice]
+    return market.period_of(choice)
 
 
 def render_sidebar() -> str:

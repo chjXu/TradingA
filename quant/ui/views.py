@@ -680,18 +680,27 @@ def render_market_quote(view: "market.PanelView") -> None:
 
 
 def render_market_ma(view: "market.PanelView") -> None:
-    """一格顶上第二行：各条均线**最后一根**上的读数。
+    """一格顶上第二行：各条均线**最后一根**上的读数，带方向箭头。
 
-    ★ 颜色是 `MA_COLORS[w]` **直接下标**，和图上那三条线同一个来源——两处
+    ★ 颜色是 `MA_COLORS[w]` **直接下标**，和图上那五条线同一个来源——两处
       各写一份色号的话，同一个 MA5 在图例里一个蓝、在读数里另一个蓝。
       找不到颜色会当场 `KeyError`：那是"加了窗口没补颜色"，正该响。
+      ★ **箭头和数值同一个颜色**（东财那一页就是这样）：它是这一格读数的
+      一部分，不是另一个东西，另给一个灰会让 `MA60 3,9xx↓` 看着像两截。
 
     ★ 值取**最后一根**（和报价行同一个口径）。跟着十字光标走的那种读数
       是另一件事，这一页还没有光标（README 的「还没做」里记着）。
+
+    ★ 五格**在窄框里会自己折行**（`.q-ma` 上那条 `flex-wrap`，见 `app._CSS`）。
+      东财那一页是两行（5/10/20 一行、30/60 一行）——那是**手机屏幕窄的
+      结果**，不是排版设计：这里四格并排时框有多宽取决于窗口，框够宽就
+      一行排完。★ 别为了让它在宽屏上也是两行去写死换行：那一行高度是从
+      K 线上抠的。
     """
     cells = "".join(
-        f'<span style="color:{MA_COLORS[window]}">MA{window} {text}</span>'
-        for window, text in market.ma_readout(view.frame)
+        f'<span style="color:{MA_COLORS[point.window]}">'
+        f"{point.label} {point.text}{point.arrow}</span>"
+        for point in market.ma_readout(view.frame)
     )
     st.markdown(f'<div class="q-ma">{cells}</div>', unsafe_allow_html=True)
 
@@ -745,6 +754,16 @@ _MARKET_CHART_HEIGHT = 340
 #: 0.22 大约是一格 75px——分得清放量缩量，又不至于抢走 K 线的地方。
 _MARKET_VOLUME_SHARE = 0.22
 
+#: 行情页横轴上那排日期的写法。★ **只在这一处用**（`_market_chart` 的 x）：
+#: 分类轴的刻度标签就是类别名本身，所以这个格式直接决定了底下印什么。
+#: 不带分隔符是照东方财富那一页——半屏宽的一格里并排 4 个日期，`2026-09-17`
+#: 那两横占掉的地方是从 K 线上抠出来的。页面别处（图下面的 `short_note`、
+#: 浏览页的区间标题）仍写 `2026-09-17`，那里是整句话，不差这两个字符。
+#: ★ 日期**唯一**是这条的隐含前提：`%Y%m%d` 一天一个串，重复的话分类轴会把
+#:   两根蜡烛合并成一个类别。日 / 周 / 月 / 年四档取的都是"那一格最后一根
+#:   真实行情那天"（`market.resample`），所以天然唯一。
+_MARKET_DATE_FORMAT = "%Y%m%d"
+
 
 def _market_chart(view: "market.PanelView"):
     """`PanelView` → 一张**可缩放、可拖动**的 plotly K 线，下面挂成交量。
@@ -762,9 +781,14 @@ def _market_chart(view: "market.PanelView"):
       在图上是同一个宽度。这一页问的是"它长什么样"，时间跨度由四个周期的
       选择表达（日 / 周 / 月 / 年各是一格一天 / 一周 / 一月 / 一年）；
       要判"哪一段有缺口"是**浏览页**的事，它那边的位置轴上缺口看得见。
-      ★ x 传的是 **`%Y-%m-%d` 字符串**，不是 `DatetimeIndex`：分类轴的刻度
-      标签就是类别名本身，直接传时间戳的话标签会是
-      `2026-09-16T00:00:00.000000000` 那种一长串。
+      ★ x 传的是 **`%Y%m%d` 字符串**（`_MARKET_DATE_FORMAT`），不是
+      `DatetimeIndex`：分类轴的刻度标签就是类别名本身，直接传时间戳的话标签
+      会是 `2026-09-16T00:00:00.000000000` 那种一长串。
+      ★ 格式是 **`20260917` 这样不带分隔符**的（东方财富那一页的写法）。四个
+      日期并排在**半屏宽**的一格里，10 个字符的 `2026-09-17` 比 8 个字符的
+      多占两成宽度——而这一排的每个字符都在跟 K 线抢地方。
+      ★ 这个格式**只在这里用**：页面别处（图下面的 `short_note`、浏览页）
+      仍然写 `2026-09-17`，那里是给人读的整句，不差这两个字符。
       ★ 合并成周 / 月 / 年线之后这一点照旧：一格还是那个周期的**最后一根
       真实行情**那天（`market.resample`），缩放和拖动都是同一套。
 
@@ -809,7 +833,7 @@ def _market_chart(view: "market.PanelView"):
     assert len(frame) > 0
     # ★ 三条 trace **共用同一个 x**：分类轴的类别表是按"出现的先后"收集的，
     #   三条给不同的写法（时间戳 / 字符串）就会编出两份类别表，画出来错位。
-    x = frame.index.strftime("%Y-%m-%d")
+    x = frame.index.strftime(_MARKET_DATE_FORMAT)
 
     volume_colors = [UP_COLOR if up else DOWN_COLOR
                      for up in (frame["close"] >= frame["open"])]

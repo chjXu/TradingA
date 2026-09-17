@@ -184,7 +184,10 @@ _CSS = """
        已经在画图那一层用了，抄进这里就是第二个要同步的地方。所以那两行是带着
        `style="color:…"` 的内联色渲染出来的。
      ★ 行距压到 0.85：两行读数紧挨着，和上面的控件、下面的图都拉开一点，
-       不然四格里每一格都像三段不相干的东西堆在一起。 */
+       不然四格里每一格都像三段不相干的东西堆在一起。
+     ★ 均线那一行的**折行间距**（`row-gap`）比行内的（0.6rem）小得多，
+       但**不能是 0**：那条均线读数现在是五格（`MA_WINDOWS`），窄框里会
+       折成两行，行内间距是 0 的话上下两排数字会贴成一块。 */
   .q-quote, .q-ma {
     display: flex; flex-wrap: wrap; align-items: baseline;
     gap: 0.15rem 0.6rem;
@@ -194,7 +197,7 @@ _CSS = """
   .q-quote .q-price { font-size: 1.22rem; font-weight: 600; }
   .q-quote .q-change { font-size: 0.95rem; font-weight: 600; }
   .q-quote .q-ohl { font-size: 0.78rem; color: #5b6673; }
-  .q-ma { font-size: 0.78rem; margin-top: -0.15rem; }
+  .q-ma { font-size: 0.78rem; margin-top: -0.15rem; row-gap: 0.3rem; }
 </style>
 """.replace("__APP_ICON__", _APP_ICON)
 

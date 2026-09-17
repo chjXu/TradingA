@@ -595,16 +595,34 @@ class TestTheQuoteFollowsThePeriod:
             "涨跌幅的分母是**上一根周线**的收盘，不是上一根日线"
 
 
+def _texts(readout) -> dict[int, str]:
+    """读数 → `窗口: 文本`。断言的写法比 `MaPoint` 那一长串好读。"""
+    return {point.window: point.text for point in readout}
+
+
 class TestTheMaReadout:
     """每格顶上第二行：各条均线**最后一根**上的读数。"""
 
     def test_it_reads_the_last_bar_of_every_window(self):
         frame = _frame(n=10, start="2026-09-01")
-        readout = dict(market.ma_readout(frame))
+        readout = _texts(market.ma_readout(frame))
         assert list(readout) == list(market.MA_WINDOWS)
         # `_frame` 的收盘是 linspace(100,130,10)+0.5 → MA5 就是最后五根的均值。
         assert readout[5] == market._price(frame["close"].iloc[-5:].mean())
-        assert readout[20] == "—", "窗口比行情长时是「—」，不是 0"
+        assert readout[20] == "—", "窗口比 frame 长时是「—」，不是 0"
+
+    def test_every_window_gets_a_point_in_window_order(self):
+        """★ 五条一条都不能少、顺序就是 `MA_WINDOWS` 的顺序。
+
+        `MA_COLORS` 的键、图例里的名字、这排读数三处的次序是同一份——
+        顺序错开的话，`MA30` 那格会印成 MA60 的值，而两串数字长得一样像。
+        """
+        frame = _frame(n=70, start="2026-01-05")
+        points = market.ma_readout(frame)
+        assert [p.window for p in points] == list(market.MA_WINDOWS)
+        assert [p.label for p in points] == [f"MA{w}" for w in market.MA_WINDOWS]
+        assert all(p.text != "—" for p in points), \
+            "70 根日线够最长那根均线用了，不该有「—」"
 
     def test_the_readout_follows_the_period_too(self):
         """★ 均线读数也读**合并后**的 frame：周线上的 MA5 是 5 **根周线**。
@@ -616,9 +634,71 @@ class TestTheMaReadout:
         weekly = market.resample(daily, market.period_of("周线"))
         assert len(weekly) >= 5, "周线得够 MA5 用，否则这条测的是「—」"
         weekly_ma5 = market._price(weekly["close"].iloc[-5:].mean())
-        assert dict(market.ma_readout(weekly))[5] == weekly_ma5
-        assert dict(market.ma_readout(daily))[5] != weekly_ma5, \
+        assert _texts(market.ma_readout(weekly))[5] == weekly_ma5
+        assert _texts(market.ma_readout(daily))[5] != weekly_ma5, \
             "日线和周线的 MA5 算出来一样——读的是同一帧？"
+
+
+class TestTheMaDirection:
+    """每条均线后面那个 `↑` / `↓`：**最后两根**均线在抬头还是低头。"""
+
+    @staticmethod
+    def _sloped(n: int, slope: float):
+        """一条自己说了算的斜坡：收盘价从 100 起，每根走 `slope`。"""
+        index = pd.bdate_range("2026-01-05", periods=n)
+        close = 100.0 + slope * np.arange(n)
+        return pd.DataFrame(
+            {"open": close, "high": close + 1.0, "low": close - 1.0,
+             "close": close, "volume": np.full(n, 1e6)},
+            index=index,
+        )
+
+    def test_a_rising_series_points_up_and_a_falling_one_points_down(self):
+        """★ 方向就是"最后两根谁高"——喂一条斜坡进去，五条全该指同一边。
+
+        `MA_WINDOWS` 全都要 60 根才齐，所以这里给 80 根。
+        """
+        up = market.ma_readout(self._sloped(80, +0.5))
+        down = market.ma_readout(self._sloped(80, -0.5))
+        assert [p.direction for p in up] == [1] * len(market.MA_WINDOWS)
+        assert [p.arrow for p in up] == ["↑"] * len(market.MA_WINDOWS)
+        assert [p.arrow for p in down] == ["↓"] * len(market.MA_WINDOWS)
+
+    def test_a_flat_series_gets_no_arrow(self):
+        """★ 走平**不给箭头**，也不给 `→`。
+
+        `→` 是一句"它在走平"的读数，而均线本来就天天在动——真正走平的那天
+        只是四舍五入看不出来。东方财富那一页走平处也是空着的。
+        """
+        points = market.ma_readout(self._sloped(80, 0.0))
+        assert [p.direction for p in points] == [0] * len(market.MA_WINDOWS)
+        assert [p.arrow for p in points] == [""] * len(market.MA_WINDOWS)
+
+    def test_one_bar_has_nothing_to_compare_so_no_arrow(self):
+        """★ 只有一根时方向是 `None`，不是 `0`。
+
+        `0` 会在页面上印成一个"走平"的读数，而那一天根本**没有上一根可以
+        比**——和 `Quote.change` 里 `None` / `0.0` 那条是同一件事。
+        """
+        points = market.ma_readout(self._sloped(1, +0.5))
+        assert [p.direction for p in points] == [None] * len(market.MA_WINDOWS)
+        assert [p.arrow for p in points] == [""] * len(market.MA_WINDOWS)
+
+    def test_a_window_longer_than_the_frame_has_no_arrow(self):
+        """★ NaN 的均线（窗口比行情长）既没有值也没有方向。
+
+        年线上常见：取 20 年、最长那根要 60 根年线，美股那一格更是只取得到
+        2.5 年。那几格的读数是「—」，箭头必须跟着空——`NaN` 和谁比都是
+        `False`，随手写 `last > previous` 会**静默**给出 `↓`（NaN 比较是
+        False），于是「—」后面跟一个 `↓`。
+        """
+        points = market.ma_readout(self._sloped(10, +0.5))     # MA20 起就不够了
+        by_window = {p.window: p for p in points}
+        assert by_window[5].text != "—" and by_window[5].arrow == "↑"
+        for window in (20, 30, 60):
+            assert by_window[window].text == "—"
+            assert by_window[window].arrow == "", \
+                f"MA{window} 算不出来却给了箭头"
 
 
 # --------------------------------------------------------------------------- 少的那一截

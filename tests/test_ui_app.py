@@ -43,7 +43,7 @@ from streamlit.testing.v1 import AppTest   # noqa: E402
 import quant.ui.runner as runner            # noqa: E402
 from quant.exceptions import NoDataError    # noqa: E402
 from quant.report.figures import DOWN_COLOR, MA_COLORS, UP_COLOR   # noqa: E402
-from quant.ui import keys, market, widgets   # noqa: E402
+from quant.ui import keys, market, views, widgets   # noqa: E402
 from quant.ui.market import MA_WINDOWS      # noqa: E402
 from quant.ui.presets import (              # noqa: E402
     MARKET_FQT,
@@ -563,15 +563,23 @@ class TestTheMarketPage:
             assert layout["xaxis"]["matches"] == "x2"
             assert layout["xaxis2"]["type"] == "category", "横轴不是等距分类轴"
             xs = spec["data"][0]["x"]
-            # ★ x 是 `%Y-%m-%d` 字符串，不是时间戳：分类轴的刻度标签就是类别名
+            # ★ x 是 `%Y%m%d` 字符串，不是时间戳：分类轴的刻度标签就是类别名
             #   本身，传时间戳的话标签会是 `2026-09-16T00:00:00.000000000`。
-            assert all(isinstance(v, str) and len(v) == 10 for v in xs), xs[:2]
+            #   ★ 长度按 `views._MARKET_DATE_FORMAT` 算，不写死 8：写死的话
+            #   改格式时这条会红，而它想说的其实是"不是时间戳"。
+            width = len(pd.Timestamp("2026-09-17").strftime(views._MARKET_DATE_FORMAT))
+            assert all(isinstance(v, str) and len(v) == width for v in xs), xs[:2]
+            # ★ 日期**不带分隔符**（`20260917`，东方财富那一页的写法）：四个
+            #   日期并排在半屏宽的一格里，那两条横占的地方是从 K 线上抠出来的。
+            #   时间戳那串 `2026-09-16T00:00:00.000000000` 也含 `-`，所以这条
+            #   同时也是"不是时间戳"的第二个探针。
+            assert "-" not in xs[0], xs[0]
             start, end = layout["xaxis2"]["range"]
             # 序号是整数，而且末根就是**最后一根**（默认视野一直看到今天）
             assert (start, end) == (int(start), int(end))
             assert end == len(xs) - 1
             # 屏幕上第一根 ≈ 三个月前那一根（±一周，看节假日落在哪）
-            visible = pd.Timestamp(xs[start])
+            visible = pd.to_datetime(xs[start], format=views._MARKET_DATE_FORMAT)
             assert abs((pd.Timestamp(xs[end]) - visible).days
                        - 92) < 10, f"默认视野第一根是 {visible:%Y-%m-%d}"
 
@@ -630,7 +638,7 @@ class TestTheMarketPage:
         assert quote.ohl_text in after
 
     def test_every_box_shows_the_ma_readout_in_the_chart_colours(self, offline):
-        """★ 均线读数用 `MA_COLORS`——和图上那三条线**同一张表**。
+        """★ 均线读数用 `MA_COLORS`——和图上那五条线**同一张表**。
 
         两处各写一份色号的话，同一个 MA5 在图例里一个蓝、在读数里另一个蓝，
         用户来回看会以为有一张画错了（和 `UP_COLOR` 那条同一个理由）。
@@ -644,9 +652,31 @@ class TestTheMarketPage:
         readout = market.ma_readout(
             offline.get_bars(MARKET_PANELS[0].choices[0][0]))
         for row in rows:
-            for window, text in readout:
-                assert f'color:{MA_COLORS[window]}">MA{window} {text}' in row, \
-                    f"MA{window} 的读数或颜色不对"
+            for point in readout:
+                assert (f'color:{MA_COLORS[point.window]}">'
+                        f"{point.label} {point.text}{point.arrow}") in row, \
+                    f"{point.label} 的读数或颜色不对"
+
+    def test_the_ma_readout_shows_the_direction_arrow(self, offline):
+        """★ 每条均线后面那个 `↑` / `↓`——和东方财富那一页一样。
+
+        ★ 这条**只证"箭头到了页面上"**：往哪边指的判据在
+          `tests/test_ui_market.py::TestTheMaDirection` 里，那边的手工数据
+          上是什么斜率自己说了算。这里拿假源（一条带正弦的上升线）反过来
+          断言方向的话，红绿取决于正弦落在哪个相位——那种测试下次会自己
+          失效，而失效的样子是"看着挺对，其实什么都没验"。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        readout = market.ma_readout(
+            offline.get_bars(MARKET_PANELS[0].choices[0][0]))
+        assert any(p.arrow for p in readout), \
+            "这帧假数据里没有一条均线在动——那箭头这件事就没法验了"
+        for row in self._readouts(at, "q-ma"):
+            for point in readout:
+                assert f"{point.label} {point.text}{point.arrow}" in row, \
+                    f"{point.label} 的箭头没画出来"
 
     def test_the_price_scale_is_inside_and_only_four_dates_below(self, offline):
         """★ 价格刻度画进图里、底部只要 4 个日期——都照东财那一页。

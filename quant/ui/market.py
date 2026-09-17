@@ -47,6 +47,7 @@ from .presets import MARKET_FQT, MARKET_PERIODS, MARKET_PERIOD_DEFAULT, MarketPa
 
 __all__ = [
     "MA_WINDOWS",
+    "MaPoint",
     "PanelView",
     "Quote",
     "build",
@@ -324,22 +325,66 @@ def last_quote(frame) -> Quote | None:
                  _number(last["low"]))
 
 
-def ma_readout(frame) -> tuple[tuple[int, str], ...]:
-    """一帧 K 线 → 最后一根上各条均线的读数：`((窗口, 文本), ...)`。
+@dataclass(frozen=True)
+class MaPoint:
+    """一条均线在**最后一根**上的读数。
+
+    ★ 2026-09-18 从 `(窗口, 文本)` 那个二元组改成这个小类，是因为多了一列
+      **方向**——三元组 `(5, "3,880.12", -1)` 读的人得自己记住第三个是什么，
+      而 `point.direction` 自己会说话。
+    """
+    window: int
+    #: 值本身，已经过 `_price`（`None` → 「—」）。
+    text: str
+    #: `+1` 抬头 / `0` 走平 / `-1` 低头 / `None` **只有一根**（没得比）。
+    #: 和 `Quote.direction` 同一套取值——两处都是"当根 vs 上一根"。
+    direction: int | None
+
+    @property
+    def label(self) -> str:
+        return f"MA{self.window}"
+
+    @property
+    def arrow(self) -> str:
+        """`↑` / `↓` / **空串**。
+
+        ★ 走平和"没得比"都**不给箭头**，也不给 `→`：`→` 是一句"它在走平"的
+          读数，而均线天天在动，真正走平的那一天只是四舍五入看不出来。
+          东方财富那一页是 `MA5:3880.98↓`，箭头和数值同一个颜色——
+          颜色由 `views.render_market_ma` 一并带上，这里只给字符。
+        """
+        return {1: "↑", -1: "↓"}.get(self.direction, "")
+
+
+def ma_readout(frame) -> tuple[MaPoint, ...]:
+    """一帧 K 线 → 最后一根上各条均线的读数：`MaPoint` 的元组。
 
     ★ 文本**用 `_price` 同一个格式化**，所以均线读数和上面的报价行是同一套小数位
       ——两处各写一份的话，同一个 3875.6 在两行里会是 `3,875.60` 和 `3875.6`。
 
-    ★ 窗口比 frame 还长时那根均线是 NaN（年线上常见：取 20 年、MA20 只要 20 根，
+    ★ 窗口比 frame 还长时那根均线是 NaN（年线上常见：取 20 年、最长那根要 60 根，
       但美股那一格只能取到 2.5 年）→ 写「—」。**不写 `0.00`**：那是把"算不出来"
       说成了一个价格。
 
     ★ 值取的是**最后一根**，和报价行同一个口径（都是"最新"）。这一页没有十字
       光标，跟着鼠标走的那种读数是另一件事（README 的「还没做」里记着）。
+
+    ★ 方向比的是**最后两根**（`iloc[-1]` vs `iloc[-2]`），所以"只有一根"时是
+      `None` 而不是 `0`——`0` 会在页面上印成一个"走平"的读数，而那一天根本
+      没有上一根可以比。
     """
-    values = {window: series.iloc[-1] if len(series) else float("nan")
-              for window, series in moving_averages(frame).items()}
-    return tuple((window, _price(value)) for window, value in values.items())
+    points = []
+    for window, series in moving_averages(frame).items():
+        last = _number(series.iloc[-1]) if len(series) else None
+        previous = _number(series.iloc[-2]) if len(series) > 1 else None
+        direction = None
+        if last is not None and previous is not None:
+            gap = last - previous
+            # ★ 和 `Quote.direction` 同一个写法：先四舍五入到 6 位再判平。
+            #   均线是浮点加出来的均值，两根"相等"的值直接 `==` 未必相等。
+            direction = 0 if round(gap, 6) == 0 else (1 if gap > 0 else -1)
+        points.append(MaPoint(window, _price(last), direction))
+    return tuple(points)
 
 
 #: 第一根比区间起点晚多少**自然日**以上才值得说一句。

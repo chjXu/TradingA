@@ -136,7 +136,15 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   ①`scrollZoom`（plotly **默认关**，不显式打开就只能滚页面）；
   ②`dragmode="pan"`（出厂是框选**缩放**，用户说的"移动"是按住拖走）；
   ③K 线下面那一格是**成交量**（`make_subplots` 两块共用横轴），**不是**
-  rangeslider——用户明确不要那条能拖的滑块。柱子按当根方向着色（收 ≥ 开
+  rangeslider——用户明确不要那条能拖的滑块（"已经能拖动了，滑框删掉"）。
+  ★ 它**必须显式写 `rangeslider.visible = False`**（两条横轴都写），
+  "不写"是**关不掉**的：plotly 前端会给蜡烛图自己配一条——plotly.js 里
+  candlestick / ohlc 的 defaults 各有一句
+  `layout._requestRangeslider[axId] = true`，而 rangeslider 组件的
+  `handleDefaults` 判据是"输入里有 rangeslider **或者**被请求过"。
+  ★ 这个坑的**假修复**长这样：
+  `assert not layout["xaxis"].get("rangeslider", {}).get("visible", False)`
+  ——我们一个字都没写时它**通过**。测试要钉的是那个显式的 `False`。柱子按当根方向着色（收 ≥ 开
   用涨色），和蜡烛同一个判据；成交量只有大小没有方向，一排灰柱子读不出
   "放量上涨还是放量下跌"。成交量那格的 y 要 `fixedrange`，否则滚轮缩放
   会把两条轴一起拉，柱子被拉成一条直线；

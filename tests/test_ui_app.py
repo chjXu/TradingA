@@ -323,6 +323,13 @@ class TestTheMarketPage:
 
         ★ 柱子的颜色按当根 K 线的方向（收 ≥ 开用涨色），和上面的蜡烛同一个
         判据：成交量只有大小没有方向，一排灰柱子读不出"放量上涨还是放量下跌"。
+
+        ★ 滑块那条断言**必须钉显式的 `False`**，不能只钉"不是 True"：
+        plotly 前端**自己**会给蜡烛图要一条 rangeslider（plotly.js 里
+        `_requestRangeslider[xaxis] = true`，就在 candlestick / ohlc 的
+        defaults 里），所以 `layout` 里**不写**它，前端照样画一条出来。
+        老写法 `not layout["xaxis"].get("rangeslider", {}).get("visible", False)`
+        在"我们一个字都没写"时是**通过**的——它测的是一个假的东西。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
@@ -342,7 +349,9 @@ class TestTheMarketPage:
             # `set(...) <= {...}` 照样成立）。
             assert set(volume["marker"]["color"]) == {UP_COLOR, DOWN_COLOR}
 
-            assert not layout["xaxis"].get("rangeslider", {}).get("visible", False)
+            for axis in ("xaxis", "xaxis2"):
+                assert layout[axis]["rangeslider"]["visible"] is False, \
+                    f"{axis} 没把 rangeslider 显式关掉——前端会给蜡烛图自己配一条"
             # 两块共用一条横轴：下面那格跟着上面那格一起缩放 / 平移。
             assert traces[0]["xaxis"] == "x"
             assert traces[-1]["xaxis"] == "x2"

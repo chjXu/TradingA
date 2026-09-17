@@ -729,6 +729,12 @@ def _market_chart(view: "market.PanelView"):
     ★ **没有 rangeslider**（图下面那条能拖的条）：那一块地方给了成交量。
       "移动"由 `dragmode="pan"` 承担（按住图拖走），"缩放"由滚轮承担——
       少了 rangeslider 并不少一项能力。
+      ★ 它**必须显式写 `rangeslider.visible = False`**，光"不写"是关不掉的：
+      plotly 前端会给**蜡烛图**自己配一条（plotly.js 的 candlestick / ohlc
+      defaults 里各有一句 `layout._requestRangeslider[xaxis] = true`）。
+      这个坑的假修复是断言"我们的 layout 里没有可见的 rangeslider"——我们
+      一个字都没写时它照样通过（`tests/test_ui_app.py` 里那条现在钉的是
+      显式的 `False`）。
 
     ★ 成交量**按当根 K 线的方向着色**（收 ≥ 开用涨色，否则用跌色），和上面
       那根蜡烛是同一个判据。成交量本身只有大小没有方向，单独一排灰柱子读不
@@ -833,8 +839,23 @@ def _market_chart(view: "market.PanelView"):
         #   轴的种类由前端看着数据决定（`%Y-%m-%d` 这种字符串在它眼里是日期），
         #   而那是**我们这边看不见、也测不出来**的一件事——图上只会悄悄地
         #   回到"周末占位置"那副样子。有测试钉着这两个 `type`。
-        xaxis={"range": view_range, "type": "category", "title": None},
-        xaxis2={"range": view_range, "type": "category", "title": None},
+        # ★ **必须显式关掉 rangeslider**（图下面那条能拖的滑块）。
+        #   `layout` 里**不写**它是没用的：plotly 前端自己会给蜡烛图要一条
+        #   ——plotly.js 里 candlestick / ohlc 的 defaults 各有一句
+        #   `layout._requestRangeslider[axId] = true`，而 rangeslider 组件的
+        #   `handleDefaults` 判据是"输入里有 rangeslider **或者** 被请求过"，
+        #   于是那条滑块会自己冒出来。写进 `visible: False` 之后，同一处
+        #   `coerce` 会照着输入走，前端才真的不画。
+        #   ★ 这个坑的假修复长这样：`assert not layout["xaxis"].get(
+        #   "rangeslider", {}).get("visible", False)` —— 我们一个字都没写时
+        #   它是**通过**的。测试钉的必须是这个显式的 `False`。
+        #   ★ "下面那条能拖的滑块"用户明确不要：移动由 `dragmode="pan"` 承担。
+        #   也**两条轴都关**：滑块挂在哪个轴上由 trace 决定，哪天换个画法就
+        #   换了一条轴。
+        xaxis={"range": view_range, "type": "category", "title": None,
+               "rangeslider": {"visible": False}},
+        xaxis2={"range": view_range, "type": "category", "title": None,
+                "rangeslider": {"visible": False}},
         yaxis={"title": None, "autorange": True, "fixedrange": False},
         yaxis2={"title": None, "fixedrange": True, "tickformat": ".2s"},
     )

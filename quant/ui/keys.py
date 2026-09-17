@@ -42,7 +42,7 @@ __all__ = [
     # 控件键 · 数据浏览
     "BROWSE_CODE",
     # 控件键 · 行情
-    "MARKET_SELECT", "market_key",
+    "MARKET_RANGE", "MARKET_SELECT", "market_key",
     # 控件键 · 扫描
     "SWEEP_AXIS_Y", "SWEEP_AXIS_X", "SWEEP_VALUES", "SWEEP_TABLE",
     "SWEEP_METRIC",
@@ -190,6 +190,14 @@ def market_key(panel: str) -> str:
     区域头上**，看起来像"下拉自己变了"。区域名是稳定的。
     """
     return f"{MARKET_SELECT}_{panel}"
+
+
+#: 行情页的「取数区间」下拉。
+#:
+#: ★ 这个**没有** `_<名字>` 后缀，也**不**需要前缀函数：它是**页级**控件，
+#:   整页只有一个，没有"同一轮渲染里的两个控件撞 key"这回事——和四个区域下拉
+#:   （`market_key`）不同，那四个必须靠区域名分开。
+MARKET_RANGE = global_key("market_range")
 
 # --------------------------------------------------------------- 控件键 · 扫描
 

@@ -29,6 +29,7 @@ import pytest
 
 from quant.data.sources.web_source import is_quote_code
 from quant.exceptions import DataError, NoDataError
+from quant.report.figures import MA_COLORS
 from quant.ui import market
 from quant.ui.presets import MARKET_FQT, MARKET_PANELS, MarketPanel
 
@@ -82,7 +83,7 @@ class TestTheWindow:
     def test_it_is_a_year_ending_at_as_of(self):
         start, end = market.window(AS_OF)
         assert end == pd.Timestamp(AS_OF)
-        assert (end - start).days == market.LOOKBACK_DAYS == 365
+        assert (end - start).days == 365
 
     def test_the_end_is_the_as_of_it_was_given_not_today(self):
         """★ `as_of` 是**参数**，不是"今天"。
@@ -93,10 +94,13 @@ class TestTheWindow:
         """
         start, end = market.window("2024-01-05")
         assert end == pd.Timestamp("2024-01-05")
-        # 往回 365 个**自然日**。跨过 2024-02-29 的那一档会落在一个看着
-        # "差一天"的日子上——不是笔误，是闰年。
         assert start == pd.Timestamp("2023-01-05")
-        assert market.window("2024-03-01")[0] == pd.Timestamp("2023-03-02")
+        # ★ 往回**一年**，不是"往回 365 天"：这一档跨过了 2024-02-29，
+        #   365 天会落到 2023-03-02，而"一年前"是 2023-03-01（366 天）。
+        #   方向上**多给一天**——少给才是问题（少一段就是图上少一截，不报错）。
+        assert market.window("2024-03-01")[0] == pd.Timestamp("2023-03-01")
+        assert market.window("2024-03-01")[0] != \
+            pd.Timestamp("2024-03-01") - pd.Timedelta(days=365)
 
     def test_it_gives_more_than_a_trading_year(self):
         """★ 按**自然日**推 365 天，所以比 250 个交易日**多**。
@@ -108,6 +112,63 @@ class TestTheWindow:
         assert (end - start).days == 365 > 250
 
 
+class TestTheFetchRange:
+    """「取数区间」那个下拉给的档位，以及每一档往回推多久。
+
+    ★ 页面上第一档写着「1 年」，所以默认那一档必须**恰好**是 `window()` 的
+      默认值——两处各写一个"1"，改一处忘另一处就会出现"打开时是 1 年、
+      下拉里显示的是 2 年"。
+    """
+
+    def test_the_default_is_the_first_offered_range(self):
+        from quant.ui.presets import MARKET_RANGES, MARKET_RANGE_DEFAULT
+
+        assert MARKET_RANGES[0][0] == MARKET_RANGE_DEFAULT
+        assert MARKET_RANGES[0][1] == market.DEFAULT_LOOKBACK_YEARS
+        assert market.window(AS_OF) == market.window(AS_OF, market.DEFAULT_LOOKBACK_YEARS)
+
+    def test_every_label_is_a_number_of_years(self):
+        """档位的值是**年数**（不是天数、不是下标）——`window` 直接拿它算。"""
+        from quant.ui.presets import MARKET_RANGES
+
+        assert MARKET_RANGES == (("1 年", 1), ("2 年", 2), ("3 年", 3))
+        for label, years in MARKET_RANGES:
+            start, end = market.window(AS_OF, years)
+            assert start == pd.Timestamp(AS_OF) - pd.DateOffset(years=years)
+            assert f"{years} 年" == label, "标签和值对不上就是在骗人"
+
+    def test_it_asks_for_years_not_a_fixed_number_of_days(self):
+        """★ 2 年不是 730 天：跨过闰年时 `DateOffset` 会多给一天。
+
+        页面上写着「2 年」，那就得**真的是两年**。写成 730 天的话，从
+        2024-03-01 往回会落在 2022-03-02（少一天），而没人会去核这件事。
+        """
+        start, _ = market.window("2024-03-01", 2)
+        assert start == pd.Timestamp("2022-03-01")
+        assert start != pd.Timestamp("2024-03-01") - pd.Timedelta(days=730)
+
+    def test_the_longest_range_still_fits_the_shortest_channel(self):
+        """★ 最长的档位不能超过**回退链里最短的那条通道**能给的量。
+
+        三条通道里最短的是腾讯美股（`usfqkline/get`，只认根数、**上限 640 根**
+        ≈ 2.5 年，超了直接返空）——所以「3 年」在美股那一格是够不着的。够不着
+        不等于不能选（A 股那三格能取满），但**必须说得出话**：那条短路由
+        `market.short_note` 在图下面讲明白。这条断言钉的是另一头——新浪那条
+        兜底通道的 1023 根上限（≈4 年）：档位一旦开到 5 年，连 A 股都会静默
+        少一截，而那时候 page 上连一句话都没有。
+        """
+        from quant.ui.presets import MARKET_RANGES
+
+        #: 新浪 `datalen` 实测上限（`web_source.SinaTransport.max_rows`）。
+        sina_max_bars = 1023
+        #: 一个交易日历年大约多少根日线。偏大取值，宁可高估。
+        bars_per_year = 250
+
+        longest = max(years for _, years in MARKET_RANGES)
+        assert longest * bars_per_year <= sina_max_bars, \
+            f"{longest} 年 ≈ {longest * bars_per_year} 根，超过新浪的 {sina_max_bars} 根"
+
+
 class TestTheDefaultView:
     """打开时先显示哪一段。**取一年，先看三个月**——这是两件事，别合并。"""
 
@@ -116,7 +177,7 @@ class TestTheDefaultView:
         start, end = market.view_window(frame)
         assert end == pd.Timestamp(frame.index[-1])
         assert start == end - pd.DateOffset(months=3)
-        assert (end - start).days < market.LOOKBACK_DAYS, \
+        assert (end - start).days < 365, \
             "默认视野必须比取到的区间窄，否则「缩放」没有东西可缩"
 
     def test_it_counts_months_on_the_calendar_not_in_days(self):
@@ -157,6 +218,125 @@ class TestTheDefaultView:
             market.view_window(_frame(n=0))
         with pytest.raises(ValueError):
             market.view_window(None)
+
+
+# --------------------------------------------------------------------------- 均线
+
+
+class TestTheMovingAverages:
+    """均线：**窗口表、算法、配色三样都和浏览页共用同一份**。"""
+
+    def test_it_is_the_plain_rolling_mean(self):
+        """手算：`[1,2,3,4]` 的 3 根均线是 `[-, -, 2, 3]`。"""
+        frame = pd.DataFrame(
+            {"close": [1.0, 2.0, 3.0, 4.0]},
+            index=pd.bdate_range("2026-09-01", periods=4),
+        )
+        series = market.moving_averages(frame, (3,))[3]
+        assert series.isna().tolist() == [True, True, False, False]
+        assert series.dropna().tolist() == [2.0, 3.0]
+
+    def test_the_windows_are_the_browse_pages_windows(self):
+        """★ 两张 K 线画的是**同一批**窗口——不是两份写得很像的常量。"""
+        from quant.ui import browse
+
+        assert market.MA_WINDOWS == browse.MA_WINDOWS
+        assert tuple(market.moving_averages(_frame())) == browse.MA_WINDOWS
+
+    def test_every_window_has_a_colour(self):
+        """★ 行情页是 `MA_COLORS[w]` **直接下标**（不 `.get(w, 灰)`）。
+
+        所以配色表少一个窗口就是当场 `KeyError`——这正是想要的：一根灰线
+        看着像个正经图例，没有人会去查。浏览页那边找不到会退到灰，两张图
+        于是画得不一样，而这里就是那个约束的落点。
+        """
+        assert set(market.MA_WINDOWS) <= set(MA_COLORS)
+
+    def test_it_is_warm_where_the_default_view_starts(self):
+        """★ **在取回的一整帧上算**，不是在图上显示的那一段上算。
+
+        这是这一页唯一能探到"算错那一段"的地方：默认视野只有最后三个月，
+        而 MA20 需要 20 根预热。要是先在 `view_window` 切出三个月再算，
+        视野开头会有 19 个空点——图上表现为"均线从中间才开始"，**不报错**，
+        看着还像是那只标的本来就该从那儿开始。
+        """
+        frame = _frame(n=200, start="2026-01-02")
+        visible, _ = market.view_window(frame)
+        assert visible > frame.index[0], "这个 frame 得比默认视野长，否则测不出来"
+
+        for window, series in market.moving_averages(frame).items():
+            shown = series.loc[frame.index >= visible]
+            assert shown.notna().all(), f"MA{window} 在默认视野的第一根上就是空的"
+
+    def test_a_window_longer_than_the_history_is_all_empty_not_an_error(self):
+        """刚上市的标的 + 20 根均线：整条线是空的，而不是抛异常。
+
+        ★ 均线画不出来是**正常**的（"这段没有可平均的东西"），和"取不到行情"
+          是两件事——前者只有一根线不画，后者整格都会变成一句话。
+        """
+        frame = _frame(n=10, start="2026-09-01")
+        assert market.moving_averages(frame, (20,))[20].isna().all()
+
+
+# --------------------------------------------------------------------------- 少的那一截
+
+
+class TestTheShortNote:
+    """图左边少的那一截：**说事实，不说成因**。"""
+
+    def test_a_full_window_says_nothing(self):
+        frame = _frame(n=30, start="2026-09-16")
+        assert market.short_note(frame, "2026-09-16") is None
+
+    def test_a_weekend_start_is_not_a_short_window(self):
+        """起点落在休市日、第一根在下一个交易日——那不是"少了一截"。"""
+        frame = _frame(n=10, start="2026-09-21")      # 周一
+        assert market.short_note(frame, "2026-09-19") is None   # 周六
+
+    def test_even_a_long_holiday_is_not_a_short_window(self):
+        """★ 15 天的余量是给长假留的：春节连休那种也不该冒出一句话。"""
+        frame = _frame(n=10, start="2026-02-23")
+        assert market.short_note(frame, "2026-02-13") is None
+
+    def test_a_really_short_frame_names_both_days(self):
+        frame = _frame(n=10, start="2026-06-01")
+        note = market.short_note(frame, "2023-09-16")
+        assert "2026-06-01" in note and "2023-09-16" in note
+
+    def test_it_does_not_guess_why(self):
+        """★ 判据只有"第一根比要的起点晚"，而**成因至少三种**：
+
+        通道只能给这么久（美股那条 640 根的上限）/ 这只标的上市晚 / 那一段
+        真的没有行情。从 frame 上分不出来——和浏览页那条「数据缺口（成因未知）」
+        同一条规矩，不许把猜测写成事实。
+        """
+        note = market.short_note(_frame(n=10, start="2026-06-01"), "2023-09-16")
+        for guess in ("通道", "上市", "停牌", "截断", "没有数据"):
+            assert guess not in note, f"那句话把成因说成了事实：{guess}"
+
+    def test_a_missing_frame_has_nothing_to_say(self):
+        assert market.short_note(None, "2026-09-16") is None
+        assert market.short_note(_frame(n=0), "2026-09-16") is None
+
+    def test_build_carries_it_when_the_frame_starts_late(self):
+        """接上线：晚取回来的那一帧会带着这句话，`PanelView` 上拿得到。"""
+        frame = _frame(n=10, start="2026-06-01")
+        source = _FakeSource({"sh000001": frame})
+        view = market.build(source, _panel("国内指数"), "sh000001",
+                            pd.Timestamp("2023-09-16"), pd.Timestamp("2026-09-16"))
+        assert view.ok and view.note and "2026-06-01" in view.note
+
+        on_time = market.build(
+            _FakeSource({"sh000001": _frame(n=30, start="2026-09-16")}),
+            _panel("国内指数"), "sh000001",
+            pd.Timestamp("2026-09-16"), pd.Timestamp("2026-09-16"))
+        assert on_time.ok and on_time.note is None
+
+    def test_a_failed_panel_does_not_get_one(self):
+        """取不到时那句是"为什么没画出来"，不是"图上的第一根是……"。"""
+        view = market.build(_FakeSource(), _panel("国内指数"), "sh000001",
+                            pd.Timestamp("2023-09-16"), pd.Timestamp("2026-09-16"))
+        assert not view.ok and view.note is None
 
 
 # --------------------------------------------------------------------------- 四格

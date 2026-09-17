@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import base64
 import inspect
 import json
 from pathlib import Path
@@ -41,11 +42,14 @@ from streamlit.testing.v1 import AppTest   # noqa: E402
 
 import quant.ui.runner as runner            # noqa: E402
 from quant.exceptions import NoDataError    # noqa: E402
-from quant.report.figures import DOWN_COLOR, UP_COLOR   # noqa: E402
+from quant.report.figures import DOWN_COLOR, MA_COLORS, UP_COLOR   # noqa: E402
 from quant.ui import keys, widgets          # noqa: E402
+from quant.ui.market import MA_WINDOWS      # noqa: E402
 from quant.ui.presets import (              # noqa: E402
     MARKET_FQT,
     MARKET_PANELS,
+    MARKET_RANGE_DEFAULT,
+    MARKET_RANGES,
     NAV_DEFAULT,
     NAV_SECTIONS,
 )
@@ -58,6 +62,20 @@ TIMEOUT = 180
 
 def _app() -> AppTest:
     return AppTest.from_file(APP, default_timeout=TIMEOUT)
+
+
+def _plain_array(payload):
+    """plotly 序列化出来的数组 → `numpy` 数组。
+
+    ★ **短的走列表，长的走 base64 块**：200 个点的 `y` 在 `proto.spec` 里是
+      `{"dtype": "float64", "bdata": "..."}`，直接 `payload[-1]` 会 `KeyError`。
+      那个错的**长相**很像"数据丢了"（键都没有），其实一个点都没少——踩过一次，
+      所以这里统一转一道。
+    """
+    if isinstance(payload, dict) and "bdata" in payload:
+        return np.frombuffer(base64.b64decode(payload["bdata"]),
+                             dtype=payload["dtype"])
+    return np.asarray(payload, dtype=float)
 
 
 def _nav_button(at: AppTest, section: str):
@@ -83,9 +101,13 @@ class _FakeSource:
     def __init__(self, broken: set[str] | None = None) -> None:
         self.broken = broken or set()
         self.calls: list[tuple[str, int]] = []
+        #: 每次请求的**区间**。`calls` 只记代码与口径（"谁被问了"、"切换后有没有
+        #: 重取"读的是它），这一条是给"换了下拉真的换了取数窗口"用的。
+        self.windows: list[tuple[str, object, object]] = []
 
     def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
         self.calls.append((code, int(fqt)))
+        self.windows.append((code, start, end))
         if code in self.broken:
             raise NoDataError(f"没有 {code} 的行情")
         # ★ 长度**必须超过默认视野**（三个月）：行情页打开时只显示最后一截，
@@ -310,10 +332,10 @@ class TestTheMarketPage:
             layout = spec["layout"]
             traces = spec["data"]
 
-            assert [t["type"] for t in traces] == ["candlestick", "bar"], \
-                "第一格是 K 线，第二格是成交量"
+            assert traces[0]["type"] == "candlestick", "第一格是 K 线"
+            assert traces[-1]["type"] == "bar", "最后一格是成交量"
 
-            volume = traces[1]
+            volume = traces[-1]
             assert volume["y"], "成交量那一格不能是空的"
             assert set(volume["marker"]["color"]) <= {UP_COLOR, DOWN_COLOR}
             # 涨跌都出现过才算真的按方向着色（全是一个颜色的话，
@@ -323,7 +345,7 @@ class TestTheMarketPage:
             assert not layout["xaxis"].get("rangeslider", {}).get("visible", False)
             # 两块共用一条横轴：下面那格跟着上面那格一起缩放 / 平移。
             assert traces[0]["xaxis"] == "x"
-            assert traces[1]["xaxis"] == "x2"
+            assert traces[-1]["xaxis"] == "x2"
             # ★ 成交量那格的 y **不给缩放**：滚轮缩放时两条轴会一起被拉，
             #   成交量被拉成一条直线之后就没法看了。
             assert layout["yaxis2"]["fixedrange"] is True
@@ -333,6 +355,86 @@ class TestTheMarketPage:
             #   值必须是 `False`，不是 `"x unified"`（也不是缺省值 `"closest"`
             #   ——那照样弹，只是弹得小一点）。
             assert layout["hovermode"] is False
+
+    def test_the_moving_averages_ride_along_in_the_candle_pane(self, offline):
+        """★ 均线叠在 **K 线那格**，是 `scatter`，颜色和浏览页**同一张表**。
+
+        四条一起钉：在不在、在哪一格、叫什么（图例里的 `MA5`）、什么颜色。
+        颜色那一条不是形式主义——两张 K 线各画一套色号的话，同一个窗口
+        在浏览页一个蓝、行情页一个绿，用户来回看会以为有一张画错了。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        for chart in at.get("plotly_chart"):
+            traces = json.loads(chart.proto.spec)["data"]
+            mas = traces[1:-1]          # 第一根是蜡烛，最后一根是成交量
+            assert [t["type"] for t in mas] == ["scatter"] * len(MA_WINDOWS)
+            assert [t["name"] for t in mas] == [f"MA{w}" for w in MA_WINDOWS]
+            assert [t["line"]["color"] for t in mas] == \
+                [MA_COLORS[w] for w in MA_WINDOWS]
+            assert all(t["xaxis"] == "x" for t in mas), "均线画到成交量那格去了"
+            # ★ 均线和蜡烛**一样长**——算的是**取回的那一整帧**，不是图上显示的
+            #   那三个月。★ 这一条是"算错了那一段"在图上唯一的探测器：在视野
+            #   那一段上算的话，均线会**短一截**、而且从视野开头再空 19 个点，
+            #   图上表现为"均线从中间才开始"，**不报错**，看着还像是那只标的
+            #   本来就该从那儿开始。
+            # ★ 蜡烛那根用的是 `close`，**不是** `y`（`go.Candlestick` 是四个
+            #   独立字段），所以这里读的是 `close`。
+            candle = _plain_array(traces[0]["close"])
+            assert all(len(_plain_array(t["y"])) == len(candle) for t in mas), \
+                "均线不是在取回的那一整帧上算的"
+            # ★ 空点**恰好**是预热的那 `w-1` 个：预热只从**取回帧的第一根**
+            #   数起（`tests/test_ui_market.py::TestTheMovingAverages` 钉的是
+            #   函数本身，这一条钉的是调用它的地方）。
+            assert [int(np.isnan(_plain_array(t["y"])).sum()) for t in mas] == \
+                [w - 1 for w in MA_WINDOWS]
+
+    def test_the_fetch_range_is_one_page_level_dropdown(self, offline):
+        """★ 「取数区间」是**页级**的一个下拉，不是每格一个。
+
+        每格一个就是八个控件挤四格，而且"这格看三年、那格看一年"会让四张图
+        没法对比——并排比正是这一页的全部意义。
+
+        ★ 它的标签**要显**（"取数区间"）：页级控件上面没有别的东西说明自己
+          是干什么的——和四个区域下拉那边**相反**（那四个的 label 是收起的）。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        boxes = [s for s in at.selectbox if s.key == keys.MARKET_RANGE]
+        assert len(boxes) == 1, "取数区间只该有一个（页级）"
+        assert boxes[0].label == "取数区间"
+        assert boxes[0].value == MARKET_RANGE_DEFAULT
+        assert list(boxes[0].options) == [label for label, _ in MARKET_RANGES]
+        assert boxes[0].proto.label_visibility.value != LabelVisibility.COLLAPSED
+
+    def test_switching_the_range_asks_for_a_longer_window(self, offline):
+        """★ 换了区间，**问出去的取数窗口真的跟着变**。
+
+        断的是"起点变了"，不是"图上多了一截"：后者要真数据，而真数据里
+        "多了一截"和"那只标的就这么多"从图上分不出来。
+
+        ★ 顺序也是个坑：下拉必须在 `market.window()` **之前**渲染（`app._market_page`），
+          否则改完要等下一轮才生效——现象是"点了没反应"。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        first = {(code, start, end) for code, start, end in offline.windows}
+        assert len({start for _, start, _ in first}) == 1, "四格该问同一段区间"
+        old_start = next(iter({start for _, start, _ in first}))
+
+        seen = len(offline.windows)
+        box = next(s for s in at.selectbox if s.key == keys.MARKET_RANGE)
+        box.set_value("3 年").run()
+
+        asked = offline.windows[seen:]
+        assert asked, "改了下拉之后一次数都没取——窗口算在下拉前面了？"
+        for _, start, end in asked:
+            assert start == pd.Timestamp(end) - pd.DateOffset(years=3)
+        assert pd.Timestamp(old_start) - pd.Timestamp(asked[0][1]) > \
+            pd.Timedelta(days=600), "起点只挪了一点点，那不像换了两年"
 
     def test_the_chart_opens_on_the_last_three_months(self, offline):
         """默认视野：最近三个月。
@@ -356,13 +458,21 @@ class TestTheMarketPage:
             assert (end - start).days < 120, "默认视野不该接近一年"
 
     def test_every_panel_has_its_own_selectbox(self, offline):
+        """★ 四格各一个下拉，**外加页级那一个**（取数区间）。
+
+        所以这里按前缀过滤，不是列表全等：全等的话，页面上任何地方多一个
+        selectbox 都会让这条红，而它想说的只是"四格各有一个、各自停在自己
+        列表的第一项"。
+        """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        assert [s.key for s in at.selectbox] == \
+        panel_boxes = [s for s in at.selectbox
+                       if s.key.startswith(keys.MARKET_SELECT + "_")]
+        assert [s.key for s in panel_boxes] == \
             [keys.market_key(p.title) for p in MARKET_PANELS]
         # 每格默认停在自己列表的第一项。
-        assert [s.value for s in at.selectbox] == \
+        assert [s.value for s in panel_boxes] == \
             [p.choices[0][0] for p in MARKET_PANELS]
 
     def test_every_panel_sits_in_its_own_bordered_box(self, offline):
@@ -382,8 +492,10 @@ class TestTheMarketPage:
     def test_the_title_is_above_the_box_not_inside_it(self, offline):
         """★ 标题在**框上方**：它落在上面那一行**不带边框**的列里。
 
-        两行同宽是这件事的全部实现方式，所以这里连"两行列数相等"一起钉：
+        两行同宽是这件事的全部实现方式，所以这里连"带标题的列 = 四个框"一起钉：
         哪一行的列数改了，标题就会错到别的框头上。
+        （页面上还有第三行列——抬头下面那行「取数区间」——它不带边框也不带
+        标题，所以这里按"有没有标题"挑，见下。）
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
@@ -391,32 +503,43 @@ class TestTheMarketPage:
         columns = at.get("column")
         boxes = [c for c in columns if c.proto.show_border]
         tops = [c for c in columns if not c.proto.show_border]
-        assert len(boxes) == len(tops) == len(MARKET_PANELS) == 4
+        assert len(boxes) == len(MARKET_PANELS) == 4
 
         def headings(column):
             return [child.value for child in column.children.values()
                     if type(child).__name__ == "Markdown"
                     and str(child.value).startswith("#### ")]
 
-        assert [len(headings(c)) for c in tops] == [1] * 4
+        # ★ 不带边框的列**不止四列**：抬头下面那行「取数区间」也是
+        #   （`app._market_page` 铺的 `st.columns([1, 2])`）。所以这里数的是
+        #   **带标题的那些列**——"所有无边框列都恰好一个标题"这句话现在
+        #   已经不成立了，而它从来不是这条测试想说的东西。
+        titled = [c for c in tops if headings(c)]
+        assert len(titled) == len(MARKET_PANELS), "每个框上方恰好一个标题列"
+        assert [len(headings(c)) for c in titled] == [1] * 4
         assert sum(len(headings(c)) for c in boxes) == 0, \
             "标题不该在框里——用户要的就是它在框外面"
 
     def test_the_selectbox_label_is_not_shown(self, offline):
-        """★ 下拉上面不再印「看哪只」。
+        """★ 四个**区域**下拉上面不再印「看哪只」。
 
         标签是 `collapsed` 而不是删掉：删了就只剩一个读屏软件念不出来的
         控件。所以这条断言的是**看不见**，不是"没有 label"。
+
+        ★ 页级那个「取数区间」**相反**：它上面没有别的东西说明自己是干什么的，
+          所以它那一格不在这个名单里（见 `widgets.market_range`）。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        assert len(at.selectbox) == len(MARKET_PANELS)
-        assert all(s.label for s in at.selectbox), "label 还该在（无障碍要念它）"
+        panel_boxes = [s for s in at.selectbox
+                       if s.key.startswith(keys.MARKET_SELECT + "_")]
+        assert len(panel_boxes) == len(MARKET_PANELS)
+        assert all(s.label for s in panel_boxes), "label 还该在（无障碍要念它）"
         # ★ `label_visibility` 在 proto 上是个**枚举包壳**（不是裸 int），
         #   拿它跟 `LabelVisibility.COLLAPSED` 直接比会**永远不相等**——
         #   这是个"断言写错了但看着挺对"的坑，取 `.value`。
-        assert [s.proto.label_visibility.value for s in at.selectbox] == \
+        assert [s.proto.label_visibility.value for s in panel_boxes] == \
             [LabelVisibility.COLLAPSED] * len(MARKET_PANELS)
 
     def test_every_panel_is_titled_on_the_page(self, offline):

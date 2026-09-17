@@ -18,6 +18,8 @@ __all__ = [
     "FILL_MODES",
     "MARKET_FQT",
     "MARKET_PANELS",
+    "MARKET_RANGE_DEFAULT",
+    "MARKET_RANGES",
     "MarketPanel",
     "MODE_BROWSE",
     "MODE_SINGLE",
@@ -126,6 +128,35 @@ class MarketPanel:
 #: 反过来，回测那条路仍然是前复权——的 `runner.build_source()` 里钉死 `fqt=1`，
 #: 这一页的 `fqt=0` **不影响它**，两边是分开的。
 MARKET_FQT = 0
+
+
+#: 行情页「取数区间」的选项：界面上那句话 → 往回多少**年**。
+#:
+#: ★ 值就是界面上的中文（和 `MODES` / `NAV_SECTIONS` 同一条规矩）：这个下拉的
+#:   选项列表**同时**是写进 `session_state[keys.MARKET_RANGE]` 的东西，改文案
+#:   等于改状态键里存的值。
+#:
+#: ★ 上界为什么是 3 年，不是"3 年是个整数"：回退链里**最短的那条通道**决定
+#:   能取多久，而它给的比要的短时**不报错**（见 `market.short_note`）。三条
+#:   通道的实测上限（`web_source.py` 顶部那张表）：
+#:
+#:   * 腾讯 A 股 —— 按日期取、会分页，多长都行；
+#:   * 新浪 —— `datalen` 一次最多 1023 根 ≈ 4 年（回退链最后一条）；
+#:   * 腾讯美股 —— 只有 640 根 ≈ **2.5 年**，超了直接返空（`usfqkline/get`）。
+#:
+#:   3 年 ≈ 732 个交易日：A 股和新浪都够，**美股那一格够不着**——所以选到 3 年
+#:   时道琼斯那张图会短一截。那一截不藏：`market.short_note` 会在图下面写明
+#:   图上第一根是哪天（措辞**不说成因**——"通道只能给 2.5 年"和"这只标的上市晚"
+#:   从 frame 上分不出来，和浏览页那条「数据缺口（成因未知）」同一个道理）。
+MARKET_RANGES: tuple[tuple[str, int], ...] = (
+    ("1 年", 1),
+    ("2 年", 2),
+    ("3 年", 3),
+)
+
+#: 默认选哪一档。★ 是 `MARKET_RANGES` 里的**一句话**，不是下标——下标会在
+#: 增删档位时静默指到别的档上。
+MARKET_RANGE_DEFAULT = "1 年"
 
 
 MARKET_PANELS: tuple[MarketPanel, ...] = (

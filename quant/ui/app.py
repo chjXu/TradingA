@@ -237,9 +237,10 @@ def _market_page() -> None:
     路径的话，"界面上看到的行情"和"回测真正用的行情"会是两份东西，而它们
     只会在某天悄悄分叉。
 
-    ★ 区间由 `market.window()` 定（最近一年），端点取**最近一个已收盘的
-    交易日**：和回测用的是同一个 `latest_closed_session()`，所以这一页的
-    最后一根 K 线和回测能拿到的最新一根是同一根。
+    ★ 区间由 `market.window()` 定，长度来自页面上那个下拉（`presets.MARKET_RANGES`，
+    默认一年）；端点取**最近一个已收盘的交易日**：和回测用的是同一个
+    `latest_closed_session()`，所以这一页的最后一根 K 线和回测能拿到的最新
+    一根是同一根。
 
     ★ 一格里取不到**不影响**另外三格：`market.build` 把失败变成一句话，
     不往外抛（理由在那个函数里）。
@@ -258,7 +259,15 @@ def _market_page() -> None:
     views.render_market_header()
 
     source = runner.real_cache()
-    start, end = market.window(latest_closed_session())
+
+    # ★ 区间下拉**先渲染、先取值**，再算窗口——顺序反了就是"改了下拉要等下一轮
+    #   才生效"（和一级导航那条 `st.rerun()` 是同一类坑，只是这里靠顺序就够了：
+    #   窗口是在本轮之后才算的，不需要重跑脚本）。
+    #   ★ 只占一格、留两格空白：整行宽的控件在这一页太抢眼，而它是个次要开关。
+    range_column, _ = st.columns([1, 2])
+    with range_column:
+        years = widgets.market_range()
+    start, end = market.window(latest_closed_session(), years=years)
 
     for row_start in range(0, len(MARKET_PANELS), _MARKET_COLUMNS):
         row = MARKET_PANELS[row_start:row_start + _MARKET_COLUMNS]

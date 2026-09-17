@@ -26,6 +26,7 @@ from ..analytics import summary as _summary
 from ..data import names
 from ..report.figures import (
     DOWN_COLOR,
+    MA_COLORS,
     UP_COLOR,
     equity_drawdown_figure,
     heatmap_figure,
@@ -654,12 +655,18 @@ def render_market_panel(view: "market.PanelView") -> None:
 
     ★ 区域自带的 `note`（见 `presets.MarketPanel`）印在这个区域下面，不是
     页面顶上：它是**这一格特有**的说明，比如「日韩指数」画的是代理基金。
+
+    ★ 这次取数自己的 `note`（`market.short_note`）也印在这里，但**只在图上
+    真的画了东西时才印**：那句话说的是"图上的第一根是 X"，图上什么都没有的时候
+    印它就成了一句自相矛盾的话。
     """
     if not view.ok:
         st.error(f"**{view.code} {view.name}**：{view.error}")
     else:
         st.plotly_chart(_market_chart(view), width="stretch",
                         config=_MARKET_CONFIG)
+        if view.note:
+            st.caption(view.note)
 
     if view.panel.note:
         st.caption(view.panel.note)
@@ -713,6 +720,12 @@ def _market_chart(view: "market.PanelView"):
 
     ★ 成交量那一块的 y **不给缩放**（`fixedrange`）：它和 K 线共用横轴，
       滚轮缩放时两条轴会一起被拉，成交量被拉成一条直线之后就没法看了。
+
+    ★ **均线叠在 K 线那格**（`market.moving_averages`）。它在**取回的一整帧**
+      上算，所以默认视野（最近三个月）的第一根上就有值——算法、窗口表、配色
+      三样都和浏览页共用，理由在 `market.moving_averages` 的 docstring 里。
+      均值线**不进图例的"两根都给"那套**：它不是涨跌语义，所以既不按涨跌着色，
+      也不像蜡烛那样需要 `line` + `fill` 两份。
     """
     frame = view.frame
     assert frame is not None                  # 调用方只在 `ok` 时进来
@@ -741,6 +754,28 @@ def _market_chart(view: "market.PanelView"):
         ),
         row=1, col=1,
     )
+    # ★ 均线紧跟在蜡烛后面加，**在成交量之前**：plotly 的图例顺序就是 trace
+    #   顺序，而这一格的三条均线属于**上面那格**——排到成交量后面，图例看着
+    #   像是"成交量的一部分"。
+    #   窗口表与算法都来自 `market.moving_averages`（= 浏览页那张表），颜色来自
+    #   `report.figures.MA_COLORS`（= 浏览页那张表）——两张 K 线上同一个窗口
+    #   必须是同一条线、同一个颜色。
+    #   ★ `MA_COLORS[window]` 直接下标，**不 `.get(w, 灰)`**：浏览页那边
+    #   `_draw_ma` 找不到颜色会退到灰，那根灰线看着像个正经图例，没有人会去
+    #   查。这里宁可当场 `KeyError` —— 加窗口时**必须**同时决定颜色。
+    #   ★ 均线**不进**"两根都给"那一套：涨跌色是蜡烛的语义，均线没有方向。
+    for window, series in market.moving_averages(frame).items():
+        fig.add_trace(
+            go.Scatter(
+                x=series.index, y=series.values,
+                mode="lines",
+                line={"color": MA_COLORS[window], "width": 1.0},
+                name=f"MA{window}",
+                showlegend=True,
+            ),
+            row=1, col=1,
+        )
+
     fig.add_trace(
         go.Bar(
             x=frame.index, y=frame["volume"],

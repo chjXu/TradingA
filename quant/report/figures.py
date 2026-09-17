@@ -57,6 +57,7 @@ __all__ = [
     "MAX_ANNOTATED_CELLS",
     "UP_COLOR",
     "DOWN_COLOR",
+    "MA_COLORS",
 ]
 
 #: 堆叠面积图最多画几条。超过就按期间平均权重取前 N-1 条，其余并入"其他"——
@@ -310,7 +311,12 @@ def _top_n(weights, n: int):
 UP_COLOR = "#c0504d"          # 沿用净值图里基准的那支红
 DOWN_COLOR = "#2e8b57"
 #: 均线配色。窗口不在表里时退到灰。
-_MA_COLORS = {5: "#1f6fb4", 10: "#e08214", 20: "#6a3d9a"}
+#:
+#: ★ 公开（不带下划线）是有意的，理由和 `UP_COLOR` 一样：行情页那张 K 线是
+#:   plotly 画的，两根 MA5 得是**同一个蓝**——浏览页一个蓝、行情页一个绿，
+#:   用户来回看会以为有一张画错了。行情页直接下标这张表（不 `.get(w, 灰)`），
+#:   所以**加窗口时这里必须有对应的颜色**，否则那一页会当场报 `KeyError`。
+MA_COLORS = {5: "#1f6fb4", 10: "#e08214", 20: "#6a3d9a"}
 
 #: 涨跌停类标记一律用近黑，靠**记号形状**互相区分，不跟红绿蜡烛抢颜色语义。
 _MARK_DARK = "#111111"
@@ -552,7 +558,7 @@ def _draw_ma(ax, bar_x, ma: Mapping[int, Sequence[float]]) -> None:
     """均线。NaN 处的线**自然断开**——"这段没有数据"因此同时体现在蜡烛和均线上。"""
     for window in sorted(ma):
         ax.plot(bar_x, np.asarray(ma[window], dtype=float), lw=1.0,
-                color=_MA_COLORS.get(int(window), _MUTED),
+                color=MA_COLORS.get(int(window), _MUTED),
                 label=f"MA{window}", zorder=4)
 
 

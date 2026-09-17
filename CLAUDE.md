@@ -23,7 +23,7 @@ A 股量化回测框架，包名 `quant`，本机自用。Python `>=3.11`（本�
 # 跑界面（工作目录不必是仓库根，app.py 自己把根塞进 sys.path）
 .venv/Scripts/python -m streamlit run quant/ui/app.py
 
-# 跑测试（全套约 2 分钟，1026 条）
+# 跑测试（全套约 2 分钟，1046 条）
 .venv/Scripts/python -m pytest
 .venv/Scripts/python -m pytest tests/test_broker.py -k some_name
 .venv/Scripts/python -m pytest -o addopts="" -rs        # 见下面「-q 叠加」那条
@@ -157,15 +157,43 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   成交量上时，它正好压在成交量上面（用户的原话是"成交量上面的区间统计"）。
   ★ 别把 `False` 写成"缺省就行"——plotly 的缺省是 `"closest"`，照样弹框，
   只是小一点、跟着光标跑。
-- **行情页「取多少」和「先看多少」是两个值**（`market.LOOKBACK_DAYS` = 365 天、
-  `DEFAULT_VIEW_MONTHS` = 3 个月，`market.view_window` 算后者）。别合并成
-  一个：只取三个月的话，图上"缩小"就没有东西可缩。★ 三个月按
+  ⑦**均线叠在 K 线那格**（`market.moving_averages`），紧跟在蜡烛后面加——
+  plotly 的图例顺序就是 trace 顺序，排到成交量后面看着像"成交量的一部分"。
+  ★ 三样都和**浏览页共用同一份**：窗口 `browse.MA_WINDOWS`（= `market.MA_WINDOWS`）、
+  算法 `close.rolling(w).mean()`、配色 `report.figures.MA_COLORS`。各写一份的话，
+  同一个 MA5 在两页是两个颜色，用户来回看会以为有一张画错了（和 `UP_COLOR`
+  那条同一个理由）。★ 行情页是 `MA_COLORS[w]` **直接下标**，浏览页那边找不到
+  颜色会退到灰——**加窗口时必须同时补颜色**，否则这里当场 `KeyError`。
+- **行情页「取多少」和「先看多少」是两个值**（`market.DEFAULT_LOOKBACK_YEARS` = 1 年
+  那一档、`DEFAULT_VIEW_MONTHS` = 3 个月，`market.view_window` 算后者）。别合并成
+  一个：只取三个月的话，图上"缩小"就没有东西可缩。★ 三个月的起点按
   `DateOffset(months=3)` 算**日历年**，不是"90 天"（5 月 31 日往回是 2 月 29 日，
-  不是 3 月 2 日）；起点还要**夹在数据第一根上**，不然刚上市的标的图左边会空一块。
+  不是 3 月 2 日）；还要**夹在数据第一根上**，不然刚上市的标的图左边会空一块。
+  取数那一头同理：`window(as_of, years)` 用 `DateOffset(years=n)`，不是 `n*365`
+  ——跨闰年时前者**多给一天**（2024-03-01 往回一年是 2023-03-01，不是 03-02）。
+- **行情页的「取数区间」是页级控件**（`presets.MARKET_RANGES` + `keys.MARKET_RANGE`
+  + `widgets.market_range`），四格共用一档——每格一个就是八个控件挤四格，而且
+  "这格三年、那格一年"直接毁掉"并排比"这件事。★ 它的标签**要显**（页级控件没有
+  别的东西替它说话），和四个区域下拉的 `label_visibility="collapsed"` **相反**。
+  ★ 上界（3 年）不是随手定的：回退链里**最短的那条**（腾讯美股 640 根 ≈ 2.5 年）
+  决定够不够得着，新浪那条兜底（1023 根 ≈ 4 年）决定**选项本身**能开到几年——
+  5 年连 A 股都会静默少一截，而那时候页面上连一句话都没有。有测试钉着。
+  ★ 下拉必须在 `market.window()` **之前**渲染（`app._market_page`），顺序反了
+  就是"改了下拉要等下一轮才生效"，现象是"点了没反应"。
+- **通道给的比要的短时，页面上必须说一句**（`market.short_note` → `PanelView.note`）。
+  通道**不抛异常**（腾讯美股只认根数，给多少算多少），所以图上会静静地短一截
+  ——"少一段不报错"正是这一页最不能接受的那种失败。★ 判据只用**取回来的 frame**
+  的第一根，**不用** `source.notes`：那条 note 只在真的联网那次才有，落盘缓存
+  命中时读到的是**上一格**留下的旧话，写错格子比不写更糟。★ 措辞**不说成因**
+  （通道只能给这么久 / 上市晚 / 那段真没有，从 frame 上分不出来），和浏览页那条
+  「数据缺口（成因未知）」同一条规矩；留了 15 天余量给长假，免得休市日冒出一句话。
 - **行情页的版面是"两行同宽"**：标题在**框外面**，所以 `app._market_page`
   每一排铺**两行**列——上一行 `st.columns(len(row))` 放标题，下一行
   `st.columns(len(row), border=True)` 放框（下拉 + 图）。两行列数必须相同，
   改一个就得改另一个，否则标题会错到别的框头上（有测试钉着）。
+  ★ 抬头**下面**还有第三行 `st.columns([1, 2])`（左格放页级的「取数区间」）。
+  它也是**无边框**列，于是"没有边框 = 标题行"这个判据**不再成立**——测试改成
+  按"这列里有没有 `#### ` 小节标题"筛，别去数列数。
 - **一级导航的三个坑**（都是实测）：①选中态在 `keys.NAV`（状态键），按钮键走
   `keys.nav_key(分区名)`——四个是**同轮渲染的四个控件**，共用一个 key 会白屏。
   ②`type=`（蓝底）是**画的参数**，而"被按下"是渲染**之后**才知道的：写完状态

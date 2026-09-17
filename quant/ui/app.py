@@ -177,6 +177,24 @@ _CSS = """
 
   /* 表格头稍微加深，和卡片边框同一族颜色 */
   [data-testid="stDataFrame"] { border: 1px solid #e3e8ef; border-radius: 8px; }
+
+  /* 行情页每格图上方那两行读数（`views.render_market_quote` / `render_market_ma`）。
+     ★ 这里只有**间距与字号**（骨架），**颜色一个都不写**——涨跌色和均线色是
+       **语义色**，同一份 token（`figures.UP_COLOR` / `DOWN_COLOR` / `MA_COLORS`）
+       已经在画图那一层用了，抄进这里就是第二个要同步的地方。所以那两行是带着
+       `style="color:…"` 的内联色渲染出来的。
+     ★ 行距压到 0.85：两行读数紧挨着，和上面的控件、下面的图都拉开一点，
+       不然四格里每一格都像三段不相干的东西堆在一起。 */
+  .q-quote, .q-ma {
+    display: flex; flex-wrap: wrap; align-items: baseline;
+    gap: 0.15rem 0.6rem;
+    line-height: 1.35;
+    margin: 0.1rem 0 0.25rem 0.1rem;
+  }
+  .q-quote .q-price { font-size: 1.22rem; font-weight: 600; }
+  .q-quote .q-change { font-size: 0.95rem; font-weight: 600; }
+  .q-quote .q-ohl { font-size: 0.78rem; color: #5b6673; }
+  .q-ma { font-size: 0.78rem; margin-top: -0.15rem; }
 </style>
 """.replace("__APP_ICON__", _APP_ICON)
 
@@ -276,8 +294,10 @@ def _market_page() -> None:
 
         for panel, column in zip(row, st.columns(len(row), border=True)):
             with column:
-                code = widgets.market_select(panel)
-                period = widgets.market_period(panel)
+                # ★ 两个控件并排一行（`widgets.market_controls`）：标的和周期是
+                #   同一层的东西，券商 app 也是排一行。省下来那一行正好抵消
+                #   图上方新加的报价行与均线读数行。
+                code, period = widgets.market_controls(panel)
                 # ★ 周期控件**先渲染、先取值**，再算窗口——顺序反了就是"换了周期
                 #   要等下一轮才生效"（和一级导航那条 `st.rerun()` 是同一类坑，
                 #   只是这里靠顺序就够了：窗口是在本轮之后才算的）。

@@ -494,6 +494,133 @@ class TestTheMovingAverages:
         assert market.moving_averages(frame, (20,))[20].isna().all()
 
 
+# --------------------------------------------------------------------------- 格子顶上那两行读数
+
+
+def _bars(rows, start: str = "2026-01-05") -> pd.DataFrame:
+    """`[(开, 高, 低, 收), ...]` → 一帧日线。逐根手写，期望值能心算。"""
+    index = pd.bdate_range(start, periods=len(rows))
+    return pd.DataFrame(
+        [(o, h, low, c, 1e6) for o, h, low, c in rows],
+        columns=["open", "high", "low", "close", "volume"], index=index,
+    )
+
+
+class TestTheQuote:
+    """每格顶上那行报价（`market.last_quote` → `views.render_market_quote`）。"""
+
+    def test_it_reads_the_last_bar(self):
+        frame = _bars([(10.0, 10.5, 9.5, 10.0), (11.0, 11.5, 10.8, 11.0)])
+        quote = market.last_quote(frame)
+        assert quote.close == 11.0
+        assert quote.open == 11.0
+        assert quote.high == 11.5
+        assert quote.low == 10.8
+        assert quote.change == pytest.approx(0.1)      # 11 / 10 - 1
+        assert quote.direction == 1
+
+    def test_one_bar_has_no_change_at_all(self):
+        """★ 只有一根 bar 时涨跌幅是 `None`，**不是 `0.0`**。
+
+        "没有上一根可以比"和"今天平盘"在屏幕上必须长得不一样：前者是「—」。
+        写成 0.0 的话页面上会印一个 `0.00%`，那是在说一个不存在的基准。
+        """
+        quote = market.last_quote(_bars([(10.0, 10.5, 9.5, 10.2)]))
+        assert quote.close == 10.2
+        assert quote.change is None
+        assert quote.direction is None
+        assert quote.change_text == "—"
+
+    def test_a_flat_bar_has_no_sign(self):
+        """平盘**不带符号**：`+0.00%` 读起来是涨，而它没有方向。"""
+        quote = market.last_quote(_bars([(10.0, 10.5, 9.5, 10.0), (10.0, 10.2, 9.9, 10.0)]))
+        assert quote.direction == 0
+        assert quote.change_text == "0.00%"
+
+    def test_a_zero_previous_close_does_not_become_infinity(self):
+        """上一根收盘是 `0` 时**不给涨跌幅**，而不是除以 0。
+
+        `f"{inf:+.2%}"` 打印出来是 `+inf%`——一个看着像数字的东西。
+        """
+        quote = market.last_quote(_bars([(0.0, 0.0, 0.0, 0.0), (10.0, 10.5, 9.5, 10.0)]))
+        assert quote.change is None
+        assert quote.change_text == "—"
+
+    def test_the_decimals_follow_the_magnitude(self):
+        """★ ETF 挂在 1.2 元，一律两位小数会把真实波动四舍五入掉。"""
+        assert market._price(1.234) == "1.234"
+        assert market._price(3875.6) == "3,875.60"
+        assert market._price(10.0) == "10.00"
+        assert market._price(float("nan")) == "—"
+        assert market._price(None) == "—"
+
+    def test_an_empty_frame_has_no_quote(self):
+        assert market.last_quote(None) is None
+        assert market.last_quote(pd.DataFrame()) is None
+
+
+class TestTheQuoteFollowsThePeriod:
+    """★ 报价行的口径**跟着周期走**——喂错的 frame 是这条唯一的探测器。"""
+
+    #: 两周日线。第一周收到 11.4，第二周收到 12.5。
+    DAILY = [
+        (10.0, 10.5, 9.5, 10.2), (10.2, 10.8, 10.0, 10.6),
+        (10.6, 11.0, 10.4, 10.9), (10.9, 11.2, 10.7, 11.1),
+        (11.1, 11.5, 11.0, 11.4),
+        (11.4, 11.6, 11.2, 11.3), (11.3, 12.0, 11.3, 11.9),
+        (11.9, 12.2, 11.8, 12.1), (12.1, 12.4, 12.0, 12.3),
+        (12.3, 12.6, 12.2, 12.5),
+    ]
+
+    def test_daily_reads_today(self):
+        quote = market.last_quote(_bars(self.DAILY))
+        assert quote.open == 12.3               # 最后**一天**的开盘
+        assert quote.high == 12.6
+        assert quote.change == pytest.approx(12.5 / 12.3 - 1)
+
+    def test_weekly_reads_the_whole_week(self):
+        """★ 周线上「开」是**本周第一根**的开、涨跌幅是**本周 vs 上周**。
+
+        这正是页面上**不能写"今日"**的原因：那句话在日线上对、在周线上是假的，
+        而两种写法在屏幕上长得一模一样。
+        """
+        weekly = market.resample(_bars(self.DAILY), market.period_of("周线"))
+        assert len(weekly) == 2
+        quote = market.last_quote(weekly)
+        assert quote.open == 11.4               # 本周（第二周）的开盘
+        assert quote.high == 12.6               # 本周的最高
+        assert quote.low == 11.2
+        assert quote.close == 12.5
+        assert quote.change == pytest.approx(12.5 / 11.4 - 1), \
+            "涨跌幅的分母是**上一根周线**的收盘，不是上一根日线"
+
+
+class TestTheMaReadout:
+    """每格顶上第二行：各条均线**最后一根**上的读数。"""
+
+    def test_it_reads_the_last_bar_of_every_window(self):
+        frame = _frame(n=10, start="2026-09-01")
+        readout = dict(market.ma_readout(frame))
+        assert list(readout) == list(market.MA_WINDOWS)
+        # `_frame` 的收盘是 linspace(100,130,10)+0.5 → MA5 就是最后五根的均值。
+        assert readout[5] == market._price(frame["close"].iloc[-5:].mean())
+        assert readout[20] == "—", "窗口比行情长时是「—」，不是 0"
+
+    def test_the_readout_follows_the_period_too(self):
+        """★ 均线读数也读**合并后**的 frame：周线上的 MA5 是 5 **根周线**。
+
+        和报价行同一条口径。喂日线进去的话，周线上那排读数会是一个问号
+        才能解释的数——而它看着完全正常。
+        """
+        daily = _frame(n=30, start="2026-01-05")          # 6 周
+        weekly = market.resample(daily, market.period_of("周线"))
+        assert len(weekly) >= 5, "周线得够 MA5 用，否则这条测的是「—」"
+        weekly_ma5 = market._price(weekly["close"].iloc[-5:].mean())
+        assert dict(market.ma_readout(weekly))[5] == weekly_ma5
+        assert dict(market.ma_readout(daily))[5] != weekly_ma5, \
+            "日线和周线的 MA5 算出来一样——读的是同一帧？"
+
+
 # --------------------------------------------------------------------------- 少的那一截
 
 

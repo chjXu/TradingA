@@ -745,6 +745,35 @@ class TestKlineFigure:
         assert up[0] > up[1], "涨的蜡烛不是红的"
         assert down[1] > down[0], "跌的蜡烛不是绿的"
 
+    def test_both_colours_are_readable_on_white(self):
+        """★ 涨跌色画在**白底**上，所以得在白底上看得见。
+
+        这条是 2026-09-17 换跌色时加的。用户拿东方财富 App 的 K 线页当参照，
+        而那一页是**深色底**（实测背景 `#080808`），它的跌色是亮青绿
+        `#58e0d8`——在白底上的对比度只有 **1.61**，几乎看不见。做法是保色相、
+        压暗到原来的对比度：`#0d8a80`（4.23，旧的海绿是 4.25）。
+
+        没有这条下限的话，下次有人"照着那个 app 再调一下"就会把亮青绿直接搬
+        过来，而页面看着只是**浅了一点**，不报错、也不难看，只是看不清。
+
+        阈值 4.0 取 WCAG AA 对**正文**的要求（3.0 是"大字"那一档）——这两根
+        颜色画的是影线、细柱和小号数字，按正文算。
+        """
+
+        def luminance(hex_text: str) -> float:
+            channels = [int(hex_text[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+                      for c in channels]
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+        def on_white(hex_text: str) -> float:      # 白的相对亮度就是 1.0
+            return 1.05 / (luminance(hex_text) + 0.05)
+
+        for name, colour in (("涨", figures.UP_COLOR), ("跌", figures.DOWN_COLOR)):
+            ratio = on_white(colour)
+            assert ratio >= 4.0, \
+                f"{name}色 {colour} 在白底上只有 {ratio:.2f}:1，太浅了"
+
     def test_a_doji_is_drawn_as_a_flat_line_not_dropped(self):
         """一字板四价相同 → 实体高度 0。高度 0 的矩形配上边线就是一条横线，
         所以这里**不做**特殊分支；但要钉住"它确实还在图上"。"""

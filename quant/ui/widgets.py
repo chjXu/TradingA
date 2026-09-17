@@ -56,7 +56,13 @@ from ..data.calendar import latest_closed_session
 from ..data.sources.web_source import is_quote_code, search_instruments
 from ..exceptions import QuantError
 
-__all__ = ["market_select", "nav_blurb", "render_sidebar"]
+__all__ = [
+    "market_controls",
+    "market_period",
+    "market_select",
+    "nav_blurb",
+    "render_sidebar",
+]
 
 
 def _parse_codes(text: str) -> list[str]:
@@ -468,6 +474,34 @@ def market_period(panel: MarketPanel) -> MarketPeriod:
         label_visibility="collapsed",
     )
     return market.period_of(choice)
+
+
+#: 「看哪只」和「周期」那一行两格的宽度比。★ 唯一一个需要**实机看一眼**的数：
+#: 3:2 是照着标签长度估的（`sh513880 · 日经225ETF华安` 比「日线 周线 月线 年线」
+#: 长），太挤就改成上下两行，别的都不用动。
+_MARKET_CONTROL_WIDTHS = (3, 2)
+
+
+def market_controls(panel: MarketPanel) -> tuple[str, MarketPeriod]:
+    """一个区域框里那行控件：**左边「看哪只」、右边「周期」**，并排一行。
+
+    ★ 排一行是**对标券商 app** 的（标的和周期在同一行，周期是这张图的属性），
+      顺带省下一行——上面新加的报价行与均线读数行正好由它抵消，一格的高度
+      没有变高。四格并排时"高度不变"是有意义的：第二排要能在同一屏里。
+
+    ★ 两个控件各自还是独立函数（`market_select` / `market_period`），这里只
+      负责摆位置。它们的 `key` 都含区域名（`keys.market_key` / `keys.period_key`），
+      并排不改变这一点。
+
+    ★ 返回 `(代码, 周期对象)`，和分开调那两个函数拿到的是同一样东西——
+      `app._market_page` 因此只换一行调用，取数与窗口那一段一个字都不用动。
+    """
+    left, right = st.columns(_MARKET_CONTROL_WIDTHS)
+    with left:
+        code = market_select(panel)
+    with right:
+        period = market_period(panel)
+    return code, period
 
 
 def render_sidebar() -> str:

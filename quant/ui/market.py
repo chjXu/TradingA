@@ -35,6 +35,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import pandas as pd
@@ -47,7 +48,10 @@ from .presets import MARKET_FQT, MARKET_PERIODS, MARKET_PERIOD_DEFAULT, MarketPa
 __all__ = [
     "MA_WINDOWS",
     "PanelView",
+    "Quote",
     "build",
+    "last_quote",
+    "ma_readout",
     "moving_averages",
     "period_of",
     "resample",
@@ -207,6 +211,135 @@ def moving_averages(frame, windows: tuple[int, ...] = MA_WINDOWS) -> dict[int, p
     """
     close = frame["close"]
     return {window: close.rolling(window).mean() for window in windows}
+
+
+#: 缺那个数时页面上写什么。★ 用「—」而不是空白或 `0`：空白看着像"这一格没渲染
+#: 出来"，而 `0` 是一句**假话**——停牌那天不是"涨跌 0%"。
+_MISSING = "—"
+
+
+def _price(value) -> str:
+    """价格 → 页面上的字（`None` / NaN / inf 一律「—」）。
+
+    ★ 小数位**按量级分两档**：指数三千多，三位小数只是噪声；而 ETF 挂在 1.2 元，
+      一律两位会把真实波动四舍五入掉（1.234 → 1.23，那已经是 0.3% 了）。
+    """
+    if value is None:
+        return _MISSING
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return _MISSING
+    if not math.isfinite(number):
+        return _MISSING
+    return f"{number:,.3f}" if abs(number) < 10 else f"{number:,.2f}"
+
+
+def _number(value) -> float | None:
+    """`None` / NaN / inf → `None`，其余转 `float`。"""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+@dataclass(frozen=True)
+class Quote:
+    """K 线**最后一根**的读数——每格顶上那两行数字要的东西。
+
+    ★ **喂进来的是已经合并好的 frame**（`build` 的产出），所以口径跟着周期走：
+      日线上「开 / 高 / 低」是**今天**的，周线上是**本周**的、涨跌幅是
+      **本周 vs 上周**。页面上因此**只写「开 / 高 / 低」**，一个字都不提"今日"
+      ——那句话在周线、月线上是假的，而它看着完全正常。
+
+    ★ 数字长什么样**在这一个地方定**（`price_text` 等三个属性），画的那一层
+      不拼字符串：两处各拼一份的话，同一个价格在两个地方会是两种写法。
+    """
+
+    #: ★ 是 `None` 而不是 `NaN`：通道给了行、但这一格的收盘是空的（脏数据）
+    #:   时，页面上该是「—」，而不是一个算出来的 `nan`。
+    close: float | None
+    #: 当根 vs 上一根。★ **只有一根 bar 时是 `None`，不是 `0.0`**：屏幕上
+    #: "没有上一根可以比"和"今天平盘"必须长得不一样（前者是「—」）。
+    change: float | None
+    open: float | None
+    high: float | None
+    low: float | None
+
+    @property
+    def direction(self) -> int | None:
+        """`+1` 涨 / `0` 平 / `-1` 跌 / `None` 没有上一根。**颜色由它决定。**
+
+        ★ 单独立一个属性、不叫调用方自己拿 `change` 去比：`change` 是 NaN 或
+          恰好是 `-1e-18` 时，`change > 0` 那类判断会悄悄给出"跌"——而它是平的。
+        """
+        if self.change is None or not math.isfinite(self.change):
+            return None
+        if round(self.change, 6) == 0:
+            return 0
+        return 1 if self.change > 0 else -1
+
+    @property
+    def price_text(self) -> str:
+        return _price(self.close)
+
+    @property
+    def change_text(self) -> str:
+        """★ 平盘**不带符号**：`+0.00%` 读起来是涨，而它没有方向。"""
+        if self.direction is None:
+            return _MISSING
+        if self.direction == 0:
+            return "0.00%"
+        return f"{self.change:+.2%}"
+
+    @property
+    def ohl_text(self) -> str:
+        return (f"开 {_price(self.open)}　高 {_price(self.high)}"
+                f"　低 {_price(self.low)}")
+
+
+def last_quote(frame) -> Quote | None:
+    """一帧 K 线 → 最后一根的读数。空 frame → `None`。
+
+    ★ 涨跌幅的分母是**上一根**的收盘价，所以「只有一根」时它不存在（`None`）。
+      不要退化成 `0.0`——那是把"没有"说成了"平盘"。
+
+    ★ 上一根的收盘价是 `0` 时也返回 `None`：除以 0 会得到 `inf`，而
+      `f"{inf:+.2%}"` 打印出来是 `+inf%`，一个看着像数字的东西。
+    """
+    if frame is None or len(frame) == 0:
+        return None
+
+    close = _number(frame["close"].iloc[-1])
+    change = None
+    if close is not None and len(frame) > 1:
+        prev = _number(frame["close"].iloc[-2])
+        if prev:                       # 0 和 None 都落到这里
+            change = close / prev - 1
+    last = frame.iloc[-1]
+    return Quote(close, change, _number(last["open"]), _number(last["high"]),
+                 _number(last["low"]))
+
+
+def ma_readout(frame) -> tuple[tuple[int, str], ...]:
+    """一帧 K 线 → 最后一根上各条均线的读数：`((窗口, 文本), ...)`。
+
+    ★ 文本**用 `_price` 同一个格式化**，所以均线读数和上面的报价行是同一套小数位
+      ——两处各写一份的话，同一个 3875.6 在两行里会是 `3,875.60` 和 `3875.6`。
+
+    ★ 窗口比 frame 还长时那根均线是 NaN（年线上常见：取 20 年、MA20 只要 20 根，
+      但美股那一格只能取到 2.5 年）→ 写「—」。**不写 `0.00`**：那是把"算不出来"
+      说成了一个价格。
+
+    ★ 值取的是**最后一根**，和报价行同一个口径（都是"最新"）。这一页没有十字
+      光标，跟着鼠标走的那种读数是另一件事（README 的「还没做」里记着）。
+    """
+    values = {window: series.iloc[-1] if len(series) else float("nan")
+              for window, series in moving_averages(frame).items()}
+    return tuple((window, _price(value)) for window, value in values.items())
 
 
 #: 第一根比区间起点晚多少**自然日**以上才值得说一句。

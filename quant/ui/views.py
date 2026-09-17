@@ -647,6 +647,55 @@ def render_market_title(panel: "presets.MarketPanel") -> None:
     st.markdown(f"#### {panel.title}")
 
 
+def render_market_quote(view: "market.PanelView") -> None:
+    """一格顶上那行报价：最新价 / 涨跌幅 / 开 高 低。
+
+    ★ **只有这四个数**，不是不想多给：换手率、成交额、涨跌家数、涨跌停这些
+      券商页面上都有的字段，quant 的数据源**一个都拿不到**（`web_source` 的
+      三个通道只解析 OHLCV，`qstock` 那条路在这台机器上取不到数，而它本来
+      也把换手率丢掉了）。摆一个空格子比不摆更糟——那看着像"没取到数"。
+
+    ★ 字段名只说「开 / 高 / 低」，**一个字都不提"今日"**：喂进来的是**合并后**
+      的 frame，周线上这三个是**本周**的、涨跌幅是**本周 vs 上周**。写"今日"
+      在日线上对、在周线上是假的，而两种写法在屏幕上长得一模一样。
+
+    ★ 涨跌色**内联**，不走 `app._CSS`：它是**语义色**，同一份 token
+      （`UP_COLOR` / `DOWN_COLOR`）已经在画图那一层用了（`_market_chart`），
+      抄进样式表就是第二个要同步的地方。**平盘不设颜色**，让它继承页面文字色
+      ——那样不必再编一个灰，而且平盘本来就不该被染成有方向的样子。
+    """
+    quote = market.last_quote(view.frame)
+    if quote is None:
+        return
+    color = {1: UP_COLOR, -1: DOWN_COLOR}.get(quote.direction)
+    style = f' style="color:{color}"' if color else ""
+    st.markdown(
+        '<div class="q-quote">'
+        f'<span class="q-price"{style}>{quote.price_text}</span>'
+        f'<span class="q-change"{style}>{quote.change_text}</span>'
+        f'<span class="q-ohl">{quote.ohl_text}</span>'
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_market_ma(view: "market.PanelView") -> None:
+    """一格顶上第二行：各条均线**最后一根**上的读数。
+
+    ★ 颜色是 `MA_COLORS[w]` **直接下标**，和图上那三条线同一个来源——两处
+      各写一份色号的话，同一个 MA5 在图例里一个蓝、在读数里另一个蓝。
+      找不到颜色会当场 `KeyError`：那是"加了窗口没补颜色"，正该响。
+
+    ★ 值取**最后一根**（和报价行同一个口径）。跟着十字光标走的那种读数
+      是另一件事，这一页还没有光标（README 的「还没做」里记着）。
+    """
+    cells = "".join(
+        f'<span style="color:{MA_COLORS[window]}">MA{window} {text}</span>'
+        for window, text in market.ma_readout(view.frame)
+    )
+    st.markdown(f'<div class="q-ma">{cells}</div>', unsafe_allow_html=True)
+
+
 def render_market_panel(view: "market.PanelView") -> None:
     """一个区域：K 线；取不到就写清楚为什么。
 
@@ -663,6 +712,10 @@ def render_market_panel(view: "market.PanelView") -> None:
     if not view.ok:
         st.error(f"**{view.code} {view.name}**：{view.error}")
     else:
+        # ★ 两行读数在**图的上方**（对标东方财富那一页）：先看数再看形状。
+        #   顺序不能反——读数在图下面的话，"这只现在多少"要滚过一张图才看得到。
+        render_market_quote(view)
+        render_market_ma(view)
         st.plotly_chart(_market_chart(view), width="stretch",
                         config=_MARKET_CONFIG)
         if view.note:
@@ -825,7 +878,10 @@ def _market_chart(view: "market.PanelView"):
         height=_MARKET_CHART_HEIGHT,
         # ★ 底下留 26px 给刻度日期。别压到 6：那排字高 20 上下，压没了不会报错，
         #   只是图上没有日期——而 K 线图没有日期基本等于没有用。
-        margin={"l": 46, "r": 8, "t": 6, "b": 26},
+        # ★ **左边只留 8px**（原来是 46）：价格刻度改成画在**图里面**了
+        #   （`ticklabelposition="inside"`，见下面 yaxis），左边那条空白
+        #   就能还给蜡烛。四格并排时这 38px 是实打实的宽度。
+        margin={"l": 8, "r": 8, "t": 6, "b": 26},
         dragmode="pan",
         # ★ **不弹悬停浮层**（`hovermode=False`）。
         #   原来这里是 `"x unified"`：鼠标扫过时在**被悬停那一格的顶部**弹一块
@@ -852,11 +908,25 @@ def _market_chart(view: "market.PanelView"):
         #   ★ "下面那条能拖的滑块"用户明确不要：移动由 `dragmode="pan"` 承担。
         #   也**两条轴都关**：滑块挂在哪个轴上由 trace 决定，哪天换个画法就
         #   换了一条轴。
+        # ★ 底下的日期标签**只要 4 个**（对标东方财富那一页）。
+        #   `nticks` 是**按当前视野**挑的，不是钉死哪四天——缩放 / 拖动之后
+        #   前端重挑一遍，标出来的还是那一段里均摊的四个。写死 `tickvals`
+        #   做不到这件事（它跟着数据走，不跟着视野走），所以别换。
+        #   ★ 分类轴上 `nticks` 能生效**没在浏览器里实测过**（plotly 的 schema
+        #   收这个值，实测的是这个）；万一哪天前端不理它，退路是
+        #   `tickmode="array"` + 自己按视野算 4 个 `tickvals`，但那就得跟着
+        #   缩放重算，所以先留着 `nticks`。
         xaxis={"range": view_range, "type": "category", "title": None,
                "rangeslider": {"visible": False}},
         xaxis2={"range": view_range, "type": "category", "title": None,
-                "rangeslider": {"visible": False}},
-        yaxis={"title": None, "autorange": True, "fixedrange": False},
-        yaxis2={"title": None, "fixedrange": True, "tickformat": ".2s"},
+                "rangeslider": {"visible": False}, "nticks": 4},
+        # ★ 价格刻度画在**图里面**（`ticklabelposition="inside"`），不占左边那
+        #   条空白——券商 app 都是这么放的，四格并排时省下的宽度很实在。
+        #   代价是刻度字会**压在蜡烛上**（最左边那几根），这是明知的选择。
+        #   ★ K 线那格的 y 不设固定区间（`autorange`），理由见上面的 docstring。
+        yaxis={"title": None, "autorange": True, "fixedrange": False,
+               "ticklabelposition": "inside"},
+        yaxis2={"title": None, "fixedrange": True, "tickformat": ".2s",
+                "ticklabelposition": "inside"},
     )
     return fig

@@ -23,7 +23,7 @@ A 股量化回测框架，包名 `quant`，本机自用。Python `>=3.11`（本�
 # 跑界面（工作目录不必是仓库根，app.py 自己把根塞进 sys.path）
 .venv/Scripts/python -m streamlit run quant/ui/app.py
 
-# 跑测试（全套约 2 分钟，1064 条）
+# 跑测试（全套约 2 分钟，1080 条）
 .venv/Scripts/python -m pytest
 .venv/Scripts/python -m pytest tests/test_broker.py -k some_name
 .venv/Scripts/python -m pytest -o addopts="" -rs        # 见下面「-q 叠加」那条
@@ -103,6 +103,11 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   只在工作目录是仓库根时生效，而注入的 CSS 从哪启动都在。改样式**只用 `data-testid`
   选择器**：`st-emotion-cache-xxxx` 那种哈希类名每次发版都变，写它的样式会在某次升级后
   静默失效（页面看着只是"没那么紧凑了"）。
+  ★ 有一类颜色**不在这两处**，是对的：**语义色**——涨跌色与均线色
+  （`report.figures.UP_COLOR` / `DOWN_COLOR` / `MA_COLORS`）。它们由**画图那一层
+  和读数的标记一起**从 `figures` 引，**内联**在 HTML 里，不进 `_CSS`。理由：
+  同一个涨色在 plotly 的蜡烛和上面那行数字上必须是同一个，抄进样式表就是第二个
+  要同步的地方（"同一个 MA5 在两页是两个颜色"那条的同一类坑）。
 
 ### UI 约定（碰 `ui/` 时）
 
@@ -172,6 +177,13 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   **绿涨红跌**，图看着很正常但每根蜡烛都在说反话。色号引
   `report.figures.UP_COLOR` / `DOWN_COLOR`（为此把它们从 `_UP_COLOR` 改成公开名），
   不在这里重写一份。
+  ★ **跌色 2026-09-17 换过一代**：`#2e8b57`（海绿）→ `#0d8a80`（青绿），色相取自
+  东方财富 App（实测 `#58e0d8`），**但那个原色不能直接用**——它在**白底**上的
+  对比度只有 **1.61**，东财那一页是深色底（实测 `#080808`）。做法是保色相、
+  压暗到原来的对比度（4.25 → 4.23）。★ 涨色没动：东财实测 `#b04040` 和现有的
+  `#c0504d` 是同一族砖红。★ `tests/test_report_figures.py` 有一条**白底对比度
+  ≥ 4.0** 的下限钉着这两个色号，防止下次"照着那个 app 再调一下"时把亮青绿搬过来
+  ——那种改动不报错、也不难看，只是看不清。
   ★ K 线那格的 y **不设固定区间**（`autorange`）：初始视野是三个月而数据是
   一年，把 y 钉在三个月的高低点上，缩回一年时上面那段就被**裁掉**——图上
   少一截而不报错。代价是初次渲染时三个月那段看着扁一点，一缩放 y 就重算了；
@@ -189,6 +201,27 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   颜色会退到灰——**加窗口时必须同时补颜色**，否则这里当场 `KeyError`。
   ★ 窗口数的是**根数、不随周期换算**：年线上的 MA5 是"5 根年线" = 5 年。
   这是主流券商 app 的做法，也是 `MA_WINDOWS` 那张表本来的意思。
+  ⑧**图上方两行读数**（2026-09-17 照着东方财富个股页加的）：
+  `views.render_market_quote`（报价）+ `render_market_ma`（均线读数），
+  在 `st.plotly_chart` **之前**。★ 报价**只有四个数**——最新价 / 涨跌幅 /
+  开 高 低，全部来自最后一根 bar（`market.last_quote`）。**换手率、成交额、
+  涨跌家数、涨跌停、净流入一个都拿不到**（`web_source` 的三个 Transport 只
+  解析 OHLCV，`qstock` 那条路本机取不到数、本来也丢掉了换手率），摆一个填不上
+  的字段比不摆更糟。★ **口径跟着周期走**：喂进去的是**合并后**的 frame，所以
+  周线上的「开 / 高 / 低」是**本周**的、涨跌幅是**本周 vs 上周**——页面上
+  **一个字都不提"今日"**，那句话在日线上对、在周线上是假的而两种写法长得一样。
+  ★ 数字**只在一处格式化**（`market._price`：`>= 10` 两位、`< 10` 三位——ETF
+  挂在 1.2 元，两位会把 0.3% 的波动四舍五入掉）。★ 颜色**内联**（`UP_COLOR` /
+  `DOWN_COLOR` / `MA_COLORS`），不进 `_CSS`：那是语义色，同一份 token 已经在
+  画图那层用了，抄进样式表就是第二个要同步的地方。★ 均线读数用
+  `MA_COLORS[w]` **直接下标**（同 ⑤ 的理由），窗口比行情长时写「—」不写 0。
+  ⑨**价格刻度画在图里**（`yaxis` / `yaxis2` 都 `ticklabelposition="inside"`），
+  底下的日期标签**只要 4 个**（`xaxis2.nticks = 4`）。两者都是东财那一页的样子。
+  ★ `margin.l` 要**跟着从 46 降到 8**：只搬刻度不搬边距，左边会白留一条，
+  不报错、只是四格并排时白白窄一截（有测试钉着）。★ `nticks` 是**按当前视野**
+  挑的（缩放之后重挑），所以别换成写死的 `tickvals`——那个跟着数据走、不跟着
+  视野走。★ 不画最高/最低箭头标注：annotation 钉在**数据坐标**上，视野一缩
+  就跑到屏幕外，比不标更糟。
 - **行情页「取多少」和「先看多少」是两个值**（`period.lookback_years`、
   `period.view_months`，`market.view_window` 算后者）。别合并成一个：只取
   默认视野那一段的话，图上"缩小"就没有东西可缩。★ 两样都按 **`DateOffset`**
@@ -207,6 +240,13 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   两个都摊开就是四行控件挤一格），但不能删——删了读屏软件念不出来。
   ★ key **含区域名**（`keys.period_key`），和 `market_key` 同一条规矩：四格是
   同轮渲染的四个控件，共用一个 key 直接白屏；含下标则会在增删区域时静默挪位。
+  ★ 两个控件**并排一行**，由 `widgets.market_controls(panel)` 摆位（内层
+  `st.columns([3, 2])`），`app._market_page` 只调它一个。省下来那一行正好抵消
+  图上方新加的两行读数——一格的总高度没变。★ 宽度比 `_MARKET_CONTROL_WIDTHS`
+  是这一页唯一一个**要实机看一眼**的参数；太挤就退回上下两行。
+  ★ 并排之后那个周期控件在框里**多套了一层**，所以 `AppTest` 里"控件在不在
+  框里"必须**递归**读元素树（直接子节点只看得到那个 `Block`）——
+  `tests/test_ui_app.py` 的 `keys_under` 就是干这个的。
   ★ **窗口只能在循环里算**（`app._market_page`）：周期是每格自己的，取多长
   （`lookback_years`）自然也是——提到循环外面就是四格共用一个周期了，而图上
   只表现为"都变长了"，不报错。控件也必须排在 `market.window()` **之前**，
@@ -248,10 +288,11 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   「数据缺口（成因未知）」同一条规矩；留了 15 天余量给长假，免得休市日冒出一句话。
 - **行情页的版面是"两行同宽"**：标题在**框外面**，所以 `app._market_page`
   每一排铺**两行**列——上一行 `st.columns(len(row))` 放标题，下一行
-  `st.columns(len(row), border=True)` 放框（下拉 + 图）。两行列数必须相同，
-  改一个就得改另一个，否则标题会错到别的框头上（有测试钉着）。
-  ★ 测试按"这列里有没有 `#### ` 小节标题"筛，别去数列数：页头现在只有那两行，
-  但"无边框 = 标题行"本来就不是这条测试想说的东西（框里的周期控件也在一列里）。
+  `st.columns(len(row), border=True)` 放框（控件 + 图上方两行读数 + 图 + 说明）。
+  两行列数必须相同，改一个就得改另一个，否则标题会错到别的框头上（有测试钉着）。
+  ★ 测试按"这列里有没有 `#### ` 小节标题"筛，别去数列数：不带边框的列**远不止
+  那四个标题列**——每个框里那行控件自己就是一对无边框列（`market_controls`），
+  四个框就是八列。"无边框 = 标题行"本来就不是这条测试想说的东西。
 - **一级导航的三个坑**（都是实测）：①选中态在 `keys.NAV`（状态键），按钮键走
   `keys.nav_key(分区名)`——四个是**同轮渲染的四个控件**，共用一个 key 会白屏。
   ②`type=`（蓝底）是**画的参数**，而"被按下"是渲染**之后**才知道的：写完状态

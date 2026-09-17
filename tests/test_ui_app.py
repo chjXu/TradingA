@@ -452,11 +452,23 @@ class TestTheMarketPage:
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        def keys_inside(column):
-            return {child.key for child in column.children.values()
-                    if getattr(child, "key", None)}
+        def keys_under(node):
+            """`node` 底下**所有层**带 key 的控件。★ 必须递归：周期控件现在在
+            框里面**还套着一层**（`widgets.market_controls` 把「看哪只」和它
+            并排成一行，用的是内层 `st.columns`），只看直接子节点就会漏掉它
+            ——而那正好是这条测试要防的"控件搬到页头去了"的**假红**。"""
+            found: set[str] = set()
+            # ★ 叶子节点（`st.markdown` 那些）**没有** `children` 属性，取它会
+            #   掉到 `__getattr__` 里再抛 `AttributeError`——所以要用 `getattr`
+            #   兜一下，不能直接 `.children`。
+            for child in (getattr(node, "children", None) or {}).values():
+                key = getattr(child, "key", None)
+                if key:
+                    found.add(key)
+                found |= keys_under(child)
+            return found
 
-        inside = set().union(*[keys_inside(c) for c in at.get("column")
+        inside = set().union(*[keys_under(c) for c in at.get("column")
                                if c.proto.show_border])
         for panel in MARKET_PANELS:
             assert keys.period_key(panel.title) in inside, \
@@ -563,6 +575,131 @@ class TestTheMarketPage:
             assert abs((pd.Timestamp(xs[end]) - visible).days
                        - 92) < 10, f"默认视野第一根是 {visible:%Y-%m-%d}"
 
+    def _readouts(self, at, css_class: str) -> list[str]:
+        """页面上那几行读数（`views.render_market_quote` / `render_market_ma` 画的）。"""
+        return [str(m.value) for m in at.get("markdown")
+                if f'class="{css_class}"' in str(m.value)]
+
+    def test_every_box_shows_a_quote_for_the_last_bar(self, offline):
+        """★ 每格顶上那行报价：最新价 / 涨跌幅 / 开 高 低，取自**最后一根**。
+
+        对标东方财富那个个股页的顶部报价栏。
+        ★ **只有这四个数**——换手率、成交额、涨跌家数这些东西券商页面上都有，
+        而 quant 的数据源**一个都拿不到**（`web_source` 的三个通道只解析 OHLCV）。
+        摆一个填不上的字段比不摆更糟：那看着像"这一格没取到数"。所以那几个词
+        出现在这里就是错的。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        rows = self._readouts(at, "q-quote")
+        assert len(rows) == len(MARKET_PANELS) == 4, "每格该有一行报价"
+
+        frame = offline.get_bars(MARKET_PANELS[0].choices[0][0])
+        quote = market.last_quote(frame)
+        colour = {1: UP_COLOR, -1: DOWN_COLOR}.get(quote.direction)
+        assert colour, "这帧假数据的最后一根是平盘——这条测试就没法验方向了"
+        for row in rows:
+            assert quote.price_text in row
+            assert quote.change_text in row
+            assert quote.ohl_text in row
+            assert f'style="color:{colour}"' in row, "涨跌没染在颜色上"
+            for absent in ("换手", "成交额", "涨跌家数", "净流入"):
+                assert absent not in row, f"数据源里没有「{absent}」，摆上去是个空格子"
+
+    def test_the_quote_follows_the_period(self, offline):
+        """★ 换成周线之后涨跌幅**变了**——报价读的是**合并后**的 frame。
+
+        这是"喂错了 frame"在页面这一层的唯一探测器。喂日线进去的话，周线上
+        那行读数是"今天"的数，而它看着完全正常——不比不知道。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+        before = self._readouts(at, "q-quote")[0]
+
+        box = next(r for r in at.radio if r.key.startswith(keys.MARKET_PERIOD + "_"))
+        box.set_value("周线").run()
+        after = self._readouts(at, "q-quote")[0]
+        assert after != before, "换了周期报价一行没动——读的还是日线那一帧"
+
+        weekly = market.resample(
+            offline.get_bars(MARKET_PANELS[0].choices[0][0]),
+            market.period_of("周线"))
+        quote = market.last_quote(weekly)
+        assert quote.change_text in after
+        assert quote.ohl_text in after
+
+    def test_every_box_shows_the_ma_readout_in_the_chart_colours(self, offline):
+        """★ 均线读数用 `MA_COLORS`——和图上那三条线**同一张表**。
+
+        两处各写一份色号的话，同一个 MA5 在图例里一个蓝、在读数里另一个蓝，
+        用户来回看会以为有一张画错了（和 `UP_COLOR` 那条同一个理由）。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        rows = self._readouts(at, "q-ma")
+        assert len(rows) == len(MARKET_PANELS) == 4, "每格该有一行均线读数"
+
+        readout = market.ma_readout(
+            offline.get_bars(MARKET_PANELS[0].choices[0][0]))
+        for row in rows:
+            for window, text in readout:
+                assert f'color:{MA_COLORS[window]}">MA{window} {text}' in row, \
+                    f"MA{window} 的读数或颜色不对"
+
+    def test_the_price_scale_is_inside_and_only_four_dates_below(self, offline):
+        """★ 价格刻度画进图里、底部只要 4 个日期——都照东财那一页。
+
+        ★ 刻度搬进图里之后左边那 38px 就还给蜡烛了，所以 `margin.l` 必须跟着
+        变小：只改 `ticklabelposition` 的话左边会**白留一条**，不报错，只是
+        四格并排时白白窄一截。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        for chart in at.get("plotly_chart"):
+            layout = json.loads(chart.proto.spec)["layout"]
+            assert layout["yaxis"]["ticklabelposition"] == "inside"
+            assert layout["yaxis2"]["ticklabelposition"] == "inside"
+            assert layout["xaxis2"]["nticks"] == 4, "底下的日期标签该只要 4 个"
+            assert layout["margin"]["l"] <= 10, \
+                "刻度搬进图里了，左边还留着那条空白"
+
+    def test_the_two_controls_share_one_row(self, offline):
+        """★ 「看哪只」和「周期」**并排一行**（`widgets.market_controls`）。
+
+        标的和周期是同一层的东西（都是"这张图"的属性），券商 app 也是排一行。
+        省下来那一行正好抵消图上方新加的两行读数——所以这条测试的另一半是
+        "一格没有变高"。
+
+        ★ 读元素树：框里那个 `Block` 下恰好两列，一列装下拉、一列装 radio。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        def keys_under(node):
+            found = set()
+            for child in (getattr(node, "children", None) or {}).values():
+                key = getattr(child, "key", None)
+                if key:
+                    found.add(key)
+                found |= keys_under(child)
+            return found
+
+        boxes = [c for c in at.get("column") if c.proto.show_border]
+        assert len(boxes) == len(MARKET_PANELS)
+        for box, panel in zip(boxes, MARKET_PANELS):
+            blocks = [ch for ch in box.children.values()
+                      if type(ch).__name__ == "Block"]
+            assert len(blocks) == 1, "这行控件该是**一个** Block（一次 st.columns）"
+            inner = [ch for ch in blocks[0].children.values()
+                     if type(ch).__name__ == "Column"]
+            assert len(inner) == 2, "该是并排的两格"
+            holders = [keys_under(col) for col in inner]
+            assert keys.market_key(panel.title) in holders[0], "下拉在左边那格"
+            assert keys.period_key(panel.title) in holders[1], "周期在右边那格"
+
     def test_every_panel_has_its_own_selectbox(self, offline):
         """★ 四格各一个**选标的**的下拉。
 
@@ -618,10 +755,10 @@ class TestTheMarketPage:
                     if type(child).__name__ == "Markdown"
                     and str(child.value).startswith("#### ")]
 
-        # ★ 不带边框的列**不止四列**：抬头下面那行「周期」也是
-        #   （`app._market_page` 铺的 `st.columns([1, 2])`）。所以这里数的是
-        #   **带标题的那些列**——"所有无边框列都恰好一个标题"这句话现在
-        #   已经不成立了，而它从来不是这条测试想说的东西。
+        # ★ 不带边框的列**远不止四列**：每个框里那行控件还是一对无边框列
+        #   （`widgets.market_controls` 的 `st.columns([3, 2])`，四个框就是八列）。
+        #   所以这里数的是**带标题的那些列**——"所有无边框列都恰好一个标题"
+        #   这句话本来就不成立，也从来不是这条测试想说的东西。
         titled = [c for c in tops if headings(c)]
         assert len(titled) == len(MARKET_PANELS), "每个框上方恰好一个标题列"
         assert [len(headings(c)) for c in titled] == [1] * 4

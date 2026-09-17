@@ -52,6 +52,7 @@ __all__ = [
     "period_of",
     "resample",
     "short_note",
+    "view_indices",
     "view_window",
     "window",
 ]
@@ -164,6 +165,26 @@ def view_window(frame, period: MarketPeriod = DEFAULT_PERIOD) -> tuple[pd.Timest
     first = pd.Timestamp(frame.index[0]).normalize()
     last = pd.Timestamp(frame.index[-1]).normalize()
     return max(last - pd.DateOffset(months=period.view_months), first), last
+
+
+def view_indices(frame, period: MarketPeriod = DEFAULT_PERIOD) -> tuple[int, int]:
+    """一帧 K 线 → 默认视野那两个端点在**分类轴上的序号**（含首含尾）。
+
+    ★ **为什么不能直接把 `view_window` 的两个日期交给 plotly**：这一页的横轴
+      是 `type="category"`（等距分类轴，理由见 `views._market_chart` 的
+      docstring），而 plotly 的分类轴上 `range` 收的是**序号**不是日期——
+      "每个类别按它出现的先后从 0 开始编号"。交日期进去不会报错，只会
+      夹出一个别的区间。
+
+    ★ `searchsorted` 正好把 `view_window` 那条**夹取**（起点不早于第一根）
+      一并接住了：起点早于第一根时它返回 0。最后一个端点直接取 `len - 1`
+      ——`view_window` 的终点本来就是最后一根。
+
+    ★ 起点落在两个 bar **中间**时取的是它**右边**那根（下一根）：视野因此
+      可能比"三个月"短几天。写死"从第几根开始"不行——那会随节假日变。
+    """
+    start, _ = view_window(frame, period)
+    return int(frame.index.searchsorted(start)), len(frame) - 1
 
 
 def moving_averages(frame, windows: tuple[int, ...] = MA_WINDOWS) -> dict[int, pd.Series]:

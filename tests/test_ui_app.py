@@ -390,6 +390,25 @@ class TestTheMarketPage:
             assert [int(np.isnan(_plain_array(t["y"])).sum()) for t in mas] == \
                 [w - 1 for w in MA_WINDOWS]
 
+    def test_every_trace_shares_one_x(self, offline):
+        """★ 五条 trace（蜡烛 / 三条均线 / 成交量）必须**共用同一个 x**。
+
+        分类轴的类别表是按"出现的先后"收集的：其中一条换了写法（时间戳
+        换成字符串、或者各自拿自己的 index），前端就编出**两份**类别表，
+        两条线在图上**错位**——不报错，只是均线整体挪了半根，看着像是那只
+        标的的均线本来就算得偏。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        for chart in at.get("plotly_chart"):
+            traces = json.loads(chart.proto.spec)["data"]
+            assert len(traces) == 2 + len(MA_WINDOWS)
+            candle_x = traces[0]["x"]
+            assert candle_x, "蜡烛没有 x"
+            for trace in traces[1:]:
+                assert trace["x"] == candle_x, f"{trace['name']} 的 x 和别人不一样"
+
     def test_every_box_has_its_own_period_control(self, offline):
         """★ 「周期」在**每个框里面**，四格各有各的。
 
@@ -504,25 +523,36 @@ class TestTheMarketPage:
             assert bars_and_ma(index)[0] == daily_bars, f"第 {index + 1} 格跟着变了"
 
     def test_the_chart_opens_on_the_last_three_months(self, offline):
-        """默认视野：最近三个月。
+        """默认视野：最近三个月（分类轴上是**序号**）。
 
-        ★ 断言"起止相差三个月"而不是写死两个日期：写死就变成了在测假数据
-        源的构造，而"最后一根落在哪天"会随 `_FakeSource` 变。
+        ★ 断言的是"屏幕上第一根"落在哪一天，不是写死两个序号：序号会随
+        假数据源的构造变，而"打开时第一根是三个月前那一根"才是这条想说的事。
         也**不**断言"三个月以内的数据一个字都不画"——那是 plotly 的事。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
         for chart in at.get("plotly_chart"):
-            layout = json.loads(chart.proto.spec)["layout"]
+            spec = json.loads(chart.proto.spec)
+            layout = spec["layout"]
             # ★ 两块共用横轴之后，**被跟随的是下面那条**：`shared_xaxes=True`
             #   把 `matches` 挂在上面那条上（`xaxis.matches == "x2"`），写在
             #   上面那条的 `range` 会被它覆盖——不报错，只是一打开就是一年。
             #   所以"默认视野"这条断言必须对着**下面**那条，并且钉住匹配方向。
             assert layout["xaxis"]["matches"] == "x2"
-            start, end = (pd.Timestamp(v) for v in layout["xaxis2"]["range"])
-            assert end - pd.DateOffset(months=3) == start
-            assert (end - start).days < 120, "默认视野不该接近一年"
+            assert layout["xaxis2"]["type"] == "category", "横轴不是等距分类轴"
+            xs = spec["data"][0]["x"]
+            # ★ x 是 `%Y-%m-%d` 字符串，不是时间戳：分类轴的刻度标签就是类别名
+            #   本身，传时间戳的话标签会是 `2026-09-16T00:00:00.000000000`。
+            assert all(isinstance(v, str) and len(v) == 10 for v in xs), xs[:2]
+            start, end = layout["xaxis2"]["range"]
+            # 序号是整数，而且末根就是**最后一根**（默认视野一直看到今天）
+            assert (start, end) == (int(start), int(end))
+            assert end == len(xs) - 1
+            # 屏幕上第一根 ≈ 三个月前那一根（±一周，看节假日落在哪）
+            visible = pd.Timestamp(xs[start])
+            assert abs((pd.Timestamp(xs[end]) - visible).days
+                       - 92) < 10, f"默认视野第一根是 {visible:%Y-%m-%d}"
 
     def test_every_panel_has_its_own_selectbox(self, offline):
         """★ 四格各一个**选标的**的下拉。

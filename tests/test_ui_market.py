@@ -399,6 +399,31 @@ class TestTheDefaultView:
         assert start == pd.Timestamp(frame.index[0]) > \
             end - pd.DateOffset(months=3)
 
+    def test_the_indices_are_what_the_category_axis_takes(self):
+        """★ 分类轴的 `range` 收的是**序号**，不是日期。
+
+        plotly 的规矩：axis `type` 是 `category` 时，range 用"每个类别按
+        出现的先后从 0 开始编号"的那个号。交日期进去**不报错**，只是夹出
+        一个别的区间——所以这层转换得有个地方算，不能让 `views` 去猜。
+        """
+        frame = _frame(n=200, start="2026-01-02")
+        start, _ = market.view_window(frame)
+        i0, i1 = market.view_indices(frame)
+
+        assert i1 == len(frame) - 1, "视野的右端一直是最后一根（能看到今天）"
+        assert 0 < i0 < i1
+        assert pd.Timestamp(frame.index[i0]) >= start, "第一根画早了"
+        assert pd.Timestamp(frame.index[i0 - 1]) < start, \
+            "i0 不是**第一根**落进视野的——前面还藏着一根"
+
+    def test_a_short_history_still_starts_at_zero(self):
+        """★ 起点早于第一根时 `searchsorted` 给 0——`view_window` 那条夹取
+
+        在序号这一层**自动**成立，不用再写一遍。
+        """
+        frame = _frame(n=10, start="2026-09-01")
+        assert market.view_indices(frame) == (0, 9)
+
     def test_an_empty_frame_is_not_a_view(self):
         """★ 空 frame 抛，不给一个"空的默认区间"——那会画出一张空白图，
 

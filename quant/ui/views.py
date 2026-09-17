@@ -701,11 +701,19 @@ def _market_chart(view: "market.PanelView"):
       而 matplotlib 那张只能整段画完。代价是两张 K 线的画法各有一套，
       共同的那部分（**红涨绿跌**）靠 `report.figures` 的色号对齐。
 
-    ★ 横轴是**日期轴**，不是浏览页那种位置轴。浏览页用位置轴是因为它要
-      对着交易日历标缺口——那需要"一格 = 一个交易日"。这一页不标缺口，
-      而日期轴上周末与休市**自然断开**，缩放的时候看到的是真实的时间跨度。
-      ★ 合并成周 / 月 / 年线之后这一点**照旧成立**：横轴仍是真的日期，
-      所以"一个月一根"和"一天一根"用的是同一套缩放和拖动。
+    ★ 横轴是**等距的分类轴**（`type="category"`），不是日期轴——用户点名要的
+      是券商 app 那个观感：蜡烛**肩并肩**，周末与长假不占位置。日期轴上
+      "周五→周一"中间是**空的**（实测上证指数一年里有 45 处这样的 3 天空档，
+      外加春节 9 天），于是整张图看着断断续续。
+      ★ 代价要认下来：分类轴上**时间不再是等距的**——停牌三个月和停牌一天，
+      在图上是同一个宽度。这一页问的是"它长什么样"，时间跨度由四个周期的
+      选择表达（日 / 周 / 月 / 年各是一格一天 / 一周 / 一月 / 一年）；
+      要判"哪一段有缺口"是**浏览页**的事，它那边的位置轴上缺口看得见。
+      ★ x 传的是 **`%Y-%m-%d` 字符串**，不是 `DatetimeIndex`：分类轴的刻度
+      标签就是类别名本身，直接传时间戳的话标签会是
+      `2026-09-16T00:00:00.000000000` 那种一长串。
+      ★ 合并成周 / 月 / 年线之后这一点照旧：一格还是那个周期的**最后一根
+      真实行情**那天（`market.resample`），缩放和拖动都是同一套。
 
     ★ y 轴**不设固定区间**（`autorange`）：初始视野只是取回的那一段的一部分
       （日线是最近三个月 / 一年），若把 y 钉在初始视野的高低点上，缩回整段时
@@ -740,7 +748,9 @@ def _market_chart(view: "market.PanelView"):
     frame = view.frame
     assert frame is not None                  # 调用方只在 `ok` 时进来
     assert len(frame) > 0
-    start, end = market.view_window(frame, view.period)
+    # ★ 三条 trace **共用同一个 x**：分类轴的类别表是按"出现的先后"收集的，
+    #   三条给不同的写法（时间戳 / 字符串）就会编出两份类别表，画出来错位。
+    x = frame.index.strftime("%Y-%m-%d")
 
     volume_colors = [UP_COLOR if up else DOWN_COLOR
                      for up in (frame["close"] >= frame["open"])]
@@ -752,7 +762,7 @@ def _market_chart(view: "market.PanelView"):
     )
     fig.add_trace(
         go.Candlestick(
-            x=frame.index,
+            x=x,
             open=frame["open"], high=frame["high"],
             low=frame["low"], close=frame["close"],
             # ★ 两根都要给：`line.color` 是影线，`fillcolor` 是实体。只给一个
@@ -777,7 +787,7 @@ def _market_chart(view: "market.PanelView"):
     for window, series in market.moving_averages(frame).items():
         fig.add_trace(
             go.Scatter(
-                x=series.index, y=series.values,
+                x=x, y=series.values,
                 mode="lines",
                 line={"color": MA_COLORS[window], "width": 1.0},
                 name=f"MA{window}",
@@ -788,7 +798,7 @@ def _market_chart(view: "market.PanelView"):
 
     fig.add_trace(
         go.Bar(
-            x=frame.index, y=frame["volume"],
+            x=x, y=frame["volume"],
             marker={"color": volume_colors},
             name="成交量",
             showlegend=False,
@@ -796,13 +806,14 @@ def _market_chart(view: "market.PanelView"):
         row=2, col=1,
     )
 
-    # ★ 默认视野（最近三个月）。**两条横轴都写**，而且必须是同一个表达式：
+    # ★ 默认视野（约 60 根）。**两条横轴都写**，而且必须是同一个表达式：
     #   `shared_xaxes=True` 会把 `matches: "x2"` 挂在**上面**那条上（上面
     #   跟随下面），于是写在上面那条的 `range` 会被覆盖——覆盖之后**不报错**，
     #   只是"一打开就是一年"。写下面那条是跟着 `matches` 的方向走；上面那条
     #   再写一份，是防那个方向在别的版本里反过来。两处用同一个变量，
     #   所以不存在"两处不一致"这种失效方式。
-    view_range = [start, end]
+    # ★ 分类轴上的 `range` 是**序号**（`market.view_indices`），不是日期。
+    view_range = list(market.view_indices(frame, view.period))
 
     fig.update_layout(
         height=_MARKET_CHART_HEIGHT,
@@ -818,8 +829,12 @@ def _market_chart(view: "market.PanelView"):
         hovermode=False,
         # ★ 刻度字压小：一格只有半屏宽，出厂字号会跟 K 线抢地方。
         font={"size": 11},
-        xaxis={"range": view_range, "type": "date", "title": None},
-        xaxis2={"range": view_range, "type": "date", "title": None},
+        # ★ 两条轴都**显式**写 `type="category"`，不把推断交给 plotly：不写的话
+        #   轴的种类由前端看着数据决定（`%Y-%m-%d` 这种字符串在它眼里是日期），
+        #   而那是**我们这边看不见、也测不出来**的一件事——图上只会悄悄地
+        #   回到"周末占位置"那副样子。有测试钉着这两个 `type`。
+        xaxis={"range": view_range, "type": "category", "title": None},
+        xaxis2={"range": view_range, "type": "category", "title": None},
         yaxis={"title": None, "autorange": True, "fixedrange": False},
         yaxis2={"title": None, "fixedrange": True, "tickformat": ".2s"},
     )

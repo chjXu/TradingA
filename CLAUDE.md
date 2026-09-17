@@ -23,7 +23,7 @@ A 股量化回测框架，包名 `quant`，本机自用。Python `>=3.11`（本�
 # 跑界面（工作目录不必是仓库根，app.py 自己把根塞进 sys.path）
 .venv/Scripts/python -m streamlit run quant/ui/app.py
 
-# 跑测试（全套约 2 分钟，1061 条）
+# 跑测试（全套约 2 分钟，1064 条）
 .venv/Scripts/python -m pytest
 .venv/Scripts/python -m pytest tests/test_broker.py -k some_name
 .venv/Scripts/python -m pytest -o addopts="" -rs        # 见下面「-q 叠加」那条
@@ -140,10 +140,25 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   用涨色），和蜡烛同一个判据；成交量只有大小没有方向，一排灰柱子读不出
   "放量上涨还是放量下跌"。成交量那格的 y 要 `fixedrange`，否则滚轮缩放
   会把两条轴一起拉，柱子被拉成一条直线；
-  ④**默认视野（最近三个月）的 `range` 必须写在 `xaxis2` 上**：
+  ④**默认视野（约 60 根）的 `range` 必须写在 `xaxis2` 上**：
   `shared_xaxes=True` 把 `matches: "x2"` 挂在**上面**那条（上面跟随下面），
   写在上面会被覆盖——**覆盖不报错**，只是一打开就是一年。上面那条也写了
   一份（同一个变量），防那个方向在别的版本里反过来；
+  ④′**横轴是等距的 `type="category"`**，不是日期轴——用户点名要券商 app
+  那个观感：蜡烛**肩并肩**。日期轴上"周五→周一"中间是**空的**（实测上证
+  指数一年里有 45 处 3 天空档，外加春节 9 天），整张图看着断断续续。
+  三条一起才有这个效果，少一条就是"看着改好了其实没改"：
+  * **x 传 `%Y-%m-%d` 字符串**（`frame.index.strftime`），不是 `DatetimeIndex`
+    ——分类轴的刻度标签就是**类别名本身**，传时间戳会印出
+    `2026-09-16T00:00:00.000000000`；
+  * **五条 trace 共用同一个 x**：类别表是按"出现的先后"收集的，其中一条
+    换写法就编出两份表，两条线**错位**画而不报错（有测试逐条比对 x）；
+  * **`range` 换成序号**（`market.view_indices`）：分类轴的 range 用
+    "每个类别从 0 开始按出现先后编号"的那个号，交日期进去不报错、夹出别的
+    区间。`searchsorted` 顺手把"起点夹在第一根上"也接住了。
+  ★ 代价要认下来：分类轴上**时间不再等距**——停牌三个月和停牌一天是同一个
+  宽度。这一页问的是"它长什么样"，跨度由周期表达；**判缺口是浏览页的事**
+  （那边是位置轴，缺口看得见）；
   ⑤**红涨绿跌要两根都给**——`increasing`/`decreasing` 各有 `line.color`
   （影线）和 `fillcolor`（实体），只给一半的话另一半还是 plotly 出厂的
   **绿涨红跌**，图看着很正常但每根蜡烛都在说反话。色号引
@@ -172,6 +187,9 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   算（月 / 年），不是固定天数——"3 个月"不是 90 天（5 月 31 日往回是 2 月 29 日），
   "2 年"也不是 730 天（跨闰年时 `DateOffset` **多给一天**，方向是安全的）。
   ★ 视野起点还要**夹在数据第一根上**，不然刚上市的标的图左边会空一块。
+  ★ `view_window` 给的是**日期**，而画图那一层要的是**分类轴上的序号**
+  ——中间隔着 `market.view_indices`（`searchsorted`），别把日期直接塞进
+  `range`（见下面那条 ④′）。
 - **行情页的「周期」在每格自己的框里面**（`presets.MARKET_PERIODS` +
   `keys.period_key(区域名)` + `widgets.market_period(panel)`），和"看哪只标的"
   那个下拉并排——用户点名要的位置：周期是**这张图**的属性，和"这张图画的是

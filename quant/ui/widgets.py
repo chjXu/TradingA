@@ -435,29 +435,37 @@ def market_select(panel: MarketPanel) -> str:
     )
 
 
-def market_period() -> MarketPeriod:
-    """行情页的「周期」下拉（日线 / 周线 / 月线 / 年线）。返回**周期对象**。
+def market_period(panel: MarketPanel) -> MarketPeriod:
+    """某个行情区域框里的「周期」（日线 / 周线 / 月线 / 年线）。返回**周期对象**。
 
-    ★ 这是**页级**控件，四个区域共用一档（`presets.MARKET_PERIODS`）：一格里
-      再塞一个周期下拉就是八个控件挤在四格里，而且"这一格看年线、那一格看日线"
-      只会让四张图没法对比——这一页的全部意义就是并排比。
+    ★ **每格一个，就在那个框里面**——和上面那个"看哪只标的"的下拉并排。
+      这是用户明确要的位置（"放在每个子框当中"）：周期是"这张图"的属性，
+      和"这张图画的是哪只标的"是同一层的东西，摆在页头会让人以为它只作用于
+      某一张图。
 
-    ★ 标签**要显**（"周期"）：和上面那个区域下拉**相反**。那边的标签可以
-      收起来是因为每格上方已经有一行区域标题替它说话，这里没有别的东西说明
-      这个控件是干什么的。
+    ★ 用 `st.radio(horizontal=True)` 而不是下拉：四个选项都短，一行横排就是
+      券商 app 里那排「日K / 周K / 月K / 年K」，点一下就换，不用先展开再选。
+
+    ★ 标签**收起来**（`collapsed`）：框里紧挨着上面的标的下拉，两个控件都摊开
+      标签就成了四行控件挤一格。删掉 label 也不行——那样读屏软件念不出来这个
+      控件是干什么的。
 
     ★ `session_state` 里存的是**标签**（"周线"），和 `MODES` / `NAV_SECTIONS`
       同一条规矩——所以返回给调用方的是**周期对象**，翻译只在这一处做：
       `market` 拿到的是能直接用的东西（`window` / `resample` / `view_window`
       都要它），不必各自再解析一遍中文。
+
+    ★ key 含**区域名**（`keys.period_key`），和上面那个下拉同一条规矩：四个是
+      同轮渲染的四个控件，共用一个 key 会白屏；而含名字不含下标，是因为区域
+      可增删，下标一挪位选择会静默跑到别的那一格头上。
     """
     labels = [period.label for period in MARKET_PERIODS]
-    index = labels.index(MARKET_PERIOD_DEFAULT)
-    choice = st.selectbox(
+    choice = st.radio(
         "周期", labels,
-        key=keys.MARKET_PERIOD,
-        width="stretch",
-        **_initial_index(keys.MARKET_PERIOD, index),
+        index=labels.index(MARKET_PERIOD_DEFAULT),
+        key=keys.period_key(panel.title),
+        horizontal=True,
+        label_visibility="collapsed",
     )
     return market.period_of(choice)
 

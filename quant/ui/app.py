@@ -230,17 +230,19 @@ _MARKET_COLUMNS = 2
 
 
 def _market_page() -> None:
-    """行情：四个区域各一张 K 线，每格一个选标的的下拉。
+    """行情：四个区域各一张 K 线，每格**两个**控件（看哪只标的 + 什么周期）。
 
     ★ 取数走 `runner.real_cache()`——和回测、浏览**同一条路**：同一份落盘
     缓存、同一套通道回退（腾讯 → 腾讯美股 → 新浪）。在这一页另开一条取数
     路径的话，"界面上看到的行情"和"回测真正用的行情"会是两份东西，而它们
     只会在某天悄悄分叉。
 
-    ★ 区间由 `market.window()` 定，长度来自页面上那个「周期」下拉
+    ★ 区间由 `market.window()` 定，长度来自**那一格自己的**周期控件
     （`presets.MARKET_PERIODS`，四个周期各取多久写在表里）；端点取**最近一个
     已收盘的交易日**：和回测用的是同一个 `latest_closed_session()`，所以这一页
     的最后一根 K 线和回测能拿到的最新一根是同一根。
+    ★ 周期是**每格一个**（用户明确要的位置：控件在那张图自己的框里面），
+    所以窗口也只能**在循环里**算——提到循环外面就是四格共用一个周期了。
 
     ★ 取回来的**永远是日线**，周 / 月 / 年由 `market.resample` 在本地合并
     （`market.build` 里做），所以换周期只是换个看法，缓存一份就够。
@@ -263,14 +265,7 @@ def _market_page() -> None:
 
     source = runner.real_cache()
 
-    # ★ 周期下拉**先渲染、先取值**，再算窗口——顺序反了就是"改了下拉要等下一轮
-    #   才生效"（和一级导航那条 `st.rerun()` 是同一类坑，只是这里靠顺序就够了：
-    #   窗口是在本轮之后才算的，不需要重跑脚本）。
-    #   ★ 只占一格、留两格空白：整行宽的控件在这一页太抢眼，而它是个次要开关。
-    period_column, _ = st.columns([1, 2])
-    with period_column:
-        period = widgets.market_period()
-    start, end = market.window(latest_closed_session(), period)
+    as_of = latest_closed_session()
 
     for row_start in range(0, len(MARKET_PANELS), _MARKET_COLUMNS):
         row = MARKET_PANELS[row_start:row_start + _MARKET_COLUMNS]
@@ -282,6 +277,13 @@ def _market_page() -> None:
         for panel, column in zip(row, st.columns(len(row), border=True)):
             with column:
                 code = widgets.market_select(panel)
+                period = widgets.market_period(panel)
+                # ★ 周期控件**先渲染、先取值**，再算窗口——顺序反了就是"换了周期
+                #   要等下一轮才生效"（和一级导航那条 `st.rerun()` 是同一类坑，
+                #   只是这里靠顺序就够了：窗口是在本轮之后才算的）。
+                #   ★ 每格**各取各的窗口**：周期是每格自己的，取多长自然也是
+                #   （`period.lookback_years`）——所以窗口不能提到循环外面算。
+                start, end = market.window(as_of, period)
                 views.render_market_panel(
                     market.build(source, panel, code, start, end, period))
 

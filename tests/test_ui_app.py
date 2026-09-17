@@ -390,58 +390,87 @@ class TestTheMarketPage:
             assert [int(np.isnan(_plain_array(t["y"])).sum()) for t in mas] == \
                 [w - 1 for w in MA_WINDOWS]
 
-    def test_the_period_is_one_page_level_dropdown(self, offline):
-        """★ 「周期」是**页级**的一个下拉，不是每格一个。
+    def test_every_box_has_its_own_period_control(self, offline):
+        """★ 「周期」在**每个框里面**，四格各有各的。
 
-        每格一个就是八个控件挤四格，而且"这格看年线、那格看日线"会让四张图
-        没法对比——并排比正是这一页的全部意义。
+        这是用户点名要的位置：周期是"这张图"的属性，和"这张图画的是哪只标的"
+        是同一层的东西；摆在页头会让人以为它只作用于某一张图。
 
-        ★ 它的标签**要显**（"周期"）：页级控件上面没有别的东西说明自己是
-          干什么的——和四个区域下拉那边**相反**（那四个的 label 是收起的）。
-
-        ★ 页面上**没有**「取数区间」这种控件：取多少由周期自己决定。这条
-          断言是反着写的——多一个"取数区间"下拉会让它红。
+        ★ 四个是同轮渲染的**四个**控件，所以 key 必须含区域名
+          （`keys.period_key`）——共用一个 key 直接白屏，而含下标会在增删区域
+          时把选择静默挪到别的那一格头上。
+        ★ 标签**收起来**：框里紧挨着上面的标的下拉，两个都摊开就是四行控件挤
+          一格；但也不能删掉 label，那样读屏软件念不出来。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        boxes = [s for s in at.selectbox if s.key == keys.MARKET_PERIOD]
-        assert len(boxes) == 1, "周期只该有一个（页级）"
-        assert boxes[0].label == "周期"
-        assert boxes[0].value == MARKET_PERIOD_DEFAULT
-        assert list(boxes[0].options) == [p.label for p in MARKET_PERIODS]
-        assert boxes[0].proto.label_visibility.value != LabelVisibility.COLLAPSED
+        boxes = [r for r in at.radio if r.key.startswith(keys.MARKET_PERIOD + "_")]
+        assert len(boxes) == len(MARKET_PANELS) == 4, "每格该有一个周期控件"
+        for panel, box in zip(MARKET_PANELS, boxes):
+            assert box.key == keys.period_key(panel.title)
+            assert box.value == MARKET_PERIOD_DEFAULT
+            assert list(box.options) == [p.label for p in MARKET_PERIODS]
+            assert box.proto.label_visibility.value == LabelVisibility.COLLAPSED
+        assert not [s for s in at.selectbox if "周期" in str(s.label)], \
+            "周期不该是页级的那个下拉了"
 
-        labels = {s.label for s in at.selectbox}
-        assert "取数区间" not in labels, "取多少由周期决定，不该再有第二个下拉"
+    def test_the_boxes_are_inside_the_wireframe_not_above_it(self, offline):
+        """★ 周期控件**落在框里**（那个带边框的列），不是在页头。
 
-    def test_switching_the_period_asks_for_a_longer_window(self, offline):
-        """★ 换了周期，**问出去的取数窗口真的跟着变**。
+        这条是上面那条的**位置**版本——上面只证明"有四个"，四个都摆在页头
+        也能满足它。这里读元素树：控件要么在带边框的列里，要么不在。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
 
-        断的是"起点变了"，不是"图上多了一截"：后者要真数据，而真数据里
-        "多了一截"和"那只标的就这么多"从图上分不出来。
+        def keys_inside(column):
+            return {child.key for child in column.children.values()
+                    if getattr(child, "key", None)}
 
-        ★ 顺序也是个坑：下拉必须在 `market.window()` **之前**渲染（`app._market_page`），
-          否则改完要等下一轮才生效——现象是"点了没反应"。
+        inside = set().union(*[keys_inside(c) for c in at.get("column")
+                               if c.proto.show_border])
+        for panel in MARKET_PANELS:
+            assert keys.period_key(panel.title) in inside, \
+                f"「{panel.title}」的周期控件不在框里"
+
+    def test_switching_one_box_period_asks_that_box_for_a_longer_window(self, offline):
+        """★ 换**某一格**的周期，只有那一格改问更长的区间，另三格照旧。
+
+        断的是"问出去的起点变了"，不是"图上多了一截"：后者要真数据，而真
+        数据里"多了一截"和"那只标的就这么多"从图上分不出来。
+
+        ★ 这条真正的用处在**反面**：周期要是被提到了循环外面（四格共用一个
+          周期），四格会一起改问 5 年——那是这个控件从页头搬进框里之后最容易
+          犯的错，而图上看只是"都变长了"，不报错。
+        ★ 顺序也是个坑：控件必须在 `market.window()` **之前**渲染
+          （`app._market_page`），否则改完要等下一轮才生效——现象是"点了没反应"。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
         first = {(code, start, end) for code, start, end in offline.windows}
-        assert len({start for _, start, _ in first}) == 1, "四格该问同一段区间"
-        old_start = next(iter({start for _, start, _ in first}))
+        assert len(first) == len(MARKET_PANELS), "开场四格各取各的"
+        before = {code: start for code, start, _ in first}
 
         seen = len(offline.windows)
-        box = next(s for s in at.selectbox if s.key == keys.MARKET_PERIOD)
+        panel = next(p for p in MARKET_PANELS if p.title == "美股指数")
+        box = next(r for r in at.radio if r.key == keys.period_key(panel.title))
         box.set_value("周线").run()
 
-        asked = offline.windows[seen:]
-        assert asked, "改了下拉之后一次数都没取——窗口算在下拉前面了？"
-        weekly = market.period_of("周线")
-        for _, start, end in asked:
-            assert start == pd.Timestamp(end) - pd.DateOffset(years=weekly.lookback_years)
-        assert pd.Timestamp(old_start) - pd.Timestamp(asked[0][1]) > \
-            pd.Timedelta(days=1000), "起点只挪了一点点，那不像换了周期"
+        asked = [(code, start, end) for code, start, end in offline.windows[seen:]]
+        assert asked, "换了周期之后一次数都没取——窗口算在控件前面了？"
+        # 美股那一格问 5 年，另外三格还是 1 年。
+        us = next(c for c in before if c.startswith("us"))
+        weekly, daily = market.period_of("周线"), market.period_of("日线")
+        assert {c for c, _, _ in asked} == set(before), "四格都该还在取数"
+        for code, start, end in asked:
+            period = weekly if code == us else daily
+            assert start == pd.Timestamp(end) - pd.DateOffset(years=period.lookback_years), \
+                f"{code} 问的窗口不对——周期被提到循环外面了？"
+        # 周线比日线取得久，所以那一格的起点比原来**早**。
+        switched = next(start for code, start, _ in asked if code == us)
+        assert pd.Timestamp(before[us]) > pd.Timestamp(switched), "起点该往前挪"
 
     def test_switching_the_period_merges_the_bars_on_screen(self, offline):
         """★ 换成周线之后，图上真的**变成周线**了。
@@ -453,23 +482,26 @@ class TestTheMarketPage:
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        def bars_and_ma():
-            chart = at.get("plotly_chart")[0]
+        def bars_and_ma(index):
+            chart = at.get("plotly_chart")[index]
             traces = json.loads(chart.proto.spec)["data"]
             return (len(_plain_array(traces[0]["close"])),
                     [len(_plain_array(t["y"])) for t in traces[1:-1]])
 
-        daily_bars, daily_ma = bars_and_ma()
+        daily_bars, daily_ma = bars_and_ma(0)
 
-        box = next(s for s in at.selectbox if s.key == keys.MARKET_PERIOD)
+        box = next(r for r in at.radio if r.key.startswith(keys.MARKET_PERIOD + "_"))
         box.set_value("周线").run()
 
-        weekly_bars, weekly_ma = bars_and_ma()
+        weekly_bars, weekly_ma = bars_and_ma(0)
         assert weekly_bars < daily_bars, "换成周线之后蜡烛没有变少"
         assert weekly_ma == [weekly_bars] * len(MA_WINDOWS), \
             "均线和蜡烛不一样长——均线是在日线上算的？"
         # 日线 200 根 → 周线约 40 根（假数据是 200 个交易日）。
         assert 30 <= weekly_bars <= 45, f"周线该是 40 来根，实际 {weekly_bars}"
+        # ★ 只动了第一格：另外三格还是日线那 200 根。
+        for index in (1, 2, 3):
+            assert bars_and_ma(index)[0] == daily_bars, f"第 {index + 1} 格跟着变了"
 
     def test_the_chart_opens_on_the_last_three_months(self, offline):
         """默认视野：最近三个月。
@@ -493,11 +525,12 @@ class TestTheMarketPage:
             assert (end - start).days < 120, "默认视野不该接近一年"
 
     def test_every_panel_has_its_own_selectbox(self, offline):
-        """★ 四格各一个下拉，**外加页级那一个**（周期）。
+        """★ 四格各一个**选标的**的下拉。
 
         所以这里按前缀过滤，不是列表全等：全等的话，页面上任何地方多一个
         selectbox 都会让这条红，而它想说的只是"四格各有一个、各自停在自己
-        列表的第一项"。
+        列表的第一项"。★ 周期那一排是 `radio`，不是 `selectbox`，所以
+        「每格一个 selectbox」这句话仍然只剩那四个。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
@@ -529,8 +562,9 @@ class TestTheMarketPage:
 
         两行同宽是这件事的全部实现方式，所以这里连"带标题的列 = 四个框"一起钉：
         哪一行的列数改了，标题就会错到别的框头上。
-        （页面上还有第三行列——抬头下面那行「周期」——它不带边框也不带
-        标题，所以这里按"有没有标题"挑，见下。）
+        ★ 按"这列里有没有标题"挑，而不是按"带不带边框"：周期那一排控件在
+        **框里面**，页头没有第三种行了，但"无边框 = 标题行"这句话本来就不是
+        这条测试想说的东西。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
@@ -561,8 +595,9 @@ class TestTheMarketPage:
         标签是 `collapsed` 而不是删掉：删了就只剩一个读屏软件念不出来的
         控件。所以这条断言的是**看不见**，不是"没有 label"。
 
-        ★ 页级那个「周期」**相反**：它上面没有别的东西说明自己是干什么的，
-          所以它那一格不在这个名单里（见 `widgets.market_period`）。
+        ★ 周期那一排**相反**：它在框里紧挨着这个下拉，摊开标签就是四行控件
+          挤一格——所以那条断言只看 `selectbox`，周期是 `radio`（见
+          `widgets.market_period`）。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()

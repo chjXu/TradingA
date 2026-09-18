@@ -413,8 +413,10 @@ class TestTheMarketPage:
           柱子前面就是整条线被柱子盖住——数据全对，图上什么都看不见，而
           "看不见"和"还没画"在屏幕上分不出来。
         ★ 颜色引的还是 `MA_COLORS`，**和价格那几条同窗口的线同色**——这是
-          故意的（图例删掉之后窗口是这一页唯一的身份），和东财不一样，
-          理由写在 `render_market_volume_ma` 里。
+          故意的，和东财不一样（那一页价、量各一套色号）。★ 而且这条现在是
+          那三条线**唯一的身份**：图例删了、量均线那行读数也删了（都是
+          用户 2026-09-18 点名），认得出"哪条是 MA5"就靠它和价格那格的 MA5
+          同色——所以下面那条颜色断言不是形式主义，它钉的是**这些线还认不认得出来**。
         ★ 空点**恰好**是 `w-1` 个：和价格均线一样在**取回的整帧**上算，
           不是只算图上那一段（算错了的话均线会短一截、且从视野开头再空
           `w-1` 个点，图上看着像"这只标的的量均线本来就该从那儿开始"）。
@@ -439,34 +441,44 @@ class TestTheMarketPage:
             assert [int(np.isnan(_plain_array(t["y"])).sum()) for t in vmas] == \
                 [w - 1 for w in VOLUME_MA_WINDOWS]
 
-    def test_the_volume_ma_readout_row(self, offline):
-        """★ 图上方第二行：成交量那三条均线的读数，颜色同表、带标签。
+    def test_the_volume_ma_readout_row_is_gone(self, offline):
+        """★ 图上方**只有价格均线那一行**：量均线那行读数删掉了。
 
-        ★ 开头那个「成交量」标签是**这一行的身份**：两行读数并排时，光看
-          数字分不出哪行说的是量（两行的窗口名还都是 MA5 / MA10 / MA20）。
-        ★ 值和 `market.volume_ma_readout` 一模一样——那边是"最后一根上的值
-          + 方向"，这一条只证它到了页面上；口径那几条在
-          `tests/test_ui_market.py::TestTheVolumeMa` 里用手工数据钉。
+        用户 2026-09-18 看着页面点名的（"成交量 MA5 … MA10 … MA20 … 删除"），
+        和报价行同一轮。★ **删的是页面上那一行**，不是 `market.volume_ma_readout`
+        / `_volume`——那一套**留着、仍有单测**（`tests/test_ui_market.py::
+        TestTheVolumeMa`），是"这个数是什么量纲"的载体（见那个函数的 ★）。
+        **图上那三条量均线照旧**，这一条不碰它们。
+
+        ★ 探针和报价行那条同一个套路：`q-vma` 那个 class 万一被挂回来、
+          以及那几段文案本身（只钉 class 的话，换个类名就绕过去了）。
+          `_CSS` 也要一起掐掉——那一行的 **`.q-vma` 规则连同注释一起删了**，
+          而注释里正写着「成交量均线」这几个字（屏幕上一个字都不显示）。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        rows = self._readouts(at, "q-vma")
-        assert len(rows) == len(MARKET_PANELS) == 4, "每格该有一行量均线读数"
+        assert not self._readouts(at, "q-vma"), "量均线读数行又被挂回来了"
+        visible = [re.sub(r"<style>.*?</style>", "", str(m.value), flags=re.S)
+                   for m in at.get("markdown")]
+        assert "成交量" not in " ".join(visible), \
+            "页面上冒出了「成交量」——那一行读数又回来了？"
 
-        readout = market.volume_ma_readout(
-            offline.get_bars(MARKET_PANELS[0].choices[0][0]))
-        for row in rows:
-            assert "成交量" in row, "这一行没有标签，读的人不知道它说的是量"
-            for point in readout:
-                assert (f'color:{MA_COLORS[point.window]}">'
-                        f"{point.label} {point.text}{point.arrow}") in row, \
-                    f"{point.label} 的读数或颜色不对"
-            # ★ 这里**只**断言"到了页面上"。格式化对不对（亿股 / 万股，而不是
-            #   价格那套小数位）不能在这么验——上面那句期望值就是
-            #   `market.volume_ma_readout` 自己算的，函数里换成 `_price` 它
-            #   照样通过。那一头由 `tests/test_ui_market.py::TestTheVolumeMa`
-            #   用手工算得出来的数钉着。
+    def test_the_volume_lines_are_still_there_without_their_readout(self, offline):
+        """★ 删掉读数行**没有**把图上的量均线一起删掉。
+
+        ★ 这两件事在页面上是分开的（一行 markdown vs 三条 trace），但改的
+          时候很容易一起端掉——而"三条线没了"和"三条线被柱子盖住了"在屏幕上
+          长得一样，都是看不见。所以删完读数行要有人钉一下线还在。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        for chart in at.get("plotly_chart"):
+            traces = json.loads(chart.proto.spec)["data"]
+            vmas = traces[2 + len(MA_WINDOWS):]
+            assert [t["name"] for t in vmas] == \
+                [f"量MA{w}" for w in VOLUME_MA_WINDOWS]
 
     def test_every_trace_shares_one_x(self, offline):
         """★ 五条 trace（蜡烛 / 三条均线 / 成交量）必须**共用同一个 x**。

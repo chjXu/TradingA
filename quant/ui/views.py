@@ -61,7 +61,6 @@ __all__ = [
     "render_market_header",
     "render_market_panel",
     "render_market_title",
-    "render_market_volume_ma",
     "render_results",
     "render_section_placeholder",
     "render_stale_warning",
@@ -679,39 +678,6 @@ def render_market_ma(view: "market.PanelView") -> None:
     st.markdown(f'<div class="q-ma">{cells}</div>', unsafe_allow_html=True)
 
 
-def render_market_volume_ma(view: "market.PanelView") -> None:
-    """图上方第二行读数：**成交量**那几条均线在最后一根上的值，带方向箭头。
-
-    ★ 和价格那一行**分成两行**：东财那一页也是分开的（量的读数在成交量那格
-      的顶上）。并成一行的话是八个格子，窄框里必然折成两三行，而且"哪个数
-      说的是量"要靠颜色去猜——两行各自有个标签，不用猜。
-
-    ★ 开头那个「成交量」是**这一行的标签**，颜色跟着页面正文走（不内联色号）：
-      它不是语义色，只是告诉人这一行说的是成交量。字号和间距走 `.q-vma`
-      （`app._CSS` 里和 `.q-ma` 同一段骨架）。
-
-    ★ 值走 `market._volume`（**亿股 / 万股**），不是价格的 `_price`——两个
-      量纲，一个三千多的指数和一个几亿股的成交量不能用同一套小数位。
-
-    ★ 颜色**仍然引 `MA_COLORS`**，和上面价格那几条**同窗口的线同一个颜色**。
-      这是**故意的**，和东财不一样（那一页价均线、量均线各一套色号）：
-      图例删掉之后，窗口是这一页唯一的身份，同一个 MA5 在两格里一个蓝一个黄，
-      用户就得记两套。而且东财那几支是给深色底调的，本来就搬不过来。
-
-    ★ 三条一条都不能漏，窗口表是 `market.VOLUME_MA_WINDOWS`——**和图上那三条
-      线同一个来源**。漏掉的那条线在页面上就没有名字了（图例已经删了）。
-    """
-    cells = "".join(
-        f'<span style="color:{MA_COLORS[point.window]}">'
-        f"{point.label} {point.text}{point.arrow}</span>"
-        for point in market.volume_ma_readout(view.frame)
-    )
-    st.markdown(
-        f'<div class="q-vma"><span class="q-vma-label">成交量</span>{cells}</div>',
-        unsafe_allow_html=True,
-    )
-
-
 def render_market_panel(view: "market.PanelView") -> None:
     """一个区域：K 线；取不到就写清楚为什么。
 
@@ -728,14 +694,17 @@ def render_market_panel(view: "market.PanelView") -> None:
     if not view.ok:
         st.error(f"**{view.code} {view.name}**：{view.error}")
     else:
-        # ★ 两行读数在**图的上方**（对标东方财富那一页）：先看数再看形状。
+        # ★ 均线读数在**图的上方**（对标东方财富那一页）：先看数再看形状。
         #   顺序不能反——读数在图下面的话，"这只现在多少"要滚过一张图才看得到。
-        #   ★ 还是两行，但换过一茬：报价那一行（最新价 / 涨跌幅 / 开 高 低）
-        #   **2026-09-18 用户让删掉了**（`market.Quote` / `last_quote` 那一套
-        #   留着、仍有单测，见那个类的 ★ 记号），空出来的那一行给了成交量
-        #   均线——一格的总高度因此没变。
+        #   ★ 这里**只剩价格那一行**了，两样都是用户点名删的（2026-09-18）：
+        #   ①报价行（最新价 / 涨跌幅 / 开 高 低）②成交量均线那一行。两样都
+        #   是**故意**删的，别"修"回来。★ 报价那一套（`market.Quote` /
+        #   `last_quote`）和量均线那一套（`volume_ma_readout` / `_volume`）
+        #   **都留着、都有单测**，是"口径"这件事的载体，见各自的 ★ 记号。
+        #   ★ 于是**成交量那三条线的身份**只剩"颜色和价格同窗口的那条一样"
+        #   这一件事（图例和读数行都没了）——`MA_COLORS` 是共用的一张表，
+        #   这正是当初故意不另立一套色号的理由。
         render_market_ma(view)
-        render_market_volume_ma(view)
         st.plotly_chart(_market_chart(view), width="stretch",
                         config=_MARKET_CONFIG)
         if view.note:
@@ -837,8 +806,11 @@ def _market_chart(view: "market.PanelView"):
       ★ 窗口表是 `VOLUME_MA_WINDOWS`（5/10/20），**故意和价格那张分开**：
       改价均线不该把量均线一起改掉（理由写在那张表下面）。上限必须
       `<= max(MA_WINDOWS)`——`lookback_years` 的预热是按最长均线定的。
-      ★ 颜色引**同一张** `MA_COLORS`：同窗口同色是故意的（图例删掉之后，
-      窗口是这一页唯一的身份），见 `render_market_volume_ma` 里那条 ★。
+      ★ 颜色引**同一张** `MA_COLORS`：同窗口同色是**故意**的（和东财不一样，
+      那一页价、量各一套色号；而且东财那几支是给深色底调的，本来也搬不过来）。
+      ★ 这条现在是**这三条线的身份里唯一剩下的东西**：图例删了（2026-09-18），
+      量均线那一行读数也删了（同一天，用户点名）——`render_market_volume_ma`
+      已经不在了，能认出"哪条是 MA5"的只有"它和价格那格的 MA5 同色"。
 
     ★ **均线叠在 K 线那格**（`market.moving_averages`）。它在**取回的一整帧**
       上算，所以默认视野的第一根上就有值——算法、窗口表、配色三样都和浏览页
@@ -925,9 +897,10 @@ def _market_chart(view: "market.PanelView"):
     #   （价格那几条均线的顺序同理，见上面；两处的理由都是 z 序，不是图例。）
     #   ★ 窗口表是 `market.VOLUME_MA_WINDOWS`（**和价格那张 `MA_WINDOWS` 是
     #   两张表**，理由在那张表下面）；算法同样是"在取回的整帧上 rolling"。
-    #   ★ 颜色引的还是 `MA_COLORS`：同窗口两条线**故意**同色（图例已经删了，
-    #   窗口是这一页唯一的身份，两套色号等于要用户记两套）。见
-    #   `render_market_volume_ma`。
+    #   ★ 颜色引的还是 `MA_COLORS`：同窗口两条线**故意**同色。★ 这条现在
+    #   是这三条线**唯一的身份**——图例删了，量均线那一行读数也删了
+    #   （都是 2026-09-18 用户点名），认得出"哪条是 MA5"就靠它和价格那格
+    #   的 MA5 同色。改这里等于把三条线变成三条没有名字的线。
     #   ★ 名字带个「量」字，和价格那几条的 `MA5` 区分开——它不进图例、也没有
     #   悬停浮层，但测试靠它认 trace，两条同名的话就没法指哪条是哪条。
     for window, series in market.volume_moving_averages(frame).items():

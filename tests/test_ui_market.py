@@ -706,6 +706,107 @@ class TestTheMaDirection:
                 f"MA{window} 算不出来却给了箭头"
 
 
+# --------------------------------------------------------------------------- 成交量那三条
+
+
+def _vol_bars(volumes, start: str = "2026-01-05") -> pd.DataFrame:
+    """只有成交量有意义的一帧：`[量, ...]`（**股**）→ 日线，开高低收全是 10 元。
+
+    ★ 价格定死成一个和成交量毫无关系的数（10.0）是**故意的**：均线要是算到了
+      `close` 那一列上，期望值就对不上——那是这一组测试唯一的探测器，而
+      屏幕上只表现为"量均线画在一个和成交量不相干的水平上"。
+    """
+    index = pd.bdate_range(start, periods=len(volumes))
+    return pd.DataFrame(
+        [(10.0, 10.0, 10.0, 10.0, float(v)) for v in volumes],
+        columns=["open", "high", "low", "close", "volume"], index=index,
+    )
+
+
+class TestTheVolumeMa:
+    """成交量那三条均线：窗口表、算法、**读数那一行的量纲**。"""
+
+    def test_it_is_the_plain_rolling_mean_of_the_volume(self):
+        """手算：`[1,2,3,4]` 万股的 3 根量均线是 `[-, -, 2万股, 3万股]`。
+
+        ★ 期望值里那个 `2e4` **不是** close 那一列的 10.0：这一条同时是
+          "均线算在哪一列上"的探测器（`web_source` 那个"按 OHLC 读会静默
+          把开收对调"的坑，同一个形状）。
+        """
+        series = market.volume_moving_averages(_vol_bars([1e4, 2e4, 3e4, 4e4]), (3,))[3]
+        assert series.isna().tolist() == [True, True, False, False]
+        assert series.dropna().tolist() == [2e4, 3e4]
+
+    def test_the_volume_windows_are_a_table_of_their_own(self):
+        """★ 量均线的窗口**不是** `MA_WINDOWS[:3]`，是另一张表。
+
+        写成切片看着省事，但下次动价均线（比如再加一条 MA120）量均线会跟着
+        **默默地**变——图上只表现为"那三条线的样子不太一样"，不报错。
+        """
+        assert market.VOLUME_MA_WINDOWS is not market.MA_WINDOWS
+        assert tuple(market.volume_moving_averages(_vol_bars([1e8] * 12))) == \
+            market.VOLUME_MA_WINDOWS
+
+    def test_the_volume_windows_do_not_outrun_the_warmup(self):
+        """★ 量均线里最长那根**不能比价均线里最长的还长**。
+
+        `presets.MARKET_PERIODS` 的 `lookback_years` 是按"默认视野 + **最长的
+        均线**的预热"定的（月线那一档 11 年 = 132 根，刚够 63 + 60）。量均线
+        要是更长，月线那一档当场不够——而图上只表现为"量均线开头空一截"，
+        和"这只标的上市晚"长得一模一样。
+        """
+        assert max(market.VOLUME_MA_WINDOWS) <= max(market.MA_WINDOWS)
+
+    def test_every_volume_window_has_a_colour(self):
+        """★ 行情页那三条线是 `MA_COLORS[w]` **直接下标**（同价均线那条）。
+
+        所以配色表少一个窗口就是当场 `KeyError`——加窗口时必须同时决定颜色。
+        """
+        assert set(market.VOLUME_MA_WINDOWS) <= set(MA_COLORS)
+
+    def test_the_readout_is_in_shares_even_when_the_price_is_not(self):
+        """★ 量那一行的文字走 `_volume`（**亿股 / 万股**），不是价格的 `_price`。
+
+        两根 1.5 亿股的均线读成 `150000000.00`（价格那套两位小数）也不报错，
+        屏幕上只是"量那一行的小数点位置有点怪"——所以这一条把量纲钉死。
+        """
+        frame = _vol_bars([1e8, 2e8] + [1e8] * 18)      # 20 根，够最长那根量均线
+        by_window = {p.window: p for p in market.volume_ma_readout(frame)}
+        # 20 根的平均 = (1 + 2 + 18×1) 亿 / 20 = 1.05 亿股；最后 5 根全是 1 亿股。
+        assert by_window[20].text == "1.05亿股"
+        assert by_window[5].text == "1.00亿股"
+        # 价格那套格式化读出来会是 `105,000,000.00`——两者不同，才证得了量纲。
+        assert market._price(1.05e8) != by_window[20].text
+
+    def test_the_small_side_is_written_in_ten_thousands(self):
+        """几百万股的量按亿写是 `0.04亿股`，看着像没有量——所以往下分了一档。"""
+        assert market._volume(4.567e7) == "4,567万股"
+        assert market._volume(1234) == "1,234股"
+        assert market._volume(None) == "—"
+        assert market._volume(float("nan")) == "—"
+
+    def test_a_window_longer_than_the_frame_is_a_dash_with_no_arrow(self):
+        """★ 同价均线那条：算不出来时「—」，**后面不跟箭头**。
+
+        `NaN` 和谁比都是 `False`，随手写 `last > previous` 会静默给出一个 `↓`
+        ——「—」后面跟一个向下的箭头，那是一句关于量的假话。
+        """
+        points = market.volume_ma_readout(_vol_bars([1e8, 2e8]))
+        assert [p.text for p in points] == ["—"] * len(market.VOLUME_MA_WINDOWS)
+        assert [p.arrow for p in points] == [""] * len(market.VOLUME_MA_WINDOWS)
+
+    def test_the_readout_follows_the_period_too(self):
+        """★ 合并成周线之后，量均线读的是**这一周合并后的成交量**的平均。
+
+        量和价的窗口数的是同一件事（**根数**），所以周线上的量均线是"几周"。
+        """
+        frame = _vol_bars([1e8] * 10)
+        weekly = market.resample(frame, market.period_of("周线"))
+        assert len(weekly) < len(frame)
+        for point in market.volume_ma_readout(weekly):
+            assert point.text == "—", "这帧周线不够 5 根，读出来该是「—」"
+
+
 # --------------------------------------------------------------------------- 少的那一截
 
 

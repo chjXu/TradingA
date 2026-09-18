@@ -18,6 +18,12 @@
 表）。不另立一份的理由和红涨绿跌那两个色号一样——同一根 MA5 在两个页面得是
 同一个颜色、同一条线，不然用户来回看会以为有一张画错了。
 
+★ **成交量那三条均线是个例外，窗口表是这里自己的一张**
+（`VOLUME_MA_WINDOWS`，`frame["volume"]` 上的 rolling）：价均线的窗口表是从
+浏览页共用的，量的这张不是——浏览页没有量均线，而且"改价均线时量均线跟着
+默默地变"是个不会报错的坑。配色仍然共用 `MA_COLORS`（同窗口同色，故意的，
+理由见 `views.render_market_volume_ma`）。
+
 ## 周期（日 / 周 / 月 / 年）
 
 ★ **四种周期都是同一份日线在本地合并出来的**（`resample`），不是去调通道的
@@ -54,13 +60,28 @@ __all__ = [
     "last_quote",
     "ma_readout",
     "moving_averages",
+    "VOLUME_MA_WINDOWS",
     "period_of",
     "resample",
     "short_note",
     "view_indices",
     "view_window",
+    "volume_ma_readout",
+    "volume_moving_averages",
     "window",
 ]
+
+#: **成交量**那几条均线的窗口。和 `MA_WINDOWS`（收盘价那几条）**是两张表**。
+#:
+#: ★ 为什么不写 `MA_WINDOWS[:3]`：那样看着省事，但改价均线的时候量均线会
+#:   跟着**默默地**变——图上只表现为"那三条线的样子不太一样"，不报错。
+#:
+#: ★ 取 5/10/20，和东方财富那一页的量均线（三条）一个量级。★ 上限**必须
+#:   `<= max(MA_WINDOWS)`**：`presets.MARKET_PERIODS` 的 `lookback_years` 是
+#:   按"默认视野 + **最长那根均线**的预热"定的（月线那一档是 11 年 = 132 根，
+#:   刚好够 63 + 60）。量均线要是比 60 还长，月线当场不够，而图上只表现为
+#:   "量均线开头空一截"。有一条测试钉着这个大小关系。
+VOLUME_MA_WINDOWS: tuple[int, ...] = (5, 10, 20)
 
 
 def period_of(label: str) -> MarketPeriod:
@@ -214,6 +235,23 @@ def moving_averages(frame, windows: tuple[int, ...] = MA_WINDOWS) -> dict[int, p
     return {window: close.rolling(window).mean() for window in windows}
 
 
+def volume_moving_averages(frame,
+                           windows: tuple[int, ...] = VOLUME_MA_WINDOWS) -> dict[int, pd.Series]:
+    """成交量的 N 根均线：`窗口 → 与 frame 等长的 Series`。
+
+    ★ 和 `moving_averages` 只差一列（`volume` 而不是 `close`），别的那几条
+      **一条不改地照搬**：同样在**取回的那一整帧**上算（视野第一根上就有值），
+      同样数**有行情的 bar 数**，同样画在**取回来的整段**上。理由见那边。
+
+    ★ **不做任何单位换算**：frame 里的成交量是**股**（`web_source` 把腾讯的
+      「手」乘 100、新浪那条本来就是股），于是画到轴上的数、读出来的数、
+      数据源给的数是同一个量纲——在中间换一次单位，屏幕上看不出区别，
+      只有读数行会静静地差 100 倍。
+    """
+    volume = frame["volume"]
+    return {window: volume.rolling(window).mean() for window in windows}
+
+
 #: 缺那个数时页面上写什么。★ 用「—」而不是空白或 `0`：空白看着像"这一格没渲染
 #: 出来"，而 `0` 是一句**假话**——停牌那天不是"涨跌 0%"。
 _MISSING = "—"
@@ -234,6 +272,26 @@ def _price(value) -> str:
     if not math.isfinite(number):
         return _MISSING
     return f"{number:,.3f}" if abs(number) < 10 else f"{number:,.2f}"
+
+
+def _volume(value) -> str:
+    """成交量 → 页面上的字（`None` / NaN / inf 一律「—」）。
+
+    ★ 单位是**股**，所以写「亿股 / 万股」，不照抄东方财富那个光秃秃的「亿」：
+      东财那一页的成交量数字是**手**，同样一句「4.53亿」在两边差 100 倍，
+      而这个页面别处没有第二个成交量可以对照——写错没人发现得了。
+
+    ★ 分**亿 / 万**两档，不是一律两位小数：小盘股一天几万手 = 几百万股，
+      按亿写出来是 `0.00亿`，看着像"没有量"。
+    """
+    number = _number(value)
+    if number is None:
+        return _MISSING
+    if abs(number) >= 1e8:
+        return f"{number / 1e8:,.2f}亿股"
+    if abs(number) >= 1e4:
+        return f"{number / 1e4:,.0f}万股"
+    return f"{number:,.0f}股"
 
 
 def _number(value) -> float | None:
@@ -369,22 +427,46 @@ class MaPoint:
 def ma_readout(frame) -> tuple[MaPoint, ...]:
     """一帧 K 线 → 最后一根上各条均线的读数：`MaPoint` 的元组。
 
-    ★ 文本**用 `_price` 同一个格式化**，所以均线读数和上面的报价行是同一套小数位
-      ——两处各写一份的话，同一个 3875.6 在两行里会是 `3,875.60` 和 `3875.6`。
+    ★ 文本**用 `_price` 同一个格式化**（成交量那一行走的是 `_volume`，见
+      `volume_ma_readout`）：价格在页面上只有这一处印，所以小数位这件事
+      只有一个决定点，改 `_price` 就是改全部。
 
     ★ 窗口比 frame 还长时那根均线是 NaN（年线上常见：取 20 年、最长那根要 60 根，
       但美股那一格只能取到 2.5 年）→ 写「—」。**不写 `0.00`**：那是把"算不出来"
       说成了一个价格。
 
-    ★ 值取的是**最后一根**，和报价行同一个口径（都是"最新"）。这一页没有十字
-      光标，跟着鼠标走的那种读数是另一件事（README 的「还没做」里记着）。
+    ★ 值取的是**最后一根**（都是"最新"）。这一页没有十字光标，跟着鼠标走的
+      那种读数是另一件事（README 的「还没做」里记着）。
 
     ★ 方向比的是**最后两根**（`iloc[-1]` vs `iloc[-2]`），所以"只有一根"时是
       `None` 而不是 `0`——`0` 会在页面上印成一个"走平"的读数，而那一天根本
       没有上一根可以比。
     """
+    return _ma_points(moving_averages(frame), _price)
+
+
+def volume_ma_readout(frame) -> tuple[MaPoint, ...]:
+    """一帧 K 线 → 最后一根上**成交量**那几条均线的读数。
+
+    ★ 和 `ma_readout` 共用 `_ma_points`，**只有两处不同**：喂进去的是
+      `volume_moving_averages`，格式化用的是 `_volume`（亿股 / 万股）。
+      方向那条判据（比最后两根）、「—」那条（窗口比 frame 长时是 NaN）、
+      "只有一根时不给方向"——三条一模一样，所以不抄第二份。
+
+    ★ 图上那三条量均线和这一行是**同一张窗口表**（`VOLUME_MA_WINDOWS`）：
+      三条线一条都不能漏，漏掉的那条在页面上就没有名字了（图例已经删了）。
+    """
+    return _ma_points(volume_moving_averages(frame), _volume)
+
+
+def _ma_points(series_by_window, formatter) -> tuple[MaPoint, ...]:
+    """`{窗口: Series}` + 一个格式化函数 → 最后一根上的读数。
+
+    ★ 价格那一行和成交量那一行共用这一段：两条读数的**判据**是同一套
+      （见 `ma_readout` 的 docstring），差的是喂进来的序列和怎么印。
+    """
     points = []
-    for window, series in moving_averages(frame).items():
+    for window, series in series_by_window.items():
         last = _number(series.iloc[-1]) if len(series) else None
         previous = _number(series.iloc[-2]) if len(series) > 1 else None
         direction = None
@@ -393,7 +475,7 @@ def ma_readout(frame) -> tuple[MaPoint, ...]:
             # ★ 和 `Quote.direction` 同一个写法：先四舍五入到 6 位再判平。
             #   均线是浮点加出来的均值，两根"相等"的值直接 `==` 未必相等。
             direction = 0 if round(gap, 6) == 0 else (1 if gap > 0 else -1)
-        points.append(MaPoint(window, _price(last), direction))
+        points.append(MaPoint(window, formatter(last), direction))
     return tuple(points)
 
 

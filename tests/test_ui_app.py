@@ -45,7 +45,7 @@ import quant.ui.runner as runner            # noqa: E402
 from quant.exceptions import NoDataError    # noqa: E402
 from quant.report.figures import DOWN_COLOR, MA_COLORS, UP_COLOR   # noqa: E402
 from quant.ui import keys, market, views, widgets   # noqa: E402
-from quant.ui.market import MA_WINDOWS      # noqa: E402
+from quant.ui.market import MA_WINDOWS, VOLUME_MA_WINDOWS   # noqa: E402
 from quant.ui.presets import (              # noqa: E402
     MARKET_FQT,
     MARKET_PANELS,
@@ -341,9 +341,13 @@ class TestTheMarketPage:
             traces = spec["data"]
 
             assert traces[0]["type"] == "candlestick", "第一格是 K 线"
-            assert traces[-1]["type"] == "bar", "最后一格是成交量"
 
-            volume = traces[-1]
+            # ★ 桩子在第几根**不能数死**：蜡烛 1 根 + 价格均线 `MA_WINDOWS`
+            #   根，后面才是成交量（柱子 + 量均线）。写死下标的话，下次动
+            #   任一张窗口表都会让这条测试指着别人——而它看着还是通过的。
+            volume = traces[1 + len(MA_WINDOWS)]
+            assert volume["type"] == "bar", "K 线下面那一格该是成交量"
+
             assert volume["y"], "成交量那一格不能是空的"
             assert set(volume["marker"]["color"]) <= {UP_COLOR, DOWN_COLOR}
             # 涨跌都出现过才算真的按方向着色（全是一个颜色的话，
@@ -355,7 +359,7 @@ class TestTheMarketPage:
                     f"{axis} 没把 rangeslider 显式关掉——前端会给蜡烛图自己配一条"
             # 两块共用一条横轴：下面那格跟着上面那格一起缩放 / 平移。
             assert traces[0]["xaxis"] == "x"
-            assert traces[-1]["xaxis"] == "x2"
+            assert volume["xaxis"] == "x2"
             # ★ 成交量那格的 y **不给缩放**：滚轮缩放时两条轴会一起被拉，
             #   成交量被拉成一条直线之后就没法看了。
             assert layout["yaxis2"]["fixedrange"] is True
@@ -378,7 +382,9 @@ class TestTheMarketPage:
 
         for chart in at.get("plotly_chart"):
             traces = json.loads(chart.proto.spec)["data"]
-            mas = traces[1:-1]          # 第一根是蜡烛，最后一根是成交量
+            # 第一根是蜡烛，紧跟着的 `len(MA_WINDOWS)` 根是价格均线，
+            # 再往后是成交量那一块（柱子 + 量均线）——所以**不能**写 `[1:-1]`。
+            mas = traces[1:1 + len(MA_WINDOWS)]
             assert [t["type"] for t in mas] == ["scatter"] * len(MA_WINDOWS)
             assert [t["name"] for t in mas] == [f"MA{w}" for w in MA_WINDOWS]
             assert [t["line"]["color"] for t in mas] == \
@@ -400,6 +406,68 @@ class TestTheMarketPage:
             assert [int(np.isnan(_plain_array(t["y"])).sum()) for t in mas] == \
                 [w - 1 for w in MA_WINDOWS]
 
+    def test_the_volume_moving_averages_ride_in_the_volume_pane(self, offline):
+        """★ 量均线叠在**成交量那格**（不是 K 线那格），且排在柱子**后面**。
+
+        ★ 顺序这条不是排版癖好：同一格里**后面的 trace 画在上面**，量均线排到
+          柱子前面就是整条线被柱子盖住——数据全对，图上什么都看不见，而
+          "看不见"和"还没画"在屏幕上分不出来。
+        ★ 颜色引的还是 `MA_COLORS`，**和价格那几条同窗口的线同色**——这是
+          故意的（图例删掉之后窗口是这一页唯一的身份），和东财不一样，
+          理由写在 `render_market_volume_ma` 里。
+        ★ 空点**恰好**是 `w-1` 个：和价格均线一样在**取回的整帧**上算，
+          不是只算图上那一段（算错了的话均线会短一截、且从视野开头再空
+          `w-1` 个点，图上看着像"这只标的的量均线本来就该从那儿开始"）。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        for chart in at.get("plotly_chart"):
+            traces = json.loads(chart.proto.spec)["data"]
+            bar_at = 1 + len(MA_WINDOWS)
+            assert traces[bar_at]["type"] == "bar", "成交量柱子不在该在的位置"
+            vmas = traces[bar_at + 1:]
+            assert [t["type"] for t in vmas] == ["scatter"] * len(VOLUME_MA_WINDOWS)
+            assert [t["name"] for t in vmas] == \
+                [f"量MA{w}" for w in VOLUME_MA_WINDOWS]
+            assert [t["line"]["color"] for t in vmas] == \
+                [MA_COLORS[w] for w in VOLUME_MA_WINDOWS]
+            assert all(t["xaxis"] == "x2" for t in vmas), "量均线画到 K 线那格去了"
+            bars = _plain_array(traces[bar_at]["y"])
+            assert all(len(_plain_array(t["y"])) == len(bars) for t in vmas), \
+                "量均线不是在取回的那一整帧上算的"
+            assert [int(np.isnan(_plain_array(t["y"])).sum()) for t in vmas] == \
+                [w - 1 for w in VOLUME_MA_WINDOWS]
+
+    def test_the_volume_ma_readout_row(self, offline):
+        """★ 图上方第二行：成交量那三条均线的读数，颜色同表、带标签。
+
+        ★ 开头那个「成交量」标签是**这一行的身份**：两行读数并排时，光看
+          数字分不出哪行说的是量（两行的窗口名还都是 MA5 / MA10 / MA20）。
+        ★ 值和 `market.volume_ma_readout` 一模一样——那边是"最后一根上的值
+          + 方向"，这一条只证它到了页面上；口径那几条在
+          `tests/test_ui_market.py::TestTheVolumeMa` 里用手工数据钉。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        rows = self._readouts(at, "q-vma")
+        assert len(rows) == len(MARKET_PANELS) == 4, "每格该有一行量均线读数"
+
+        readout = market.volume_ma_readout(
+            offline.get_bars(MARKET_PANELS[0].choices[0][0]))
+        for row in rows:
+            assert "成交量" in row, "这一行没有标签，读的人不知道它说的是量"
+            for point in readout:
+                assert (f'color:{MA_COLORS[point.window]}">'
+                        f"{point.label} {point.text}{point.arrow}") in row, \
+                    f"{point.label} 的读数或颜色不对"
+            # ★ 这里**只**断言"到了页面上"。格式化对不对（亿股 / 万股，而不是
+            #   价格那套小数位）不能在这么验——上面那句期望值就是
+            #   `market.volume_ma_readout` 自己算的，函数里换成 `_price` 它
+            #   照样通过。那一头由 `tests/test_ui_market.py::TestTheVolumeMa`
+            #   用手工算得出来的数钉着。
+
     def test_every_trace_shares_one_x(self, offline):
         """★ 五条 trace（蜡烛 / 三条均线 / 成交量）必须**共用同一个 x**。
 
@@ -413,7 +481,7 @@ class TestTheMarketPage:
 
         for chart in at.get("plotly_chart"):
             traces = json.loads(chart.proto.spec)["data"]
-            assert len(traces) == 2 + len(MA_WINDOWS)
+            assert len(traces) == 2 + len(MA_WINDOWS) + len(VOLUME_MA_WINDOWS)
             candle_x = traces[0]["x"]
             assert candle_x, "蜡烛没有 x"
             for trace in traces[1:]:
@@ -527,7 +595,8 @@ class TestTheMarketPage:
             chart = at.get("plotly_chart")[index]
             traces = json.loads(chart.proto.spec)["data"]
             return (len(_plain_array(traces[0]["close"])),
-                    [len(_plain_array(t["y"])) for t in traces[1:-1]])
+                    [len(_plain_array(t["y"]))
+                     for t in traces[1:1 + len(MA_WINDOWS)]])
 
         daily_bars, daily_ma = bars_and_ma(0)
 

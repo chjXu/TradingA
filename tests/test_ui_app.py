@@ -1084,33 +1084,26 @@ class TestTheMarketPage:
     def test_the_caliber_is_written_on_the_page(self, offline):
         """★ 口径必须写在页面上，不能默认用户知道。
 
-        ★ 它是**每格各印一句**的（2026-09-18 起逐只挑口径，见
-        `presets.MARKET_FQTS`）：假通道四格都取到了前复权，所以这里该看到
-        **四句**「本格口径」；页头那句说的是政策。
-        ★ 「不复权」两个字也必须在（政策句里："该标的没有复权序列时退回不复权"）
-        ——不然用户会以为四格永远是前复权，而 `sh513520` 那种退下来的时候
-        图上多出来的跳空没人解释。
+        ★ 只在**页头那一句**里（`views.MARKET_CALIBER`），格子里**不逐格标注**
+        ——2026-09-18 用户点名不要那一行。所以这句必须把**两档的后果**都说到：
+        前复权填平了跳空，退到不复权的那一格跳空是分红 / 送股。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        captions = [c.value for c in at.main.caption]
-        assert sum("本格口径" in c for c in captions) == len(MARKET_PANELS)
-        assert all("前复权" in c for c in captions if "本格口径" in c)
-        header = " ".join(c for c in captions if "本格口径" not in c)
-        assert "优先前复权" in header and "退回" in header
+        captions = " ".join(c.value for c in at.main.caption)
+        assert "前复权" in captions and "不复权" in captions
+        assert "分红" in captions, "退档那一格的跳空没人解释"
 
-    def test_the_unadjusted_caliber_explains_the_gap(self):
-        """★ 退到不复权那一格的说明要**点破跳空是什么**——图上那根跳空和一根
-        真跌长得一模一样，不写就没人知道那不是行情。
+    def test_the_caliber_is_not_repeated_under_every_chart(self, offline):
+        """★ 口径**不逐格印**（用户 2026-09-18 点名不要）。
 
-        ★ 假通道四格都取到了前复权，所以这句在页面上**看不到**，只能直接问
-        那张表。写这条的理由是它正是"退档"唯一存在的意义所在：退了却不说，
-        等于把口径这件事又藏起来了。
+        页头已经讲了，每一格下面再说一遍就是四行重复的字，占的是 K 线的高度。
         """
-        assert "不复权" in views.MARKET_CALIBERS[0]
-        assert "除权日跳空" in views.MARKET_CALIBERS[0]
-        assert "前复权" in views.MARKET_CALIBERS[1]
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        assert not any("本格口径" in c.value for c in at.main.caption)
 
     def test_it_says_what_the_korea_japan_panel_really_is(self, offline):
         """★ 日经 / 韩国**没有 K 线通道**，那一格画的是代理基金。

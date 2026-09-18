@@ -135,9 +135,10 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   热缓存下 `sh000001` 0.28 s、`sh513520` 0.21 s；美股那一格不发请求——那条通道
   `supports()` 只认 `fqt=0`，0.06 s 是读缓存）。认下来了——换来"不必在本地维护
   一张哪只标的没有复权序列的名单"。
-  ★ 于是口径**每格各印一句**（`views.MARKET_CALIBERS`，键就是 `fqt`），页头那句
-  `views.MARKET_CALIBER` 只说政策：图上**分不出**哪一格退过档，除权日那根跳空
-  和一根真跌长得一模一样。回测那条路不受影响（`runner.build_source` 钉死 `fqt=1`）。
+  ★ 口径**只在页头那一句**（`views.MARKET_CALIBER`）里讲：退档那一格的跳空是
+  分红 / 送股，不是行情。★ 它**不逐格印**——2026-09-18 用户看着页面点名不要那行字
+  （"不需要添加"），别"顺手"加回每一格下面。`PanelView.fqt` 仍然记着"这一帧用的
+  是哪一档"，只是页面上不印。回测那条路不受影响（`runner.build_source` 钉死 `fqt=1`）。
   ③下拉的 `key` 含**区域名**（`keys.market_key`），不含下标：区域可增删，下标一挪位，
   `session_state` 里的选择会**静默跑到别的那一格头上**。
   ④`presets.MARKET_PANELS` 的每个代码都要过 `is_quote_code`；指数的代码**必须

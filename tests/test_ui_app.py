@@ -30,6 +30,7 @@ from __future__ import annotations
 import base64
 import inspect
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -584,58 +585,63 @@ class TestTheMarketPage:
                        - 92) < 10, f"默认视野第一根是 {visible:%Y-%m-%d}"
 
     def _readouts(self, at, css_class: str) -> list[str]:
-        """页面上那几行读数（`views.render_market_quote` / `render_market_ma` 画的）。"""
+        """页面上那行读数（`views.render_market_ma` 画的）。
+
+        ★ `q-quote`（报价行：最新价 / 涨跌幅 / 开 高 低）**2026-09-18 删了**，
+          所以这里只剩均线读数。报价那一套（`market.Quote` / `last_quote`）
+          **留着、仍有单测**，见那个类的 ★ 记号。
+        """
         return [str(m.value) for m in at.get("markdown")
                 if f'class="{css_class}"' in str(m.value)]
 
-    def test_every_box_shows_a_quote_for_the_last_bar(self, offline):
-        """★ 每格顶上那行报价：最新价 / 涨跌幅 / 开 高 低，取自**最后一根**。
+    def test_the_quote_row_is_gone(self, offline):
+        """★ 图上方**只剩均线读数那一行**：报价行（最新价 / 涨跌幅 / 开 高 低）没了。
 
-        对标东方财富那个个股页的顶部报价栏。
-        ★ **只有这四个数**——换手率、成交额、涨跌家数这些东西券商页面上都有，
-        而 quant 的数据源**一个都拿不到**（`web_source` 的三个通道只解析 OHLCV）。
-        摆一个填不上的字段比不摆更糟：那看着像"这一格没取到数"。所以那几个词
-        出现在这里就是错的。
+        用户 2026-09-18 点名让删的（"3,875.60 / -0.41% / 开 … 删除"）。
+        ★ 删掉的是**页面上那一行**，不是 `market.Quote` / `last_quote`——那两个
+          还在、还有单测，是"口径跟着周期走"那条知识的载体（见 `Quote` 的 ★）。
+
+        ★ 探针**两个都钉**：那个 `q-quote` 的 class（万一被挂回来）、
+          以及那几句文案本身（只钉 class 的话，把整段 HTML 换个类名就绕过去了）。
+
+        ★ 文案那条**要先掐掉 `_CSS`**：`app.py` 注入的那个 `<style>` 块是
+          一个 markdown 元素，而它里面的**注释**正好写着"报价行：价格 /
+          涨跌幅 / 开 高 低（2026-09-18 删了）"——那是给人看的说明，
+          屏幕上一个字都不显示。不掐掉的话，探针量的就不是页面，而是
+          注释写没写那几个词（第一次跑就是这么红的）。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        rows = self._readouts(at, "q-quote")
-        assert len(rows) == len(MARKET_PANELS) == 4, "每格该有一行报价"
+        assert not self._readouts(at, "q-quote"), "报价行又被挂回来了"
+        visible = [re.sub(r"<style>.*?</style>", "", str(m.value), flags=re.S)
+                   for m in at.get("markdown")]
+        text = " ".join(visible)
+        for absent in ("涨跌幅", "换手", "成交额", "涨跌家数", "净流入"):
+            assert absent not in text, f"页面上冒出了「{absent}」"
 
-        frame = offline.get_bars(MARKET_PANELS[0].choices[0][0])
-        quote = market.last_quote(frame)
-        colour = {1: UP_COLOR, -1: DOWN_COLOR}.get(quote.direction)
-        assert colour, "这帧假数据的最后一根是平盘——这条测试就没法验方向了"
-        for row in rows:
-            assert quote.price_text in row
-            assert quote.change_text in row
-            assert quote.ohl_text in row
-            assert f'style="color:{colour}"' in row, "涨跌没染在颜色上"
-            for absent in ("换手", "成交额", "涨跌家数", "净流入"):
-                assert absent not in row, f"数据源里没有「{absent}」，摆上去是个空格子"
+    def test_the_charts_have_no_legend(self, offline):
+        """★ 图右边那列图例（`—— MA5` / `—— MA10` …）删掉了——用户 2026-09-18 点名要的。
 
-    def test_the_quote_follows_the_period(self, offline):
-        """★ 换成周线之后涨跌幅**变了**——报价读的是**合并后**的 frame。
+        plotly 默认把它贴在图的**右边**，从半屏宽的一格里竖着抠走一条。
+        「哪条是哪条」现在只说在图上方那行读数里（`render_market_ma`）——
+        那是**唯一**一处。
 
-        这是"喂错了 frame"在页面这一层的唯一探测器。喂日线进去的话，周线上
-        那行读数是"今天"的数，而它看着完全正常——不比不知道。
+        ★ **两条锁都要钉**：每条 trace 上的 `showlegend`（将来新加的 trace
+          默认是 `True`，会把它整个带回来）和 layout 上的总开关（trace 越不过
+          它）。只钉一条就是个"看着改好了其实没改"（和 rangeslider 那条同一个道理）。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
-        before = self._readouts(at, "q-quote")[0]
 
-        box = next(r for r in at.radio if r.key.startswith(keys.MARKET_PERIOD + "_"))
-        box.set_value("周线").run()
-        after = self._readouts(at, "q-quote")[0]
-        assert after != before, "换了周期报价一行没动——读的还是日线那一帧"
-
-        weekly = market.resample(
-            offline.get_bars(MARKET_PANELS[0].choices[0][0]),
-            market.period_of("周线"))
-        quote = market.last_quote(weekly)
-        assert quote.change_text in after
-        assert quote.ohl_text in after
+        charts = at.get("plotly_chart")
+        assert len(charts) == len(MARKET_PANELS)
+        for chart in charts:
+            spec = json.loads(chart.proto.spec)
+            assert spec["layout"].get("showlegend") is False, "总开关没关"
+            for trace in spec["data"]:
+                assert trace.get("showlegend", True) is False, \
+                    f"trace {trace.get('name')!r} 会把图例带回来"
 
     def test_every_box_shows_the_ma_readout_in_the_chart_colours(self, offline):
         """★ 均线读数用 `MA_COLORS`——和图上那五条线**同一张表**。

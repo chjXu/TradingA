@@ -507,7 +507,12 @@ def _bars(rows, start: str = "2026-01-05") -> pd.DataFrame:
 
 
 class TestTheQuote:
-    """每格顶上那行报价（`market.last_quote` → `views.render_market_quote`）。"""
+    """每格顶上那行报价的**口径**（`market.last_quote`）。
+
+    ★ **页面上那一行 2026-09-18 删掉了**（`views.render_market_quote` 跟着删），
+      但这个类留着：它钉的是"喂进来的是**合并后**的 frame，口径跟着周期走"
+      这条判据——那件事不会因为页面不摆它就不成立，哪天挂回去照旧适用。
+    """
 
     def test_it_reads_the_last_bar(self):
         frame = _bars([(10.0, 10.5, 9.5, 10.0), (11.0, 11.5, 10.8, 11.0)])

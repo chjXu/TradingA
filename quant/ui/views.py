@@ -647,49 +647,22 @@ def render_market_title(panel: "presets.MarketPanel") -> None:
     st.markdown(f"#### {panel.title}")
 
 
-def render_market_quote(view: "market.PanelView") -> None:
-    """一格顶上那行报价：最新价 / 涨跌幅 / 开 高 低。
-
-    ★ **只有这四个数**，不是不想多给：换手率、成交额、涨跌家数、涨跌停这些
-      券商页面上都有的字段，quant 的数据源**一个都拿不到**（`web_source` 的
-      三个通道只解析 OHLCV，`qstock` 那条路在这台机器上取不到数，而它本来
-      也把换手率丢掉了）。摆一个空格子比不摆更糟——那看着像"没取到数"。
-
-    ★ 字段名只说「开 / 高 / 低」，**一个字都不提"今日"**：喂进来的是**合并后**
-      的 frame，周线上这三个是**本周**的、涨跌幅是**本周 vs 上周**。写"今日"
-      在日线上对、在周线上是假的，而两种写法在屏幕上长得一模一样。
-
-    ★ 涨跌色**内联**，不走 `app._CSS`：它是**语义色**，同一份 token
-      （`UP_COLOR` / `DOWN_COLOR`）已经在画图那一层用了（`_market_chart`），
-      抄进样式表就是第二个要同步的地方。**平盘不设颜色**，让它继承页面文字色
-      ——那样不必再编一个灰，而且平盘本来就不该被染成有方向的样子。
-    """
-    quote = market.last_quote(view.frame)
-    if quote is None:
-        return
-    color = {1: UP_COLOR, -1: DOWN_COLOR}.get(quote.direction)
-    style = f' style="color:{color}"' if color else ""
-    st.markdown(
-        '<div class="q-quote">'
-        f'<span class="q-price"{style}>{quote.price_text}</span>'
-        f'<span class="q-change"{style}>{quote.change_text}</span>'
-        f'<span class="q-ohl">{quote.ohl_text}</span>'
-        "</div>",
-        unsafe_allow_html=True,
-    )
-
-
 def render_market_ma(view: "market.PanelView") -> None:
-    """一格顶上第二行：各条均线**最后一根**上的读数，带方向箭头。
+    """一格顶上那行读数：各条均线**最后一根**上的值，带方向箭头。
+
+    ★ **这一行是图上那五条线唯一的"哪条是哪条"**（2026-09-18 起）：plotly
+      的图例被用户点名删掉了（它默认贴在图的右边，五条「—— MA5」占掉一格
+      半屏宽里实实在在的一竖条）。所以这里的颜色**必须**和线一致，而且
+      五条一条都不能漏——漏了那条线在页面上就没有名字了。
 
     ★ 颜色是 `MA_COLORS[w]` **直接下标**，和图上那五条线同一个来源——两处
-      各写一份色号的话，同一个 MA5 在图例里一个蓝、在读数里另一个蓝。
+      各写一份色号的话，同一个 MA5 在读数里一个蓝、在图上另一个蓝。
       找不到颜色会当场 `KeyError`：那是"加了窗口没补颜色"，正该响。
       ★ **箭头和数值同一个颜色**（东财那一页就是这样）：它是这一格读数的
       一部分，不是另一个东西，另给一个灰会让 `MA60 3,9xx↓` 看着像两截。
 
-    ★ 值取**最后一根**（和报价行同一个口径）。跟着十字光标走的那种读数
-      是另一件事，这一页还没有光标（README 的「还没做」里记着）。
+    ★ 值取**最后一根**（"最新"）。跟着十字光标走的那种读数是另一件事，
+      这一页还没有光标（README 的「还没做」里记着）。
 
     ★ 五格**在窄框里会自己折行**（`.q-ma` 上那条 `flex-wrap`，见 `app._CSS`）。
       东财那一页是两行（5/10/20 一行、30/60 一行）——那是**手机屏幕窄的
@@ -721,9 +694,10 @@ def render_market_panel(view: "market.PanelView") -> None:
     if not view.ok:
         st.error(f"**{view.code} {view.name}**：{view.error}")
     else:
-        # ★ 两行读数在**图的上方**（对标东方财富那一页）：先看数再看形状。
-        #   顺序不能反——读数在图下面的话，"这只现在多少"要滚过一张图才看得到。
-        render_market_quote(view)
+        # ★ 均线读数在**图的上方**（对标东方财富那一页）。
+        #   ★ 原来这里还有一行报价（最新价 / 涨跌幅 / 开 高 低），**2026-09-18
+        #   用户让删掉了**（`market.Quote` / `last_quote` 那一套留着、仍有单测，
+        #   见那个类的 ★ 记号）。所以这一格现在只有一行读数。
         render_market_ma(view)
         st.plotly_chart(_market_chart(view), width="stretch",
                         config=_MARKET_CONFIG)
@@ -857,9 +831,11 @@ def _market_chart(view: "market.PanelView"):
         ),
         row=1, col=1,
     )
-    # ★ 均线紧跟在蜡烛后面加，**在成交量之前**：plotly 的图例顺序就是 trace
-    #   顺序，而这一格的三条均线属于**上面那格**——排到成交量后面，图例看着
-    #   像是"成交量的一部分"。
+    # ★ 均线紧跟在蜡烛后面加，**在成交量之前**：同一格里后面的 trace 画在
+    #   上面，所以这个顺序让均线**压在蜡烛之上**（反过来蜡烛会把细线盖掉）。
+    #   ★ 这个顺序现在**只有测试和"谁盖谁"两件事依赖它**：图例已经删了
+    #   （见下面 `showlegend` 那段），所以别再拿"图例顺序"当加在这里的理由。
+    #   `tests/test_ui_app.py` 按 `traces[1:-1]` 取均线，动了这里要一起动。
     #   窗口表与算法都来自 `market.moving_averages`（= 浏览页那张表），颜色来自
     #   `report.figures.MA_COLORS`（= 浏览页那张表）——两张 K 线上同一个窗口
     #   必须是同一条线、同一个颜色。
@@ -874,7 +850,17 @@ def _market_chart(view: "market.PanelView"):
                 mode="lines",
                 line={"color": MA_COLORS[window], "width": 1.0},
                 name=f"MA{window}",
-                showlegend=True,
+                # ★ **不进图例**（2026-09-18 用户点名删掉的）。
+                #   plotly 的图例默认贴在**图的右边**，五条 MA 就是那里
+                #   一竖条「—— MA5 / —— MA10 / …」——一格只有半屏宽，这一竖
+                #   条是从蜡烛身上切下来的。而且它和上面那行读数说的是同一件
+                #   事，重复的那一份还更占地方。
+                #   ★ `name` 照旧要给：它不进图例，但 `hovermode=False` 之下
+                #   仍然没有别的地方会读它——留着是为了 trace 认得出来（测试
+                #   和"哪条是哪条"都靠它），删了这里才是真的没有名字了。
+                #   ★ 于是"哪条线是哪个窗口"**只剩上面那行读数一处**：
+                #   `MA_COLORS[w]` 直接下标、五条一条都不能漏。
+                showlegend=False,
             ),
             row=1, col=1,
         )
@@ -913,6 +899,16 @@ def _market_chart(view: "market.PanelView"):
         #   压在成交量上面——用户要的就是它别在。想要回悬停读数，把它改回
         #   `"x unified"`（汇总框）或 `"x"`（跟着光标的小标签，不占图顶）就行。
         hovermode=False,
+        # ★ **不要图例**（`showlegend`）。plotly 默认把它贴在**图的右边**，
+        #   五条均线就是那里一竖条——一格只有半屏宽，这一竖条是从蜡烛身上
+        #   切下来的（用户 2026-09-18 点名删掉）。
+        #   ★ **两条锁都要**：每条 trace 上写了 `showlegend=False`（见上面），
+        #   这里再写一遍。理由是它们失效的方式不同——trace 上那条是**逐条**的，
+        #   哪天加一条新 trace（比如以后要做的十字光标）忘了写，图例就自己
+        #   回来了；`layout` 上这条是**总闸**，任何 trace 都翻不过来。
+        #   和 rangeslider 那条同一个套路：能关掉它的地方全写上。
+        #   ★ 于是"哪条线是哪个窗口"只剩图上方那行读数一处（`render_market_ma`）。
+        showlegend=False,
         # ★ 刻度字压小：一格只有半屏宽，出厂字号会跟 K 线抢地方。
         font={"size": 11},
         # ★ 两条轴都**显式**写 `type="category"`，不把推断交给 plotly：不写的话

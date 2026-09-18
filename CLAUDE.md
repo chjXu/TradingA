@@ -192,8 +192,11 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   成交量上时，它正好压在成交量上面（用户的原话是"成交量上面的区间统计"）。
   ★ 别把 `False` 写成"缺省就行"——plotly 的缺省是 `"closest"`，照样弹框，
   只是小一点、跟着光标跑。
-  ⑦**均线叠在 K 线那格**（`market.moving_averages`），紧跟在蜡烛后面加——
-  plotly 的图例顺序就是 trace 顺序，排到成交量后面看着像"成交量的一部分"。
+  ⑦**均线叠在 K 线那格**（`market.moving_averages`），**紧跟在蜡烛后面**加，
+  排在成交量前面：它得和蜡烛共用一个 y 轴区间，排到成交量后面去了就是另一回
+  事了（均线画在成交量那一格上）。★ 这条的**理由换过**：原来写的是"plotly 的
+  图例顺序就是 trace 顺序"，图例 2026-09-18 删了（见 ⑧），现在只剩 z 序和
+  `tests/test_ui_app.py` 里"均线在 `traces[1:-1]`"那条假设。
   ★ 三样都和**浏览页共用同一份**：窗口 `browse.MA_WINDOWS`（= `market.MA_WINDOWS`）、
   算法 `close.rolling(w).mean()`、配色 `report.figures.MA_COLORS`。各写一份的话，
   同一个 MA5 在两页是两个颜色，用户来回看会以为有一张画错了（和 `UP_COLOR`
@@ -213,18 +216,27 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   最长窗口 20 → 60 之后**月线那一档当场不够**（10 年月线 120 根 < 63 + 60），
   所以月线从 10 年改成 **11 年**。这条不是拍脑袋，是
   `tests/test_ui_market.py` 里那条把"取多少"和"看多少"绑在一起的断言算出来的。
-  ⑧**图上方两行读数**（2026-09-17 照着东方财富个股页加的）：
-  `views.render_market_quote`（报价）+ `render_market_ma`（均线读数），
-  在 `st.plotly_chart` **之前**。★ 报价**只有四个数**——最新价 / 涨跌幅 /
-  开 高 低，全部来自最后一根 bar（`market.last_quote`）。**换手率、成交额、
-  涨跌家数、涨跌停、净流入一个都拿不到**（`web_source` 的三个 Transport 只
-  解析 OHLCV，`qstock` 那条路本机取不到数、本来也丢掉了换手率），摆一个填不上
-  的字段比不摆更糟。★ **口径跟着周期走**：喂进去的是**合并后**的 frame，所以
-  周线上的「开 / 高 / 低」是**本周**的、涨跌幅是**本周 vs 上周**——页面上
-  **一个字都不提"今日"**，那句话在日线上对、在周线上是假的而两种写法长得一样。
-  ★ 数字**只在一处格式化**（`market._price`：`>= 10` 两位、`< 10` 三位——ETF
-  挂在 1.2 元，两位会把 0.3% 的波动四舍五入掉）。★ 颜色**内联**（`UP_COLOR` /
-  `DOWN_COLOR` / `MA_COLORS`），不进 `_CSS`：那是语义色，同一份 token 已经在
+  ⑧**图上方只有一行均线读数**（`views.render_market_ma`），在 `st.plotly_chart`
+  **之前**。★ **2026-09-18 用户让删了两样**，两样都是**故意**删的，别"修"回来：
+  **①报价行**（最新价 / 涨跌幅 / 开 高 低，原 `views.render_market_quote`）
+  ——`market.Quote` / `last_quote` / `_price` 那一套**留着、仍有单测**（见 `Quote`
+  的 ★ 记号），删的只是页面上那一行；`_CSS` 里 `.q-quote` 也跟着删了。
+  **②图右边那列图例**（`—— MA5` / `—— MA10` …）——plotly 默认贴在图的右边，
+  从半屏宽的一格里竖着抠走一条；「哪条是哪条」现在只说在这一行读数里，所以
+  **这一行是那五条线唯一的身份说明**。★ 关图例是**两条锁**：
+  每条 trace 的 `showlegend=False`（新 trace 默认 `True`，会把它整个带回来）
+  **和** `layout.showlegend=False`（总开关，trace 越不过），
+  `tests/test_ui_app.py` 两条都钉着——和 rangeslider 那条同一个道理，
+  少一条就是"看着改好了其实没改"。
+  ★ 报价行**本来也只有四个数**——换手率、成交额、涨跌家数、涨跌停、净流入
+  **一个都拿不到**（`web_source` 的三个 Transport 只解析 OHLCV，`qstock` 那条路
+  本机取不到数、本来也丢掉了换手率），摆一个填不上的字段比不摆更糟。
+  ★ **口径跟着周期走**：喂进去的是**合并后**的 frame，所以周线上的「开 / 高 /
+  低」是**本周**的、涨跌幅是**本周 vs 上周**——页面上**一个字都不提"今日"**，
+  那句话在日线上对、在周线上是假的而两种写法长得一样。★ 数字**只在一处格式化**
+  （`market._price`：`>= 10` 两位、`< 10` 三位——ETF 挂在 1.2 元，两位会把
+  0.3% 的波动四舍五入掉）。★ 颜色**内联**（`MA_COLORS`；报价行那阵子还带
+  `UP_COLOR` / `DOWN_COLOR`），不进 `_CSS`：那是语义色，同一份 token 已经在
   画图那层用了，抄进样式表就是第二个要同步的地方。★ 均线读数用
   `MA_COLORS[w]` **直接下标**（同 ⑤ 的理由），窗口比行情长时写「—」不写 0。
   ★ 每条均线后面跟一个 **`↑` / `↓`**（`market.MaPoint.arrow`，方向 = **最后两根**
@@ -268,7 +280,8 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   同轮渲染的四个控件，共用一个 key 直接白屏；含下标则会在增删区域时静默挪位。
   ★ 两个控件**并排一行**，由 `widgets.market_controls(panel)` 摆位（内层
   `st.columns([3, 2])`），`app._market_page` 只调它一个。省下来那一行正好抵消
-  图上方新加的两行读数——一格的总高度没变。★ 宽度比 `_MARKET_CONTROL_WIDTHS`
+  图上方**那时的**两行读数（2026-09-18 只剩一行了，见 ⑧）——一格的总高度没变。
+  ★ 宽度比 `_MARKET_CONTROL_WIDTHS`
   是这一页唯一一个**要实机看一眼**的参数；太挤就退回上下两行。
   ★ 并排之后那个周期控件在框里**多套了一层**，所以 `AppTest` 里"控件在不在
   框里"必须**递归**读元素树（直接子节点只看得到那个 `Block`）——
@@ -315,7 +328,7 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   「数据缺口（成因未知）」同一条规矩；留了 15 天余量给长假，免得休市日冒出一句话。
 - **行情页的版面是"两行同宽"**：标题在**框外面**，所以 `app._market_page`
   每一排铺**两行**列——上一行 `st.columns(len(row))` 放标题，下一行
-  `st.columns(len(row), border=True)` 放框（控件 + 图上方两行读数 + 图 + 说明）。
+  `st.columns(len(row), border=True)` 放框（控件 + 图上方那行均线读数 + 图 + 说明）。
   两行列数必须相同，改一个就得改另一个，否则标题会错到别的框头上（有测试钉着）。
   ★ 测试按"这列里有没有 `#### ` 小节标题"筛，别去数列数：不带边框的列**远不止
   那四个标题列**——每个框里那行控件自己就是一对无边框列（`market_controls`），

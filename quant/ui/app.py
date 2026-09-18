@@ -178,26 +178,26 @@ _CSS = """
   /* 表格头稍微加深，和卡片边框同一族颜色 */
   [data-testid="stDataFrame"] { border: 1px solid #e3e8ef; border-radius: 8px; }
 
-  /* 行情页每格图上方那两行读数（`views.render_market_quote` / `render_market_ma`）。
-     ★ 这里只有**间距与字号**（骨架），**颜色一个都不写**——涨跌色和均线色是
-       **语义色**，同一份 token（`figures.UP_COLOR` / `DOWN_COLOR` / `MA_COLORS`）
-       已经在画图那一层用了，抄进这里就是第二个要同步的地方。所以那两行是带着
-       `style="color:…"` 的内联色渲染出来的。
-     ★ 行距压到 0.85：两行读数紧挨着，和上面的控件、下面的图都拉开一点，
-       不然四格里每一格都像三段不相干的东西堆在一起。
-     ★ 均线那一行的**折行间距**（`row-gap`）比行内的（0.6rem）小得多，
-       但**不能是 0**：那条均线读数现在是五格（`MA_WINDOWS`），窄框里会
-       折成两行，行内间距是 0 的话上下两排数字会贴成一块。 */
-  .q-quote, .q-ma {
+  /* 行情页每格图上方那行均线读数（`views.render_market_ma`）。
+     ★ 这里只有**间距与字号**（骨架），**颜色一个都不写**——均线色是**语义色**，
+       同一份 token（`figures.MA_COLORS`）已经在画图那一层用了，抄进这里
+       就是第二个要同步的地方。所以那一行是带着 `style="color:…"` 的内联色
+       渲染出来的。
+     ★ 行距压到 0.85：这一行紧挨着上面的控件和下面的图，和两边都拉开一点，
+       不然四格里每一格都像两段不相干的东西堆在一起。
+     ★ 那一行的**折行间距**（`row-gap`）比行内的（0.6rem）小得多，但**不能是
+       0**：均线读数是五格（`MA_WINDOWS`），窄框里会折成两行，行内间距是 0
+       的话上下两排数字会贴成一块。
+     ★ `.q-quote` 那几条（报价行：价格 / 涨跌幅 / 开 高 低）**2026-09-18 删了**，
+       跟着 `views.render_market_quote` 一起。挂回去的话这里也要一起补——
+       不然那一行会是没有间距的一坨裸文字（不报错）。 */
+  .q-ma {
     display: flex; flex-wrap: wrap; align-items: baseline;
     gap: 0.15rem 0.6rem;
     line-height: 1.35;
     margin: 0.1rem 0 0.25rem 0.1rem;
+    font-size: 0.78rem; margin-top: -0.15rem; row-gap: 0.3rem;
   }
-  .q-quote .q-price { font-size: 1.22rem; font-weight: 600; }
-  .q-quote .q-change { font-size: 0.95rem; font-weight: 600; }
-  .q-quote .q-ohl { font-size: 0.78rem; color: #5b6673; }
-  .q-ma { font-size: 0.78rem; margin-top: -0.15rem; row-gap: 0.3rem; }
 </style>
 """.replace("__APP_ICON__", _APP_ICON)
 

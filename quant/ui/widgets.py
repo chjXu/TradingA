@@ -38,6 +38,8 @@ from .presets import (
     MODES,
     NAV_DEFAULT,
     NAV_SECTIONS,
+    OVERLAYS,
+    OVERLAY_DEFAULT,
     REAL_CODE_PRESETS,
     MarketPanel,
     MarketPeriod,
@@ -58,6 +60,7 @@ from ..exceptions import QuantError
 
 __all__ = [
     "market_controls",
+    "market_overlay",
     "market_period",
     "market_select",
     "nav_blurb",
@@ -452,9 +455,9 @@ def market_period(panel: MarketPanel) -> MarketPeriod:
     ★ 用 `st.radio(horizontal=True)` 而不是下拉：四个选项都短，一行横排就是
       券商 app 里那排「日K / 周K / 月K / 年K」，点一下就换，不用先展开再选。
 
-    ★ 标签**收起来**（`collapsed`）：框里紧挨着上面的标的下拉，两个控件都摊开
-      标签就成了四行控件挤一格。删掉 label 也不行——那样读屏软件念不出来这个
-      控件是干什么的。
+    ★ 标签**收起来**（`collapsed`）：框里紧挨着旁边那两个控件（标的 / 叠线），
+      三个都摊开标签就是六行控件挤一格。删掉 label 也不行——那样读屏软件念不出
+      来这个控件是干什么的。
 
     ★ `session_state` 里存的是**标签**（"周线"），和 `MODES` / `NAV_SECTIONS`
       同一条规矩——所以返回给调用方的是**周期对象**，翻译只在这一处做：
@@ -476,32 +479,65 @@ def market_period(panel: MarketPanel) -> MarketPeriod:
     return market.period_of(choice)
 
 
-#: 「看哪只」和「周期」那一行两格的宽度比。★ 唯一一个需要**实机看一眼**的数：
-#: 3:2 是照着标签长度估的（`sh513880 · 日经225ETF华安` 比「日线 周线 月线 年线」
-#: 长），太挤就改成上下两行，别的都不用动。
-_MARKET_CONTROL_WIDTHS = (3, 2)
+def market_overlay(panel: MarketPanel) -> str:
+    """某个行情区域框里的「均线 / 布林线」——K 线那一格叠哪一套。返回**中文标签**。
+
+    ★ **二选一**（`OVERLAYS` 只有两项），不是一个复选框：布林线三条轨加上五条
+      均线一起画就是十一条线挤在一格里。这是用户 2026-09-18 点名要的形状，
+      照东财 K 线页那个「均线 ▾」下拉。
+
+    ★ 和 `market_period` 是同一个形状：`radio(horizontal=True)`、标签收起来
+      （框里紧挨着另外两个控件，三个都摊开标签就是六行控件挤一格）、
+      `session_state` 里存的就是**界面上那个中文标签**。
+
+    ★ key 含**区域名**（`keys.overlay_key`）：四格是同轮渲染的四个控件，
+      共用一个 key 直接白屏。
+
+    ★ 它的位置**紧挨着「周期」**：两个都是"这张图怎么画"，标的那个是"画的是谁"
+      ——同一层的东西排一行（见 `market_controls`）。
+    """
+    return st.radio(
+        "叠线", list(OVERLAYS),
+        index=list(OVERLAYS).index(OVERLAY_DEFAULT),
+        key=keys.overlay_key(panel.title),
+        horizontal=True,
+        label_visibility="collapsed",
+    )
 
 
-def market_controls(panel: MarketPanel) -> tuple[str, MarketPeriod]:
-    """一个区域框里那行控件：**左边「看哪只」、右边「周期」**，并排一行。
+#: 「看哪只」「周期」「均线/布林线」那一行三格的宽度比。★ 唯一一个需要**实机
+#: 看一眼**的数：3:2:2 是照着标签长度估的（`sh513880 · 日经225ETF华安` 最长，
+#: 「日线 周线 月线 年线」四格比「均线 布林线」两格长），太挤就把「叠线」退回
+#: 第二行（或者三个都退回上下三行），别的都不用动。
+#: ★ 现在是**三个**控件挤一格，比两个那会儿更容易挤：真挤到不行时，`radio` 是
+#: `flex-wrap` 的，它会自己折行——那是**后果**，不是许可，折了就该像上面说的
+#: 那样把行拆开。
+_MARKET_CONTROL_WIDTHS = (3, 2, 2)
 
-    ★ 排一行是**对标券商 app** 的（标的和周期在同一行，周期是这张图的属性），
-      顺带省下一行——上面新加的报价行与均线读数行正好由它抵消，一格的高度
-      没有变高。四格并排时"高度不变"是有意义的：第二排要能在同一屏里。
 
-    ★ 两个控件各自还是独立函数（`market_select` / `market_period`），这里只
-      负责摆位置。它们的 `key` 都含区域名（`keys.market_key` / `keys.period_key`），
+def market_controls(panel: MarketPanel) -> tuple[str, MarketPeriod, str]:
+    """一个区域框里那行控件：**「看哪只」+「周期」+「均线 / 布林线」**，并排一行。
+
+    ★ 排一行是**对标券商 app** 的（标的、周期、叠什么都在同一行），顺带省下
+      两行——图上方那几行读数正是由它抵消的，一格的高度没有变高。四格并排时
+      "高度不变"是有意义的：第二排要能在同一屏里。
+
+    ★ 三个控件各自还是独立函数（`market_select` / `market_period` /
+      `market_overlay`），这里只负责摆位置。它们的 `key` 都含区域名
+      （`keys.market_key` / `keys.period_key` / `keys.overlay_key`），
       并排不改变这一点。
 
-    ★ 返回 `(代码, 周期对象)`，和分开调那两个函数拿到的是同一样东西——
-      `app._market_page` 因此只换一行调用，取数与窗口那一段一个字都不用动。
+    ★ 返回 `(代码, 周期对象, 叠线的标签)`，和分开调那三个函数拿到的是同一样
+      东西——`app._market_page` 因此只换一行调用，取数与窗口那一段一个字都不用动。
     """
-    left, right = st.columns(_MARKET_CONTROL_WIDTHS)
+    left, middle, right = st.columns(_MARKET_CONTROL_WIDTHS)
     with left:
         code = market_select(panel)
-    with right:
+    with middle:
         period = market_period(panel)
-    return code, period
+    with right:
+        overlay = market_overlay(panel)
+    return code, period, overlay
 
 
 def render_sidebar() -> str:

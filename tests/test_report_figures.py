@@ -789,6 +789,18 @@ class TestKlineFigure:
             assert ratio >= 4.0, \
                 f"MA{window} 的 {colour} 在白底上只有 {ratio:.2f}:1，太浅了"
 
+        # ★ 布林线那两条轨也一起钉（2026-09-18 加布林线时扩到这里来的）。
+        #   它的色号是**我们自己挑的**，不是从东财搬的——那一页同样是深色底
+        #   （`#080808`），颜色搬不过来（和上面均线那五条、跌色同一条路）。
+        #   中轨那一支是 `MA_COLORS[20]`，已经被上面那圈钉过一遍了；这里**再**
+        #   钉一次不是重复：它哪天被人从 `BOLL_COLORS` 里改成另一支靛蓝，
+        #   症状就是"布林线的中轨和均线的 MA20 不是一个颜色"，而两根线永远不会
+        #   同时出现在一格里（二选一），没人会对得出来。
+        for key, colour in sorted(figures.BOLL_COLORS.items()):
+            ratio = on_white(colour)
+            assert ratio >= 4.0, \
+                f"布林线{key} 的 {colour} 在白底上只有 {ratio:.2f}:1，太浅了"
+
     def test_a_doji_is_drawn_as_a_flat_line_not_dropped(self):
         """一字板四价相同 → 实体高度 0。高度 0 的矩形配上边线就是一条横线，
         所以这里**不做**特殊分支；但要钉住"它确实还在图上"。"""

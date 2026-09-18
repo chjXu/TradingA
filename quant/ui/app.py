@@ -178,11 +178,13 @@ _CSS = """
   /* 表格头稍微加深，和卡片边框同一族颜色 */
   [data-testid="stDataFrame"] { border: 1px solid #e3e8ef; border-radius: 8px; }
 
-  /* 行情页每格图上方那行均线读数（`views.render_market_ma`）。
-     ★ 这里只有**间距与字号**（骨架），**颜色一个都不写**——均线色是**语义色**，
-       同一份 token（`figures.MA_COLORS`）已经在画图那一层用了，抄进这里
-       就是第二个要同步的地方。所以那一行是带着 `style="color:…"` 的内联色
-       渲染出来的。
+  /* 行情页每格图上方那行读数（`views.render_market_readout`）。
+     ★ 这里只有**间距与字号**（骨架），**颜色一个都不写**——均线色和布林线色
+       都是**语义色**，同一份 token（`figures.MA_COLORS` / `BOLL_COLORS`）
+       已经在画图那一层用了，抄进这里就是第二个要同步的地方。所以那一行是
+       带着 `style="color:…"` 的内联色渲染出来的。
+     ★ 类名从 `.q-ma` 改成 `.q-lines`（2026-09-18）：这一行现在装的不只是均线
+       ——叠布林线的时候里面是「上轨 / 中轨 / 下轨」，叫 `q-ma` 就是句假话。
      ★ 行距压到 0.85：这一行紧挨着上面的控件和下面的图，和两边都拉开一点，
        不然四格里每一格都像两段不相干的东西堆在一起。
      ★ 那一行的**折行间距**（`row-gap`）比行内的（0.6rem）小得多，但**不能是
@@ -194,7 +196,7 @@ _CSS = """
        一起删）；②`.q-vma` + `.q-vma-label`（成交量均线那一行，随
        `render_market_volume_ma` 一起删）——它当时和这一行共用下面这段骨架
        （选择器是 `.q-ma, .q-vma`），重写时照这个样子再来一份就行。 */
-  .q-ma {
+  .q-lines {
     display: flex; flex-wrap: wrap; align-items: baseline;
     gap: 0.15rem 0.6rem;
     line-height: 1.35;
@@ -300,10 +302,11 @@ def _market_page() -> None:
 
         for panel, column in zip(row, st.columns(len(row), border=True)):
             with column:
-                # ★ 两个控件并排一行（`widgets.market_controls`）：标的和周期是
-                #   同一层的东西，券商 app 也是排一行。省下来那一行正好抵消
-                #   图上方新加的报价行与均线读数行。
-                code, period = widgets.market_controls(panel)
+                # ★ 三个控件并排一行（`widgets.market_controls`）：标的、
+                #   周期、叠均线还是布林线——后两个是同一层的东西（"这张图
+                #   怎么画"），券商 app 也是排一行。省下来的那几行正好抵消
+                #   图上方那行读数。
+                code, period, overlay = widgets.market_controls(panel)
                 # ★ 周期控件**先渲染、先取值**，再算窗口——顺序反了就是"换了周期
                 #   要等下一轮才生效"（和一级导航那条 `st.rerun()` 是同一类坑，
                 #   只是这里靠顺序就够了：窗口是在本轮之后才算的）。
@@ -311,7 +314,8 @@ def _market_page() -> None:
                 #   （`period.lookback_years`）——所以窗口不能提到循环外面算。
                 start, end = market.window(as_of, period)
                 views.render_market_panel(
-                    market.build(source, panel, code, start, end, period))
+                    market.build(source, panel, code, start, end, period,
+                                 overlay=overlay))
 
 
 # ========================================================== 暂时摘下来的部分

@@ -29,6 +29,10 @@ __all__ = [
     "MODES",
     "NAV_DEFAULT",
     "NAV_SECTIONS",
+    "OVERLAYS",
+    "OVERLAY_BOLL",
+    "OVERLAY_DEFAULT",
+    "OVERLAY_MA",
     "describe_instrument",
 ]
 
@@ -188,6 +192,25 @@ MARKET_PERIODS: tuple[MarketPeriod, ...] = (
 #: 默认选哪个周期。★ 是 `MARKET_PERIODS` 里的 `label`，不是下标——下标会在
 #: 增删档位时静默指到别的档上。
 MARKET_PERIOD_DEFAULT = "日线"
+
+#: K 线那一格**叠什么**：均线 或 布林线。**选项值就是这两个中文字**——和
+#: `MODES` / `MARKET_PERIODS` 同一条规矩：它们会被写进 `session_state`
+#: （`keys.overlay_key`），改文案等于改状态键里存的东西。
+#:
+#: ★ **二选一，不是一个复选框一个开关**（用户 2026-09-18 选的，照东财 K 线页
+#:   那个「均线 ▾」下拉）：布林线三条轨 + 五条均线一起画是十一条线挤在一格里，
+#:   而图上只表现为"有点乱"，不报错。
+#: ★ 它和「周期」是**同一层**的东西（都是"这张图怎么画"），所以摆在同一个框里、
+#:   同一行上，见 `widgets.market_controls`。
+OVERLAY_MA = "均线"
+OVERLAY_BOLL = "布林线"
+
+#: radio 的选项顺序，**就是界面上的顺序**：均线在前（那是默认、也是更常用的
+#: 那一套）。
+OVERLAYS: tuple[str, ...] = (OVERLAY_MA, OVERLAY_BOLL)
+
+#: 默认叠哪一套。★ 是 `OVERLAYS` 里的**值**，不是下标（同 `MARKET_PERIOD_DEFAULT`）。
+OVERLAY_DEFAULT = OVERLAY_MA
 
 
 MARKET_PANELS: tuple[MarketPanel, ...] = (

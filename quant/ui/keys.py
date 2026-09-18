@@ -42,7 +42,8 @@ __all__ = [
     # 控件键 · 数据浏览
     "BROWSE_CODE",
     # 控件键 · 行情
-    "MARKET_PERIOD", "MARKET_SELECT", "market_key", "period_key",
+    "MARKET_OVERLAY", "MARKET_PERIOD", "MARKET_SELECT",
+    "market_key", "overlay_key", "period_key",
     # 控件键 · 扫描
     "SWEEP_AXIS_Y", "SWEEP_AXIS_X", "SWEEP_VALUES", "SWEEP_TABLE",
     "SWEEP_METRIC",
@@ -205,6 +206,23 @@ def period_key(panel: str) -> str:
       会静默跑到别的那一格头上。
     """
     return f"{MARKET_PERIOD}_{panel}"
+
+
+#: 行情页每个区域一个「叠均线还是布林线」的控件，key 前缀。
+MARKET_OVERLAY = global_key("market_overlay")
+
+
+def overlay_key(panel: str) -> str:
+    """某个行情区域的叠线控件 key：`q_market_overlay_<区域名>`。
+
+    ★ 和 `period_key` / `market_key` 是同一条规矩、同一个理由：四格是**同一轮
+      渲染里的四个控件**，共用一个 key 直接 `StreamlitDuplicateElementKey`
+      白屏；而含的是**区域名**不是下标，因为区域可增删，下标一挪位，
+      `session_state` 里的选择会静默跑到别的那一格头上——那一格于是叠着
+      布林线而用户以为自己点的是均线。
+    """
+    return f"{MARKET_OVERLAY}_{panel}"
+
 
 # --------------------------------------------------------------- 控件键 · 扫描
 

@@ -25,6 +25,7 @@ from plotly.subplots import make_subplots
 from ..analytics import summary as _summary
 from ..data import names
 from ..report.figures import (
+    BOLL_COLORS,
     DOWN_COLOR,
     MA_COLORS,
     UP_COLOR,
@@ -647,35 +648,40 @@ def render_market_title(panel: "presets.MarketPanel") -> None:
     st.markdown(f"#### {panel.title}")
 
 
-def render_market_ma(view: "market.PanelView") -> None:
-    """一格顶上那行读数：各条均线**最后一根**上的值，带方向箭头。
+def render_market_readout(view: "market.PanelView") -> None:
+    """一格顶上那行读数：叠在 K 线上的那几条线在**最后一根**上的值，带方向箭头。
 
-    ★ **这一行是图上那五条线唯一的"哪条是哪条"**（2026-09-18 起）：plotly
-      的图例被用户点名删掉了（它默认贴在图的右边，五条「—— MA5」占掉一格
+    ★ **这一行是图上那几条线唯一的"哪条是哪条"**（2026-09-18 起）：plotly
+      的图例被用户点名删掉了（它默认贴在图的右边，几条「—— MA5」占掉一格
       半屏宽里实实在在的一竖条）。所以这里的颜色**必须**和线一致，而且
-      五条一条都不能漏——漏了那条线在页面上就没有名字了。
+      一条都不能漏——漏了那条线在页面上就没有名字了。
 
-    ★ 颜色是 `MA_COLORS[w]` **直接下标**，和图上那五条线同一个来源——两处
+    ★ **读的是哪一组、颜色用哪张表，都跟着这一格叠的是哪一套**（`view.overlay`
+      ，2026-09-18 加的均线 / 布林线二选一）：均线走 `MA_COLORS[w]`、布林线走
+      `BOLL_COLORS[key]`，两处都是**直接下标**，和画图那一层同一个来源——
       各写一份色号的话，同一个 MA5 在读数里一个蓝、在图上另一个蓝。
-      找不到颜色会当场 `KeyError`：那是"加了窗口没补颜色"，正该响。
+      找不到颜色会当场 `KeyError`：那是"加了线没补颜色"，正该响。
+      ★ 两张色表**用同一套键名**（窗口 / `upper`·`mid`·`lower`），所以下面
+      那句 `colors[point.key]` 两边通用，不必在这里写两个分支。
       ★ **箭头和数值同一个颜色**（东财那一页就是这样）：它是这一格读数的
       一部分，不是另一个东西，另给一个灰会让 `MA60 3,9xx↓` 看着像两截。
 
     ★ 值取**最后一根**（"最新"）。跟着十字光标走的那种读数是另一件事，
       这一页还没有光标（README 的「还没做」里记着）。
 
-    ★ 五格**在窄框里会自己折行**（`.q-ma` 上那条 `flex-wrap`，见 `app._CSS`）。
-      东财那一页是两行（5/10/20 一行、30/60 一行）——那是**手机屏幕窄的
-      结果**，不是排版设计：这里四格并排时框有多宽取决于窗口，框够宽就
-      一行排完。★ 别为了让它在宽屏上也是两行去写死换行：那一行高度是从
-      K 线上抠的。
+    ★ 均线那五格（布林线是三格）**在窄框里会自己折行**（`.q-lines` 上那条
+      `flex-wrap`，见 `app._CSS`）。东财那一页是两行（5/10/20 一行、30/60
+      一行）——那是**手机屏幕窄的结果**，不是排版设计：这里四格并排时框有多宽
+      取决于窗口，框够宽就一行排完。★ 别为了让它在宽屏上也是两行去写死换行：
+      那一行高度是从 K 线上抠的。
     """
+    colors = (BOLL_COLORS if view.overlay == presets.OVERLAY_BOLL else MA_COLORS)
     cells = "".join(
-        f'<span style="color:{MA_COLORS[point.window]}">'
+        f'<span style="color:{colors[point.key]}">'
         f"{point.label} {point.text}{point.arrow}</span>"
-        for point in market.ma_readout(view.frame)
+        for point in market.overlay_readout(view.frame, view.overlay)
     )
-    st.markdown(f'<div class="q-ma">{cells}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="q-lines">{cells}</div>', unsafe_allow_html=True)
 
 
 def render_market_panel(view: "market.PanelView") -> None:
@@ -704,7 +710,11 @@ def render_market_panel(view: "market.PanelView") -> None:
         #   ★ 于是**成交量那三条线的身份**只剩"颜色和价格同窗口的那条一样"
         #   这一件事（图例和读数行都没了）——`MA_COLORS` 是共用的一张表，
         #   这正是当初故意不另立一套色号的理由。
-        render_market_ma(view)
+        #   ★ 现在这一行**画的是哪一组跟着这一格叠哪一套**（均线 / 布林线，
+        #   2026-09-18）：布林线选中的时候五条均线换成三条轨，读数也跟着换
+        #   ——两边都看 `view.overlay`，只有一边跟着变的话，读数里那行数字和
+        #   图上的线对不上，而两边各自看着都正常。
+        render_market_readout(view)
         st.plotly_chart(_market_chart(view), width="stretch",
                         config=_MARKET_CONFIG)
         if view.note:
@@ -743,6 +753,31 @@ _MARKET_VOLUME_SHARE = 0.22
 #:   两根蜡烛合并成一个类别。日 / 周 / 月 / 年四档取的都是"那一格最后一根
 #:   真实行情那天"（`market.resample`），所以天然唯一。
 _MARKET_DATE_FORMAT = "%Y%m%d"
+
+
+def _overlay_traces(view: "market.PanelView") -> list[tuple[str, Any, str]]:
+    """K 线那格要叠哪几条线：`[(trace 名, 序列, 颜色), …]`。
+
+    ★ **二选一**（`view.overlay`，用户 2026-09-18 选的）：均线那五条和布林线
+      那三条**不同时画**——一起画就是十一条线挤在一格里，而图上只表现为
+      "看着有点乱"，不报错。东财那一页也是「均线 ▾」下拉二选一。
+    ★ 两侧都是"在**取回的一整帧**上算"（`market.moving_averages` /
+      `market.bollinger_bands` 的 docstring），所以默认视野的第一根上就有值、
+      预热的空点恰好是窗口那 `w-1` 个。
+    ★ 颜色按**身份**下标取：均线是窗口（`MA_COLORS[w]`）、布林线是
+      `upper / mid / lower`（`BOLL_COLORS[key]`）。两个表都**不 `.get(…, 灰)`**：
+      加载了一条线却没决定颜色，宁可当场 `KeyError`——浏览页那边 `_draw_ma`
+      退到灰的写法在这里是个坑，那根灰线看着像个正经图例，没人会去查。
+    ★ 名字（`MA5` / `量MA5` / `BOLL-upper`）**不进图例也没有悬停浮层**，只给
+      测试和"哪条是哪条"用——`hovermode=False` 之下页面上一个字都看不到它。
+      两条同名的话测试就指不出是哪一条了。
+    """
+    frame = view.frame
+    if view.overlay == presets.OVERLAY_BOLL:
+        return [(f"BOLL-{key}", series, BOLL_COLORS[key])
+                for key, series in market.bollinger_bands(frame).items()]
+    return [(f"MA{window}", series, MA_COLORS[window])
+            for window, series in market.moving_averages(frame).items()]
 
 
 def _market_chart(view: "market.PanelView"):
@@ -812,11 +847,11 @@ def _market_chart(view: "market.PanelView"):
       量均线那一行读数也删了（同一天，用户点名）——`render_market_volume_ma`
       已经不在了，能认出"哪条是 MA5"的只有"它和价格那格的 MA5 同色"。
 
-    ★ **均线叠在 K 线那格**（`market.moving_averages`）。它在**取回的一整帧**
-      上算，所以默认视野的第一根上就有值——算法、窗口表、配色三样都和浏览页
-      共用，理由在 `market.moving_averages` 的 docstring 里。
-      均值线**不进图例的"两根都给"那套**：它不是涨跌语义，所以既不按涨跌着色，
-      也不像蜡烛那样需要 `line` + `fill` 两份。
+    ★ **K 线那格叠的是均线或布林线，二选一**（`view.overlay`，用户 2026-09-18
+      选的，照东财那一页那个「均线 ▾」下拉）——哪几条、什么颜色、z 序都在
+      `_overlay_traces` 里，这里不重复。两条共同的规矩：都在**取回的一整帧**
+      上算（默认视野的第一根上就有值），都**不进图例的"两根都给"那套**
+      （它们不是涨跌语义，所以不按涨跌着色，也不需要 `line` + `fill` 两份）。
       ★ 窗口数的是**根数**，不随周期换算：年线上的 MA5 是"5 根年线"= 5 年。
       这是主流券商 app 的做法，也是 `browse.MA_WINDOWS` 那张表本来的意思。
     """
@@ -849,25 +884,23 @@ def _market_chart(view: "market.PanelView"):
         ),
         row=1, col=1,
     )
-    # ★ 均线紧跟在蜡烛后面加，**在成交量之前**：同一格里后面的 trace 画在
-    #   上面，所以这个顺序让均线**压在蜡烛之上**（反过来蜡烛会把细线盖掉）。
+    # ★ 叠线紧跟在蜡烛后面加，**在成交量之前**：同一格里后面的 trace 画在
+    #   上面，所以这个顺序让叠线**压在蜡烛之上**（反过来蜡烛会把细线盖掉）。
     #   ★ 这个顺序现在**只有测试和"谁盖谁"两件事依赖它**：图例已经删了
     #   （见下面 `showlegend` 那段），所以别再拿"图例顺序"当加在这里的理由。
-    #   `tests/test_ui_app.py` 按 `traces[1:-1]` 取均线，动了这里要一起动。
-    #   窗口表与算法都来自 `market.moving_averages`（= 浏览页那张表），颜色来自
-    #   `report.figures.MA_COLORS`（= 浏览页那张表）——两张 K 线上同一个窗口
-    #   必须是同一条线、同一个颜色。
-    #   ★ `MA_COLORS[window]` 直接下标，**不 `.get(w, 灰)`**：浏览页那边
-    #   `_draw_ma` 找不到颜色会退到灰，那根灰线看着像个正经图例，没有人会去
-    #   查。这里宁可当场 `KeyError` —— 加窗口时**必须**同时决定颜色。
-    #   ★ 均线**不进**"两根都给"那一套：涨跌色是蜡烛的语义，均线没有方向。
-    for window, series in market.moving_averages(frame).items():
+    #   `tests/test_ui_app.py` 按 `traces[1:1 + len(MA_WINDOWS)]` 取均线，
+    #   动了这里要一起动。
+    #   ★ 叠的是哪几条、什么颜色，全在 `_overlay_traces` 里（均线 / 布林线
+    #   二选一，那是用户 2026-09-18 选的）。
+    #   ★ 叠线**不进**"两根都给"那一套：涨跌色是蜡烛的语义，均线和布林线
+    #   都没有方向。
+    for name, series, color in _overlay_traces(view):
         fig.add_trace(
             go.Scatter(
                 x=x, y=series.values,
                 mode="lines",
-                line={"color": MA_COLORS[window], "width": 1.0},
-                name=f"MA{window}",
+                line={"color": color, "width": 1.0},
+                name=name,
                 # ★ **不进图例**（2026-09-18 用户点名删掉的）。
                 #   plotly 的图例默认贴在**图的右边**，五条 MA 就是那里
                 #   一竖条「—— MA5 / —— MA10 / …」——一格只有半屏宽，这一竖
@@ -947,7 +980,8 @@ def _market_chart(view: "market.PanelView"):
         #   哪天加一条新 trace（比如以后要做的十字光标）忘了写，图例就自己
         #   回来了；`layout` 上这条是**总闸**，任何 trace 都翻不过来。
         #   和 rangeslider 那条同一个套路：能关掉它的地方全写上。
-        #   ★ 于是"哪条线是哪个窗口"只剩图上方那行读数一处（`render_market_ma`）。
+        #   ★ 于是"哪条线是哪个窗口"只剩图上方那行读数一处
+        #   （`render_market_readout`）。
         showlegend=False,
         # ★ 刻度字压小：一格只有半屏宽，出厂字号会跟 K 线抢地方。
         font={"size": 11},

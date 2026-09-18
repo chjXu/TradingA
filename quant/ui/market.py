@@ -49,18 +49,25 @@ import pandas as pd
 from ..data.base import DataSource
 from ..exceptions import QuantError
 from .browse import MA_WINDOWS
-from .presets import MARKET_FQT, MARKET_PERIODS, MARKET_PERIOD_DEFAULT, MarketPanel, MarketPeriod
+from .presets import (MARKET_FQT, MARKET_PERIODS, MARKET_PERIOD_DEFAULT,
+                      OVERLAY_BOLL, OVERLAY_DEFAULT, MarketPanel, MarketPeriod)
 
 __all__ = [
+    "BOLL_K",
+    "BOLL_LABELS",
+    "BOLL_WINDOW",
+    "LinePoint",
     "MA_WINDOWS",
-    "MaPoint",
     "PanelView",
     "Quote",
+    "VOLUME_MA_WINDOWS",
+    "boll_readout",
+    "bollinger_bands",
     "build",
     "last_quote",
     "ma_readout",
     "moving_averages",
-    "VOLUME_MA_WINDOWS",
+    "overlay_readout",
     "period_of",
     "resample",
     "short_note",
@@ -82,6 +89,23 @@ __all__ = [
 #:   刚好够 63 + 60）。量均线要是比 60 还长，月线当场不够，而图上只表现为
 #:   "量均线开头空一截"。有一条测试钉着这个大小关系。
 VOLUME_MA_WINDOWS: tuple[int, ...] = (5, 10, 20)
+
+#: 布林线的参数：中轨 = `window` 根收盘价的均值，上下轨 = 中轨 ± `k` 个标准差。
+#:
+#: ★ 20 / 2.0 是**东方财富那一页的缺省**（BOLL(20,2)），也是 A 股的主流约定。
+#: ★ `window` **必须 `<= max(MA_WINDOWS)`**，理由和 `VOLUME_MA_WINDOWS` 那条
+#:   一模一样（`lookback_years` 的预热是按最长那根均线定的）；20 ≤ 60，够。
+#:   ★ 而且布林线的窗口**自带一条额外要求**：它要算标准差，`window` 根里少于
+#:   两根时 pandas 给的是 NaN——所以它比均线**更**需要预热，不是更少。
+BOLL_WINDOW: int = 20
+BOLL_K: float = 2.0
+
+#: 布林线三条线的名字：上轨 / 中轨 / 下轨。
+#:
+#: ★ 键和 `bollinger_bands` 的键**必须是同一组**：`views` 拿这个键去
+#:   `BOLL_COLORS` 下标取色（和 `MA_COLORS[w]` 同一个写法），缺一个就是当场
+#:   `KeyError`——加了一条轨却没决定颜色，正该响。
+BOLL_LABELS: dict[str, str] = {"upper": "上轨", "mid": "中轨", "lower": "下轨"}
 
 
 def period_of(label: str) -> MarketPeriod:
@@ -252,6 +276,34 @@ def volume_moving_averages(frame,
     return {window: volume.rolling(window).mean() for window in windows}
 
 
+def bollinger_bands(frame, window: int = BOLL_WINDOW,
+                    k: float = BOLL_K) -> dict[str, pd.Series]:
+    """布林线：`{"upper"/"mid"/"lower": 与 frame 等长的 Series}`。
+
+    ★ **中轨就是 MA20**——同一句 `close.rolling(window).mean()`，不是"另算
+      一遍中轨"。所以均线 / 布林线二选一时，中轨和均线那一套里的 MA20 是
+      **同一条线**（有测试钉着这条等式），配色也跟着同色（`BOLL_COLORS["mid"]`）。
+
+    ★ 上下轨 = 中轨 ± `k` 个标准差，标准差取 **pandas 的缺省**（`ddof=1`，
+      **样本**标准差）。★ 这是个**选定的口径，不是实测**：本机的东财行情域名
+      被 RST（`README` 的「数据从哪来」那条），没法和东财的数字对一遍——
+      所以别在别处写成"和东财一致"。`ddof=0` 那半边（总体标准差）在细样本上
+      差得出来，有测试拿一组能手算的数钉着这一边。
+
+    ★ 和 `moving_averages` 只差在"多了个标准差"，别的那几条**一条不改地照搬**：
+      在**取回的那一整帧**上算（视野第一根上就有值）、数**有行情的 bar 数**、
+      画在**取回来的整段**上。理由见那边。
+    ★ 不足 `window` 根时三条轨都是 NaN（写「—」，见 `boll_readout`）。
+      ★ 三条轨道**都从同一句 `mid` 派生**，不是各自 rolling 一遍：三条线各算
+      各的，哪天改动一条（比如只用上轨的窗口），三条轨道就会**对不齐**——
+      图上表现为"带子宽窄有点怪"，不报错。
+    """
+    close = frame["close"]
+    mid = close.rolling(window).mean()
+    spread = close.rolling(window).std() * k        # ddof=1 是 pandas 的缺省
+    return {"upper": mid + spread, "mid": mid, "lower": mid - spread}
+
+
 #: 缺那个数时页面上写什么。★ 用「—」而不是空白或 `0`：空白看着像"这一格没渲染
 #: 出来"，而 `0` 是一句**假话**——停牌那天不是"涨跌 0%"。
 _MISSING = "—"
@@ -316,7 +368,7 @@ class Quote:
     ★ **2026-09-18 起页面上没有它了**：用户点名把那一行报价（最新价 /
       涨跌幅 / 开 高 低）删掉，`views.render_market_quote` 也跟着删了。
       **这一层留着**，因为它是"口径"这件事唯一的载体（下面两条 ★），而且
-      有单测钉着；哪天要挂回去，照 `render_market_ma` 的样子再写十几行就行。
+      有单测钉着；哪天要挂回去，照 `render_market_readout` 的样子再写十几行就行。
       ★ 所以：**这个类现在没有调用方**。别因为"没人用"就把它当死代码清掉
       ——清了这段知识就只剩 `CLAUDE.md` 里的一段话了。
 
@@ -398,23 +450,30 @@ def last_quote(frame) -> Quote | None:
 
 
 @dataclass(frozen=True)
-class MaPoint:
-    """一条均线在**最后一根**上的读数。
+class LinePoint:
+    """**叠在 K 线上的一条线**在最后一根上的读数。
 
     ★ 2026-09-18 从 `(窗口, 文本)` 那个二元组改成这个小类，是因为多了一列
       **方向**——三元组 `(5, "3,880.12", -1)` 读的人得自己记住第三个是什么，
       而 `point.direction` 自己会说话。
+    ★ 同一天（布林线加进来的时候）从 `MaPoint` 改名、并把 `window` 换成 `key`：
+      这个类现在同时装**均线**和**布林线**。给布林线硬塞一个 `window=20` 的
+      假窗口是能编译的，但读的人会以为三条轨道各有各的窗口——名字装不下
+      东西的时候要改名字，不是往里面塞一个假值。
     """
-    window: int
+
+    #: 这条线的**身份**。同时也是去配色表里下标取色的键：均线是窗口
+    #: （`MA_COLORS[key]`），布林线是 `"upper" / "mid" / "lower"`
+    #: （`BOLL_COLORS[key]`）。两张色表用同一套键名，正是为了让 `views`
+    #: 那一句 `colors[point.key]` 两边通用。
+    key: int | str
+    #: 页面上印在数值前面的名字（`MA5` / `上轨`）。
+    label: str
     #: 值本身，已经过 `_price`（`None` → 「—」）。
     text: str
     #: `+1` 抬头 / `0` 走平 / `-1` 低头 / `None` **只有一根**（没得比）。
     #: 和 `Quote.direction` 同一套取值——两处都是"当根 vs 上一根"。
     direction: int | None
-
-    @property
-    def label(self) -> str:
-        return f"MA{self.window}"
 
     @property
     def arrow(self) -> str:
@@ -423,13 +482,13 @@ class MaPoint:
         ★ 走平和"没得比"都**不给箭头**，也不给 `→`：`→` 是一句"它在走平"的
           读数，而均线天天在动，真正走平的那一天只是四舍五入看不出来。
           东方财富那一页是 `MA5:3880.98↓`，箭头和数值同一个颜色——
-          颜色由 `views.render_market_ma` 一并带上，这里只给字符。
+          颜色由 `views.render_market_readout` 一并带上，这里只给字符。
         """
         return {1: "↑", -1: "↓"}.get(self.direction, "")
 
 
-def ma_readout(frame) -> tuple[MaPoint, ...]:
-    """一帧 K 线 → 最后一根上各条均线的读数：`MaPoint` 的元组。
+def ma_readout(frame) -> tuple[LinePoint, ...]:
+    """一帧 K 线 → 最后一根上各条均线的读数：`LinePoint` 的元组。
 
     ★ 文本**用 `_price` 同一个格式化**（成交量那一行走的是 `_volume`，见
       `volume_ma_readout`）：价格在页面上只有这一处印，所以小数位这件事
@@ -446,10 +505,38 @@ def ma_readout(frame) -> tuple[MaPoint, ...]:
       `None` 而不是 `0`——`0` 会在页面上印成一个"走平"的读数，而那一天根本
       没有上一根可以比。
     """
-    return _ma_points(moving_averages(frame), _price)
+    series = moving_averages(frame)
+    return _points(series, _price, {window: f"MA{window}" for window in series})
 
 
-def volume_ma_readout(frame) -> tuple[MaPoint, ...]:
+def boll_readout(frame) -> tuple[LinePoint, ...]:
+    """一帧 K 线 → 最后一根上布林线三条轨的读数（上轨 / 中轨 / 下轨）。
+
+    ★ 和 `ma_readout` 共用 `_points`，**只有两处不同**：喂进去的是
+      `bollinger_bands`，名字来自 `BOLL_LABELS`。方向、「—」、顺序三条判据
+      一模一样，所以不抄第二份。
+
+    ★ 三条轨**一条都不能漏**，而且顺序就是 `bollinger_bands` 那个 dict 的顺序
+      （上 → 中 → 下）：图例删了之后，这一行是它们**唯一**的名字（和均线那条
+      同一个处境）。
+    ★ 中轨的数值和均线那一套里的 MA20 **必然相等**（同一个 `rolling(20).mean()`）
+      ——两套是二选一的，页面上不会同时出现，所以这不是重复显示。
+    """
+    return _points(bollinger_bands(frame), _price, BOLL_LABELS)
+
+
+def overlay_readout(frame, overlay: str = OVERLAY_DEFAULT) -> tuple[LinePoint, ...]:
+    """按这一格叠的是哪一套，给对应那组读数——**均线 / 布林线二选一**。
+
+    ★ 二选一是用户 2026-09-18 点名的（照东财 K 线页那个「均线 ▾」下拉）：
+      布林线三条轨加五条均线一起画，一格里是十一条线——图上只表现为"看不清"，
+      不报错。★ 图和读数**必须看同一个 `overlay`**：一个说均线、一个说布林线
+      的话，读数里那一行数字和图上的线**对不上**，而两边各自都挺正常。
+    """
+    return boll_readout(frame) if overlay == OVERLAY_BOLL else ma_readout(frame)
+
+
+def volume_ma_readout(frame) -> tuple[LinePoint, ...]:
     """一帧 K 线 → 最后一根上**成交量**那几条均线的读数。
 
     ★ **页面上没有调用方**（2026-09-18 用户把那一行读数删了，和报价行同一轮：
@@ -458,7 +545,7 @@ def volume_ma_readout(frame) -> tuple[MaPoint, ...]:
       只剩这里和 `_volume` 记着，而且有单测钉着。别当死代码清掉——
       清了之后"亿股 / 万股"就只剩一句注释了。图上那三条线**还在**。
 
-    ★ 和 `ma_readout` 共用 `_ma_points`，**只有两处不同**：喂进去的是
+    ★ 和 `ma_readout` 共用 `_points`，**只有两处不同**：喂进去的是
       `volume_moving_averages`，格式化用的是 `_volume`（亿股 / 万股）。
       方向那条判据（比最后两根）、「—」那条（窗口比 frame 长时是 NaN）、
       "只有一根时不给方向"——三条一模一样，所以不抄第二份。
@@ -466,17 +553,25 @@ def volume_ma_readout(frame) -> tuple[MaPoint, ...]:
     ★ 图上那三条量均线和这一行是**同一张窗口表**（`VOLUME_MA_WINDOWS`）：
       三条线一条都不能漏，漏掉的那条在页面上就没有名字了（图例已经删了）。
     """
-    return _ma_points(volume_moving_averages(frame), _volume)
+    series = volume_moving_averages(frame)
+    return _points(series, _volume, {window: f"MA{window}" for window in series})
 
 
-def _ma_points(series_by_window, formatter) -> tuple[MaPoint, ...]:
-    """`{窗口: Series}` + 一个格式化函数 → 最后一根上的读数。
+def _points(series_by_key, formatter, labels) -> tuple[LinePoint, ...]:
+    """`{身份: Series}` + 一个格式化函数 + 一张名字表 → 最后一根上的读数。
 
-    ★ 价格那一行和成交量那一行共用这一段：两条读数的**判据**是同一套
-      （见 `ma_readout` 的 docstring），差的是喂进来的序列和怎么印。
+    ★ 三层读数（价格均线 / 布林线 / 成交量均线）共用这一段：**判据**是同一套
+      （见 `ma_readout` 的 docstring），差的只是喂进来的序列、怎么印、叫什么。
+
+    ★ 名字**由调用方给**，不是这里拼：均线的 `f"MA{w}"` 和布林线的
+      `BOLL_LABELS` 是两种形状的东西，在这里写 `if isinstance(key, int)` 就把
+      两个概念又混回一个函数里了。
+    ★ 顺序**就是 `series_by_key` 的顺序**（dict 保序）：色表、名字、这一行
+      三处的次序是同一份，错开的话 `MA30` 那格会印成 MA60 的值，
+      而两串数字长得一样像。
     """
     points = []
-    for window, series in series_by_window.items():
+    for key, series in series_by_key.items():
         last = _number(series.iloc[-1]) if len(series) else None
         previous = _number(series.iloc[-2]) if len(series) > 1 else None
         direction = None
@@ -485,7 +580,7 @@ def _ma_points(series_by_window, formatter) -> tuple[MaPoint, ...]:
             # ★ 和 `Quote.direction` 同一个写法：先四舍五入到 6 位再判平。
             #   均线是浮点加出来的均值，两根"相等"的值直接 `==` 未必相等。
             direction = 0 if round(gap, 6) == 0 else (1 if gap > 0 else -1)
-        points.append(MaPoint(window, formatter(last), direction))
+        points.append(LinePoint(key, labels[key], formatter(last), direction))
     return tuple(points)
 
 
@@ -541,6 +636,12 @@ class PanelView:
     #:   视野（`view_window` 的长度跟着周期走），而画图那一层不该再去猜
     #:   "这帧数据是日线还是年线"——重采样之后从 frame 上是看不出来的。
     period: MarketPeriod
+    #: K 线那一格叠的是哪一套：`presets.OVERLAY_MA`（均线）或 `OVERLAY_BOLL`
+    #:   （布林线）。★ 存的是**界面上那个标签**本身（和 `period` 那条同一条
+    #:   规矩：`session_state` 里就是它）。★ 图和读数**都**看这一个值——
+    #:   只有一边跟着变的话，读数里那行数字和图上的线对不上，而两边各自
+    #:   看着都正常（`market.overlay_readout` 那条 ★ 里写着）。
+    overlay: str
     #: 取到的 K 线（**已经合并成 `period` 那个周期**）。失败时是 `None`。
     frame: pd.DataFrame | None
     #: 一句话说明为什么没画出来。成功时是 `None`。
@@ -559,7 +660,8 @@ class PanelView:
 
 
 def build(source: DataSource, panel: MarketPanel, code: str, start, end,
-          period: MarketPeriod = DEFAULT_PERIOD) -> PanelView:
+          period: MarketPeriod = DEFAULT_PERIOD,
+          overlay: str = OVERLAY_DEFAULT) -> PanelView:
     """取一个区域的那只标的。
 
     ★ **不抛异常**：四个区域是并排画的，其中一个取不到不该把另外三个也带走。
@@ -572,6 +674,10 @@ def build(source: DataSource, panel: MarketPanel, code: str, start, end,
     抛**——那是框架 bug，需要完整调用栈。宽 catch 在这里的代价是：`get_bars`
     里真出了 bug，屏幕上会写"取不到"，而那句是把**代码错误**说成了**数据
     问题**（`docs/semantics.md` 那条"不许把猜测写成事实"）。
+
+    ★ `period` 和 `overlay` **都只是"怎么看"**，不影响取数（取回来的永远是
+      日线、永远是不复权），所以它们两个都原样搬进 `PanelView` 就完事——
+      画图那一层拿得到，不必自己去猜这帧数据被怎么看过。
     """
     name = dict(panel.choices).get(code, code)
     try:
@@ -580,19 +686,21 @@ def build(source: DataSource, panel: MarketPanel, code: str, start, end,
         #   ——在这里传 freq 会让同一个标的的日线和周线落成两份缓存。
         frame = source.get_bars(code, start, end, fqt=MARKET_FQT)
     except (QuantError, ValueError) as exc:
-        return PanelView(panel, code, name, period, None, _say(exc, code, start, end))
+        return PanelView(panel, code, name, period, overlay,
+                         frame=None, error=_say(exc, code, start, end))
 
     if frame is None or len(frame) == 0:
         # 通道没抛但给了空表：**不能说成"取到了"**——那样图上是一片空白，
         # 而空白和"这只标的歇了半年"在屏幕上是同一个样子。
-        return PanelView(panel, code, name, period, None,
-                         f"{code} 在 {start:%Y-%m-%d}~{end:%Y-%m-%d} 一根 K 线都没有。")
+        return PanelView(panel, code, name, period, overlay, frame=None,
+                         error=f"{code} 在 {start:%Y-%m-%d}~{end:%Y-%m-%d} 一根 K 线都没有。")
 
     # ★ 这句话判的是**日线**，必须赶在合并**之前**算：合并之后第一根的时间戳
     #   是"这段区间的末尾"（周末 / 月末 / 年末），拿它和起点比会凭空多出几十天
     #   ——年线上更是会平白冒出一句"前面那一段是空的"，而前面其实一根不缺。
     note = short_note(frame, start)
-    return PanelView(panel, code, name, period, resample(frame, period), None, note)
+    return PanelView(panel, code, name, period, overlay,
+                     frame=resample(frame, period), error=None, note=note)
 
 
 def _say(exc: Exception, code: str, start, end) -> str:

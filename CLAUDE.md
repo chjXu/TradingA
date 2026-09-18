@@ -103,8 +103,8 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   只在工作目录是仓库根时生效，而注入的 CSS 从哪启动都在。改样式**只用 `data-testid`
   选择器**：`st-emotion-cache-xxxx` 那种哈希类名每次发版都变，写它的样式会在某次升级后
   静默失效（页面看着只是"没那么紧凑了"）。
-  ★ 有一类颜色**不在这两处**，是对的：**语义色**——涨跌色与均线色
-  （`report.figures.UP_COLOR` / `DOWN_COLOR` / `MA_COLORS`）。它们由**画图那一层
+  ★ 有一类颜色**不在这两处**，是对的：**语义色**——涨跌色、均线色与布林线色
+  （`report.figures.UP_COLOR` / `DOWN_COLOR` / `MA_COLORS` / `BOLL_COLORS`）。它们由**画图那一层
   和读数的标记一起**从 `figures` 引，**内联**在 HTML 里，不进 `_CSS`。理由：
   同一个涨色在 plotly 的蜡烛和上面那行数字上必须是同一个，抄进样式表就是第二个
   要同步的地方（"同一个 MA5 在两页是两个颜色"那条的同一类坑）。
@@ -201,11 +201,23 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   2026-09-18 删了（见 ⑧），现在只剩 z 序和 `tests/test_ui_app.py` 里那条按
   `traces[1:1 + len(MA_WINDOWS)]` 取价均线的假设——★ **别再写 `traces[1:-1]`**，
   量均线加进来之后它指的是别的东西，而测试看着还是通过的。
+  ★ **2026-09-18 那一格改成「均线 / 布林线」二选一**（用户点名，照东财 K 线页
+  那个「均线 ▾」下拉）：位置还是"蜡烛后面、成交量前面"这一句，只是那 1~5 条
+  trace 由 `views._overlay_traces(view)` 按 `view.overlay` 挑——均线五条
+  （`market.moving_averages`，`MA_COLORS[w]`）**或**布林线三条
+  （`market.bollinger_bands`，`BOLL_COLORS[键]`）。★ 布林线**不是**第六、七、
+  八条：那是十一条线挤一格，而图上只表现为"看着有点乱"。
+  ★ 于是 `traces[1:1 + len(MA_WINDOWS)]` 那句**只在均线那一档成立**——测试要么
+  按名字取（`MA5` / `BOLL-upper` / `量MA5` 都在 `name` 里，见 `_overlay_traces`
+  的 ★），要么先确认那一档选的是均线。别按固定下标写死。
   ★ **量均线的窗口是另一张表**（`market.VOLUME_MA_WINDOWS`，5/10/20），
   不是 `MA_WINDOWS[:3]`：写成切片的话，改价均线时量均线会跟着**默默地**变。
   ★ 上限必须 `<= max(MA_WINDOWS)`：`lookback_years` 的预热是按**最长那根
   均线**定的（月线那一档 11 年 = 132 根，刚够 63 + 60），量均线更长的话
   月线当场不够，而图上只表现为"量均线开头空一截"。有测试钉着这个大小关系。
+  ★ **布林线那个 `market.BOLL_WINDOW` 受同一条约束**（也是 20，凑巧不用改
+  `lookback_years`）——但它是**凑巧**：布林线要的预热量和 MA20 **恰好**一样，
+  `tests/test_ui_market.py` 有一条把 `BOLL_WINDOW <= max(MA_WINDOWS)` 钉住。
   ★ 三样都和**浏览页共用同一份**：窗口 `browse.MA_WINDOWS`（= `market.MA_WINDOWS`）、
   算法 `close.rolling(w).mean()`、配色 `report.figures.MA_COLORS`。各写一份的话，
   同一个 MA5 在两页是两个颜色，用户来回看会以为有一张画错了（和 `UP_COLOR`
@@ -225,8 +237,16 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   最长窗口 20 → 60 之后**月线那一档当场不够**（10 年月线 120 根 < 63 + 60），
   所以月线从 10 年改成 **11 年**。这条不是拍脑袋，是
   `tests/test_ui_market.py` 里那条把"取多少"和"看多少"绑在一起的断言算出来的。
-  ⑧**图上方只有一行均线读数**（`views.render_market_ma`），在 `st.plotly_chart`
-  **之前**。★ **2026-09-18 用户让删了三样**，三样都是**故意**删的，别"修"回来：
+  ⑧**图上方只有一行读数**（`views.render_market_readout`，类 `.q-lines`），在
+  `st.plotly_chart` **之前**。★ 2026-09-18 加布林线时从 `render_market_ma` 改名、
+  类名从 `.q-ma` 改成 `.q-lines`：这一行现在装的不只是均线——选了布林线，里面
+  就是「上轨 12.34↑ / 中轨 12.01↑ / 下轨 11.68↑」三格（同 `LinePoint` 由
+  `MaPoint` 改名那件事）。★ **图和读数必须看同一个 `view.overlay`**
+  （`market.overlay_readout` / `views._overlay_traces`）：只改一半——图换了、
+  读数没换——读数里那串数字和图上的线**对不上**，而两边各自看着都正常。
+  两套颜色表的键是**同名**的（均线是窗口号、布林线是 `upper/mid/lower`），
+  所以 `colors[point.key]` 一张表达式管两边。
+  ★ **2026-09-18 用户让删了三样**，三样都是**故意**删的，别"修"回来：
   **①报价行**（最新价 / 涨跌幅 / 开 高 低，原 `views.render_market_quote`）
   ——`market.Quote` / `last_quote` / `_price` 那一套**留着、仍有单测**（见 `Quote`
   的 ★ 记号），删的只是页面上那一行；`_CSS` 里 `.q-quote` 也跟着删了。
@@ -259,14 +279,25 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   这是**故意的**，东财不是这样（那一页价、量各一套色号），而且东财那几支本来就是
   给深色底调的、搬不过来。★ 现在这一条**更重了**：图例删了、量那一行的读数也
   删了，**同色是那三条线唯一的身份**——改成两套色号，它们就成了三条没有名字的线。
-  ★ 每条均线后面跟一个 **`↑` / `↓`**（`market.MaPoint.arrow`，方向 = **最后两根**
+  ★ 每条线后面跟一个 **`↑` / `↓`**（`market.LinePoint.arrow`，方向 = **最后两根**
   谁高），东财那一页就是这样，箭头**和数值同一个颜色**。**走平不给箭头、也不给
   `→`**：`→` 是一句"它在走平"的读数，而均线天天在动，真走平的那天只是四舍五入
   看不出来。**只有一根**时方向是 `None` 不是 `0`——`0` 会印成一个"走平"的读数，
-  而那天根本没有上一根可以比（同 `Quote.change` 那条）。★ `NaN` 的均线（窗口
+  而那天根本没有上一根可以比（同 `Quote.change` 那条）。★ `NaN` 的线（窗口
   比行情长）**既没有值也没有方向**：随手写 `last > previous` 的话 NaN 比较恒为
   `False`，会**静默**在「—」后面跟一个 `↓`。★ 五格在窄框里**自动折成两行**
-  （`.q-ma` 的 `flex-wrap`）：行是浏览器按宽度折的，不是写死的。
+  （`.q-lines` 的 `flex-wrap`）：行是浏览器按宽度折的，不是写死的。★ 布林线那
+  三格同理（3 格比 5 格短，一般折不了）。
+  ★ **布林线的口径是「选的」不是「实测的」**（`market.bollinger_bands` 的 ★）：
+  参数 BOLL(20,2)、标准差取 pandas 缺省的**样本**标准差（`ddof=1`）。本机到不了
+  东财（域名被 RST），没法和它的数字对一遍——所以别在任何地方写成"和东财一致"。
+  中轨**就是** MA20（同一个 `rolling(20).mean()`，有测试逐值钉着），
+  `BOLL_COLORS["mid"]` 因此**故意等于** `MA_COLORS[20]`：两套是二选一的，用户
+  来回切的时候"中间那条线"的颜色不该跳。上下轨**共用一支靛蓝**（`#283593`）：
+  一个布林带是**一个**东西，位置自己说明谁是上谁是下，不必花两个色号。
+  ★ 那支靛蓝是**我们自己挑的，不是从东财搬的**（它那一页也是深色底 `#080808`，
+  和跌色、均线那五条同一条路），`tests/test_report_figures.py` 的白底 ≥ 4.0
+  对它同样生效。
   ⑨**价格刻度画在图里**（`yaxis` / `yaxis2` 都 `ticklabelposition="inside"`），
   底下的日期标签**只要 4 个**（`xaxis2.nticks = 4`）。两者都是东财那一页的样子。
   ★ `margin.l` 要**跟着从 46 降到 8**：只搬刻度不搬边距，左边会白留一条，
@@ -298,13 +329,18 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   两个都摊开就是四行控件挤一格），但不能删——删了读屏软件念不出来。
   ★ key **含区域名**（`keys.period_key`），和 `market_key` 同一条规矩：四格是
   同轮渲染的四个控件，共用一个 key 直接白屏；含下标则会在增删区域时静默挪位。
-  ★ 两个控件**并排一行**，由 `widgets.market_controls(panel)` 摆位（内层
-  `st.columns([3, 2])`），`app._market_page` 只调它一个。省下来那一行正好抵消
-  图上方**那一行**读数（台账：报价行 + 价均线 → 价均线，量均线那行加过又删了，
-  见 ⑧）——省下来的那一行正好抵消它。
-  ★ 宽度比 `_MARKET_CONTROL_WIDTHS`
-  是这一页唯一一个**要实机看一眼**的参数；太挤就退回上下两行。
-  ★ 并排之后那个周期控件在框里**多套了一层**，所以 `AppTest` 里"控件在不在
+  ★ **2026-09-18 起框里那行是三个控件**：「看哪只」+「周期」+「均线 / 布林线」
+  （`widgets.market_overlay` / `keys.overlay_key`，第三格见 ⑦ 那条二选一）。
+  三个都是"这张图"的属性，同一层的东西排一行——券商 app 也是这么排的。
+  由 `widgets.market_controls(panel)` 摆位（内层 `st.columns`，宽度比
+  `_MARKET_CONTROL_WIDTHS = (3, 2, 2)`），`app._market_page` 只调它一个。
+  ★ 省下来那两行正好抵消图上方**那一行**读数（台账：报价行 + 价均线 → 价均线，
+  量均线那行加过又删了，见 ⑧）——一格的高度没有变高，第二排才还在同一屏里。
+  ★ 三个控件都用 `st.radio(horizontal=True)` + 收起标签，`radio` 是 `flex-wrap`
+  的：**真挤到折行，那一行就该拆开**（宽度比
+  `_MARKET_CONTROL_WIDTHS` 是这一页唯一一个**要实机看一眼**的参数）。
+  折行是**后果**，不是许可——折了就是"三个挤一格"这件事没做成。
+  ★ 并排之后那些控件在框里**多套了一层**，所以 `AppTest` 里"控件在不在
   框里"必须**递归**读元素树（直接子节点只看得到那个 `Block`）——
   `tests/test_ui_app.py` 的 `keys_under` 就是干这个的。
   ★ **窗口只能在循环里算**（`app._market_page`）：周期是每格自己的，取多长

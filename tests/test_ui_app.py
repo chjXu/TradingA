@@ -43,7 +43,12 @@ from streamlit.testing.v1 import AppTest   # noqa: E402
 
 import quant.ui.runner as runner            # noqa: E402
 from quant.exceptions import NoDataError    # noqa: E402
-from quant.report.figures import DOWN_COLOR, MA_COLORS, UP_COLOR   # noqa: E402
+from quant.report.figures import (      # noqa: E402
+    BOLL_COLORS,
+    DOWN_COLOR,
+    MA_COLORS,
+    UP_COLOR,
+)
 from quant.ui import keys, market, views, widgets   # noqa: E402
 from quant.ui.market import MA_WINDOWS, VOLUME_MA_WINDOWS   # noqa: E402
 from quant.ui.presets import (              # noqa: E402
@@ -53,6 +58,9 @@ from quant.ui.presets import (              # noqa: E402
     MARKET_PERIODS,
     NAV_DEFAULT,
     NAV_SECTIONS,
+    OVERLAY_BOLL,
+    OVERLAY_DEFAULT,
+    OVERLAYS,
 )
 
 APP = str(Path(__file__).resolve().parent.parent / "quant" / "ui" / "app.py")
@@ -534,9 +542,9 @@ class TestTheMarketPage:
         _nav_button(at, "行情").click().run()
 
         def keys_under(node):
-            """`node` 底下**所有层**带 key 的控件。★ 必须递归：周期控件现在在
-            框里面**还套着一层**（`widgets.market_controls` 把「看哪只」和它
-            并排成一行，用的是内层 `st.columns`），只看直接子节点就会漏掉它
+            """`node` 底下**所有层**带 key 的控件。★ 必须递归：那三个控件现在在
+            框里面**还套着一层**（`widgets.market_controls` 把它们并排成一行，
+            用的是内层 `st.columns`），只看直接子节点就会漏掉它们
             ——而那正好是这条测试要防的"控件搬到页头去了"的**假红**。"""
             found: set[str] = set()
             # ★ 叶子节点（`st.markdown` 那些）**没有** `children` 属性，取它会
@@ -554,6 +562,105 @@ class TestTheMarketPage:
         for panel in MARKET_PANELS:
             assert keys.period_key(panel.title) in inside, \
                 f"「{panel.title}」的周期控件不在框里"
+
+    def test_every_box_has_its_own_overlay_control(self, offline):
+        """★ 「均线 / 布林线」在**每个框里面**，四格各有各的，和「周期」并排。
+
+        ★ 二选一的 `radio`，不是复选框：两套一起画就是十一条线挤在一格里。
+          这是用户 2026-09-18 点名的形状，照东财 K 线页那个「均线 ▾」下拉。
+        ★ key 含**区域名**（`keys.overlay_key`）——和 `period_key` 同一条规矩：
+          四格是同轮渲染的四个控件，共用一个 key 直接白屏。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        boxes = [r for r in at.radio if r.key.startswith(keys.MARKET_OVERLAY + "_")]
+        assert len(boxes) == len(MARKET_PANELS) == 4, "每格该有一个叠线控件"
+        for panel, box in zip(MARKET_PANELS, boxes):
+            assert box.key == keys.overlay_key(panel.title)
+            assert box.value == OVERLAY_DEFAULT
+            assert list(box.options) == list(OVERLAYS)
+            assert box.proto.label_visibility.value == LabelVisibility.COLLAPSED
+        # ★ 收标签是"框里挤"，删标签是"读屏软件念不出来"——两回事，见
+        #   `widgets.market_overlay`。这里顺带钉住 name 还在。
+        assert boxes[0].label == "叠线"
+
+    def test_choosing_bollinger_redraws_only_that_box(self, offline):
+        """★ 把**某一格**切成布林线：那一格换成三条轨，另三格照旧是五条均线。
+
+        断的是三件事，缺一件都可能是"看着切了其实没切"：
+        ①那一格图上多了三条 `BOLL-*` 的 trace、五条均线**一条都不剩**；
+        ②那一行读数换成了「上轨 / 中轨 / 下轨」，颜色走 `BOLL_COLORS`；
+        ③**另外三格**一动没动（图上还是五条均线、读数还是 MA5…）。
+
+        ★ ③ 是真正的反面：叠线要是被提到了循环外面（四格共用一个选择），
+          改一格会把四格一起换掉——图上看只是"都变了"，不报错。
+
+        ★ 图上的 trace 名和读数那行**一起**断：只改一半（图换了读数没换）的话，
+          读数里那串数字和图上的线**对不上**，而两边各自看着都正常。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        panel = next(p for p in MARKET_PANELS if p.title == "美股指数")
+        at.radio(key=keys.overlay_key(panel.title)).set_value(OVERLAY_BOLL).run()
+
+        charts = {p.title: json.loads(c.proto.spec)
+                  for p, c in zip(MARKET_PANELS, at.get("plotly_chart"))}
+        switched = charts[panel.title]
+        names = [t.get("name") for t in switched["data"]]
+        assert names[1:4] == ["BOLL-upper", "BOLL-mid", "BOLL-lower"], \
+            f"切了布林线，蜡烛后面那三条却是 {names[1:4]}"
+        assert not [n for n in names if str(n).startswith("MA")], \
+            "布林线和均线一起画了——二选一的意义就是这个"
+        # 成交量那三条量均线**照旧**：叠线管的是价格那格，和它无关。
+        # ★ 下标跟着换：布林线是三条、均线是五条，柱子从第 6 位挪到第 4 位。
+        assert names[4] == "成交量", f"蜡烛后面该轮到成交量柱子，却是 {names[4]!r}"
+        assert names[5:] == [f"量MA{w}" for w in VOLUME_MA_WINDOWS], \
+            f"量均线被带走了：{names[5:]}"
+        for trace in switched["data"]:
+            if str(trace["name"]).startswith("BOLL-"):
+                assert trace["line"]["color"] == BOLL_COLORS[trace["name"][5:]], \
+                    f"{trace['name']} 的颜色不是 BOLL_COLORS 里的"
+                assert trace.get("showlegend", True) is False, \
+                    "新 trace 会把图例整个带回来"
+
+        # 另三格：还是五条均线、一行 MA 读数。
+        for other in MARKET_PANELS:
+            if other.title == panel.title:
+                continue
+            assert [t.get("name") for t in charts[other.title]["data"]][1:6] == \
+                [f"MA{w}" for w in MA_WINDOWS], f"「{other.title}」被连坐了"
+
+        rows = dict(zip([p.title for p in MARKET_PANELS],
+                        self._readouts(at, "q-lines")))
+        assert len(rows) == 4
+        points = market.boll_readout(offline.get_bars(panel.choices[0][0]))
+        for point in points:
+            assert (f'color:{BOLL_COLORS[point.key]}">'
+                    f"{point.label} {point.text}{point.arrow}") in rows[panel.title], \
+                f"布林线的「{point.label}」没印出来或者颜色不对"
+        for other in MARKET_PANELS:
+            if other.title != panel.title:
+                assert "上轨" not in rows[other.title], \
+                    f"「{other.title}」那行读数被连坐了"
+
+    def test_the_overlay_choice_does_not_change_what_is_fetched(self, offline):
+        """★ 叠什么**不影响取数**：切到布林线，四格问出去的区间一个字都不变。
+
+        「怎么看」和「取多少」是两回事（`market.build` 的 ★）：布林线要的预热
+        和 MA20 一样长，凑巧不用改 `lookback_years`——但那是**凑巧**，不是这条
+        断言想说的。它想说的是"别为了叠线去动取数"。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+        before = list(offline.windows)
+
+        at.radio(key=keys.overlay_key(MARKET_PANELS[0].title)) \
+            .set_value(OVERLAY_BOLL).run()
+
+        assert {(c, s, e) for c, s, e in offline.windows} == set(before), \
+            "叠线不该改变取数窗口"
 
     def test_switching_one_box_period_asks_that_box_for_a_longer_window(self, offline):
         """★ 换**某一格**的周期，只有那一格改问更长的区间，另三格照旧。
@@ -666,11 +773,15 @@ class TestTheMarketPage:
                        - 92) < 10, f"默认视野第一根是 {visible:%Y-%m-%d}"
 
     def _readouts(self, at, css_class: str) -> list[str]:
-        """页面上那行读数（`views.render_market_ma` 画的）。
+        """页面上那行读数（`views.render_market_readout` 画的）。
+
+        ★ 类名是 **`q-lines`**：原来是 `q-ma`，2026-09-18 加布林线那行改名了
+          ——选布林线时这一行装的是「上轨 / 中轨 / 下轨」，叫 `q-ma` 就不对了
+          （同 `LinePoint` 由 `MaPoint` 改名那条）。
 
         ★ `q-quote`（报价行：最新价 / 涨跌幅 / 开 高 低）**2026-09-18 删了**，
-          所以这里只剩均线读数。报价那一套（`market.Quote` / `last_quote`）
-          **留着、仍有单测**，见那个类的 ★ 记号。
+          所以这里只剩均线 / 布林线读数。报价那一套（`market.Quote` /
+          `last_quote`）**留着、仍有单测**，见那个类的 ★ 记号。
         """
         return [str(m.value) for m in at.get("markdown")
                 if f'class="{css_class}"' in str(m.value)]
@@ -705,15 +816,21 @@ class TestTheMarketPage:
         """★ 图右边那列图例（`—— MA5` / `—— MA10` …）删掉了——用户 2026-09-18 点名要的。
 
         plotly 默认把它贴在图的**右边**，从半屏宽的一格里竖着抠走一条。
-        「哪条是哪条」现在只说在图上方那行读数里（`render_market_ma`）——
+        「哪条是哪条」现在只说在图上方那行读数里（`render_market_readout`）——
         那是**唯一**一处。
 
         ★ **两条锁都要钉**：每条 trace 上的 `showlegend`（将来新加的 trace
           默认是 `True`，会把它整个带回来）和 layout 上的总开关（trace 越不过
           它）。只钉一条就是个"看着改好了其实没改"（和 rangeslider 那条同一个道理）。
+
+        ★ 2026-09-18 加布林线时**顺手扩到这里**：布林线那三条是新 trace，
+          "默认 `True`"说的正是它们——切一格过去，图例就整个回来了。
+          所以下面也把叠线切一遍再断。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
+        at.radio(key=keys.overlay_key(MARKET_PANELS[0].title)) \
+            .set_value(OVERLAY_BOLL).run()
 
         charts = at.get("plotly_chart")
         assert len(charts) == len(MARKET_PANELS)
@@ -733,14 +850,14 @@ class TestTheMarketPage:
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        rows = self._readouts(at, "q-ma")
+        rows = self._readouts(at, "q-lines")
         assert len(rows) == len(MARKET_PANELS) == 4, "每格该有一行均线读数"
 
         readout = market.ma_readout(
             offline.get_bars(MARKET_PANELS[0].choices[0][0]))
         for row in rows:
             for point in readout:
-                assert (f'color:{MA_COLORS[point.window]}">'
+                assert (f'color:{MA_COLORS[point.key]}">'
                         f"{point.label} {point.text}{point.arrow}") in row, \
                     f"{point.label} 的读数或颜色不对"
 
@@ -760,7 +877,7 @@ class TestTheMarketPage:
             offline.get_bars(MARKET_PANELS[0].choices[0][0]))
         assert any(p.arrow for p in readout), \
             "这帧假数据里没有一条均线在动——那箭头这件事就没法验了"
-        for row in self._readouts(at, "q-ma"):
+        for row in self._readouts(at, "q-lines"):
             for point in readout:
                 assert f"{point.label} {point.text}{point.arrow}" in row, \
                     f"{point.label} 的箭头没画出来"
@@ -783,14 +900,14 @@ class TestTheMarketPage:
             assert layout["margin"]["l"] <= 10, \
                 "刻度搬进图里了，左边还留着那条空白"
 
-    def test_the_two_controls_share_one_row(self, offline):
-        """★ 「看哪只」和「周期」**并排一行**（`widgets.market_controls`）。
+    def test_the_three_controls_share_one_row(self, offline):
+        """★ 「看哪只」+「周期」+「均线 / 布林线」**并排一行**（`widgets.market_controls`）。
 
-        标的和周期是同一层的东西（都是"这张图"的属性），券商 app 也是排一行。
-        省下来那一行正好抵消图上方新加的两行读数——所以这条测试的另一半是
+        三个都是"这张图"的属性（画的是谁、多长一根、叠什么），券商 app 也是
+        排一行。省下来那两行正好抵消图上方那行读数——所以这条测试的另一半是
         "一格没有变高"。
 
-        ★ 读元素树：框里那个 `Block` 下恰好两列，一列装下拉、一列装 radio。
+        ★ 读元素树：框里那个 `Block` 下恰好三列，从左到右是下拉 / 周期 / 叠线。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
@@ -812,10 +929,11 @@ class TestTheMarketPage:
             assert len(blocks) == 1, "这行控件该是**一个** Block（一次 st.columns）"
             inner = [ch for ch in blocks[0].children.values()
                      if type(ch).__name__ == "Column"]
-            assert len(inner) == 2, "该是并排的两格"
+            assert len(inner) == 3, "该是并排的三格"
             holders = [keys_under(col) for col in inner]
             assert keys.market_key(panel.title) in holders[0], "下拉在左边那格"
-            assert keys.period_key(panel.title) in holders[1], "周期在右边那格"
+            assert keys.period_key(panel.title) in holders[1], "周期在中间那格"
+            assert keys.overlay_key(panel.title) in holders[2], "叠线在右边那格"
 
     def test_every_panel_has_its_own_selectbox(self, offline):
         """★ 四格各一个**选标的**的下拉。
@@ -872,8 +990,8 @@ class TestTheMarketPage:
                     if type(child).__name__ == "Markdown"
                     and str(child.value).startswith("#### ")]
 
-        # ★ 不带边框的列**远不止四列**：每个框里那行控件还是一对无边框列
-        #   （`widgets.market_controls` 的 `st.columns([3, 2])`，四个框就是八列）。
+        # ★ 不带边框的列**远不止四列**：每个框里那行控件还是几个无边框列
+        #   （`widgets.market_controls` 的 `st.columns`，3 个 × 4 个框 = 十二列）。
         #   所以这里数的是**带标题的那些列**——"所有无边框列都恰好一个标题"
         #   这句话本来就不成立，也从来不是这条测试想说的东西。
         titled = [c for c in tops if headings(c)]

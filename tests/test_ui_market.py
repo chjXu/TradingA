@@ -29,9 +29,17 @@ import pytest
 
 from quant.data.sources.web_source import is_quote_code
 from quant.exceptions import DataError, NoDataError
-from quant.report.figures import MA_COLORS
+from quant.report.figures import BOLL_COLORS, MA_COLORS
 from quant.ui import market
-from quant.ui.presets import MARKET_FQT, MARKET_PANELS, MarketPanel, MarketPeriod
+from quant.ui.presets import (
+    MARKET_FQT,
+    MARKET_PANELS,
+    OVERLAY_BOLL,
+    OVERLAY_DEFAULT,
+    OVERLAYS,
+    MarketPanel,
+    MarketPeriod,
+)
 
 #: 最新一个"已收盘交易日"。**写死**，不取 `latest_closed_session()`——那会让
 #: 断言随运行日期变（跨一次长假就红一次，而且是假红）。
@@ -600,9 +608,10 @@ class TestTheQuoteFollowsThePeriod:
             "涨跌幅的分母是**上一根周线**的收盘，不是上一根日线"
 
 
-def _texts(readout) -> dict[int, str]:
-    """读数 → `窗口: 文本`。断言的写法比 `MaPoint` 那一长串好读。"""
-    return {point.window: point.text for point in readout}
+def _texts(readout) -> dict[int | str, str]:
+    """读数 → `身份: 文本`（均线是窗口号，布林线是 `"upper"` 那几个）。
+    比 `LinePoint` 那一长串好读。"""
+    return {point.key: point.text for point in readout}
 
 
 class TestTheMaReadout:
@@ -624,7 +633,7 @@ class TestTheMaReadout:
         """
         frame = _frame(n=70, start="2026-01-05")
         points = market.ma_readout(frame)
-        assert [p.window for p in points] == list(market.MA_WINDOWS)
+        assert [p.key for p in points] == list(market.MA_WINDOWS)
         assert [p.label for p in points] == [f"MA{w}" for w in market.MA_WINDOWS]
         assert all(p.text != "—" for p in points), \
             "70 根日线够最长那根均线用了，不该有「—」"
@@ -698,12 +707,172 @@ class TestTheMaDirection:
         False），于是「—」后面跟一个 `↓`。
         """
         points = market.ma_readout(self._sloped(10, +0.5))     # MA20 起就不够了
-        by_window = {p.window: p for p in points}
+        by_window = {p.key: p for p in points}
         assert by_window[5].text != "—" and by_window[5].arrow == "↑"
         for window in (20, 30, 60):
             assert by_window[window].text == "—"
             assert by_window[window].arrow == "", \
                 f"MA{window} 算不出来却给了箭头"
+
+
+# --------------------------------------------------------------------------- 布林线
+
+
+class TestTheBollinger:
+    """布林线三条轨：中轨**就是** MA20，上下轨是中轨 ± k 个标准差。
+
+    ★ 它是「均线 / 布林线 二选一」里的另一半（用户 2026-09-18 选的，照东财
+      K 线页那个「均线 ▾」下拉），参数取东财缺省 **BOLL(20,2)**。
+    """
+
+    @staticmethod
+    def _bars(closes) -> pd.DataFrame:
+        """给定收盘价的极小一帧（开高低都贴着收盘），用来**手算**布林线。
+
+        ★ 不用 `_frame`：那条是 linspace，均值好算、标准差不好手算，而这组
+          测试要断的正是标准差那一步。
+        """
+        close = np.asarray(closes, dtype=float)
+        index = pd.bdate_range("2026-01-05", periods=len(close))
+        return pd.DataFrame(
+            {"open": close, "high": close, "low": close, "close": close,
+             "volume": np.full(len(close), 1e6)},
+            index=index,
+        )
+
+    def test_the_middle_band_is_exactly_the_ma20(self):
+        """★ 中轨**不是**另算一遍均值，它就是 `moving_averages` 里的 MA20。
+
+        ★ 连着颜色一起钉：`BOLL_COLORS["mid"]` 必须仍等于 `MA_COLORS[20]`
+          ——同一个东西在同一个页面上是同一个颜色（两套是二选一的，不会同时
+          出现，所以用户来回切的时候"中间那条线"的颜色不该跳）。
+          把 20 从 `MA_COLORS` 里换掉却忘了 `BOLL_COLORS`，症状只是"布林线的
+          中轨换了个颜色"，不报错、也不难看。
+        """
+        frame = _frame(n=70, start="2026-01-05")
+        mid = market.bollinger_bands(frame)["mid"]
+        ma20 = market.moving_averages(frame)[market.BOLL_WINDOW]
+        pd.testing.assert_series_equal(mid, ma20, check_names=False)
+        assert BOLL_COLORS["mid"] == MA_COLORS[market.BOLL_WINDOW], "中轨换颜色了"
+
+    def test_the_bands_are_the_sample_standard_deviation(self):
+        """★ 标准差这一步取的是**样本**标准差（pandas 缺省的 `ddof=1`）。
+
+        手算：收盘 `1 / 2 / 3`，窗口 3、k = 1 → 中轨 = 2；
+        样本标准差 = `sqrt(((1-2)² + (2-2)² + (3-2)²) / (3-1))` = **1.0**
+        → 上轨 3、下轨 1。
+        ★ 总体标准差（`ddof=0`）会是 `sqrt(2/3)` ≈ 0.8165 → 上轨 2.8165。
+          两者在细样本上差得出来，而图上只表现为"带子宽了一点点"——所以
+          这一条把口径钉死。★ **这是选定的口径，不是实测**：本机到不了东财
+          （域名被 RST），没法和它的数字对一遍（`market.bollinger_bands` 那条 ★）。
+        """
+        bands = market.bollinger_bands(self._bars([1.0, 2.0, 3.0]), window=3, k=1.0)
+        assert bands["mid"].iloc[-1] == pytest.approx(2.0)
+        assert bands["upper"].iloc[-1] == pytest.approx(3.0)
+        assert bands["lower"].iloc[-1] == pytest.approx(1.0)
+
+    def test_the_first_window_minus_one_bars_are_empty(self):
+        """★ 预热：不足 `window` 根时三条轨都是 NaN（页面上写「—」）。
+
+        和均线同一条判据，但布林线**更**需要它：标准差那一列在 `window=1`
+          时就是 NaN，别顺手把窗口当成"均线那种 w-1"来想。
+        """
+        bands = market.bollinger_bands(self._bars([1.0] * 8), window=3)
+        assert bands["upper"].isna().tolist() == [True, True] + [False] * 6
+        assert bands["mid"].isna().tolist() == [True, True] + [False] * 6
+        assert bands["lower"].isna().tolist() == [True, True] + [False] * 6
+
+    def test_three_bands_with_three_names_and_three_colours(self):
+        """★ 三条轨、三张表**同一组键**：`bollinger_bands` / `BOLL_LABELS` /
+        `BOLL_COLORS`。
+
+        `views` 拿键去 `BOLL_COLORS[key]` **直接下标**取色、去 `BOLL_LABELS[key]`
+        取名字，缺一个就是当场 `KeyError`——加了一条轨却没决定颜色/名字，正该响。
+        """
+        assert set(market.bollinger_bands(_frame(n=70, start="2026-01-05"))) == \
+            set(market.BOLL_LABELS) == set(BOLL_COLORS)
+
+    def test_the_bollinger_window_does_not_outrun_the_warmup(self):
+        """★ 布林线的窗口也不能比**最长那根均线**还长。
+
+        `presets.MARKET_PERIODS` 的 `lookback_years` 是按"默认视野 + 最长均线的
+        预热"定的（月线那一档 11 年 = 132 根，刚够 63 + 60）——比 60 还长的窗口
+        会让月线那一档当场不够，而图上只表现为"带子开头空一截"。
+        和 `TestTheVolumeMa::test_the_volume_windows_do_not_outrun_the_warmup`
+        是同一条。
+        """
+        assert market.BOLL_WINDOW <= max(market.MA_WINDOWS)
+
+    def test_the_readout_names_the_three_bands_in_order(self):
+        """★ 上 → 中 → 下，顺序就是 `bollinger_bands` 那个 dict 的顺序。
+
+        图例删了之后，这一行是这三条线**唯一**的名字（同均线那条）。
+        顺序错开的话，「上轨」那格会印成下轨的值，而两串数字长得一样像。
+        """
+        frame = _frame(n=70, start="2026-01-05")
+        points = market.boll_readout(frame)
+        assert [p.key for p in points] == ["upper", "mid", "lower"]
+        assert [p.label for p in points] == ["上轨", "中轨", "下轨"]
+        assert all(p.text != "—" for p in points), "70 根够 BOLL(20) 用了"
+        # 中轨那格印的就是 MA20 那格印的数（同一条线、同一个格式化）。
+        assert points[1].text == _texts(market.ma_readout(frame))[market.BOLL_WINDOW]
+
+    def test_a_rising_band_points_up(self):
+        """方向那条判据（比最后两根）在布林线上**照旧**——上下轨也在动。"""
+        points = market.boll_readout(_frame(n=70, start="2026-01-05"))
+        assert [p.arrow for p in points] == ["↑"] * 3
+
+    def test_a_window_longer_than_the_frame_is_a_dash_with_no_arrow(self):
+        """★ 同均线那条：算不出来时「—」，**后面不跟箭头**。
+
+        `NaN` 和谁比都是 `False`，随手写 `last > previous` 会静默给出一个 `↓`
+        ——「—」后面跟一个向下的箭头，那是一句关于价格的假话。
+        """
+        points = market.boll_readout(self._bars([1.0, 2.0]))
+        assert [p.text for p in points] == ["—"] * 3
+        assert [p.arrow for p in points] == [""] * 3
+
+    def test_it_is_computed_on_the_frame_it_is_given(self):
+        """★ 喂进去的是**合并后**的 frame：周线上的 BOLL(20) 是 20 **根周线**。
+
+        和均线、报价同一条口径。喂日线进去的话，周线上那条带子会比它该有的
+        样子窄一大截——而它看着完全正常。
+        """
+        daily = _frame(n=60, start="2026-01-05")          # 12 周
+        weekly = market.resample(daily, market.period_of("周线"))
+        assert len(weekly) < market.BOLL_WINDOW, "这帧周线得短到算不出中轨"
+        assert market.boll_readout(weekly)[1].text == "—"
+        assert market.boll_readout(daily)[1].text != "—"
+
+
+class TestTheOverlayChoice:
+    """「均线 / 布林线」二选一：**读数和图必须看同一个选择**。
+
+    ★ 两套一起画就是十一条线挤在一格里（用户 2026-09-18 选的二选一，照东财
+      那个「均线 ▾」下拉）。★ 只有一边跟着变的话——图换了、读数没换——读数里
+      那行数字和图上的线**对不上**，而两边各自看着都正常。
+    """
+
+    def test_the_default_is_the_moving_averages(self):
+        points = market.overlay_readout(_frame(n=70, start="2026-01-05"))
+        assert [p.label for p in points] == [f"MA{w}" for w in market.MA_WINDOWS]
+
+    def test_choosing_bollinger_swaps_the_whole_row(self):
+        frame = _frame(n=70, start="2026-01-05")
+        points = market.overlay_readout(frame, OVERLAY_BOLL)
+        assert [p.label for p in points] == ["上轨", "中轨", "下轨"]
+        # ★ 不是"多出来三条"：五条均线那几格**一个都不该在**。
+        assert not [p for p in points if isinstance(p.key, int)]
+
+    def test_the_choice_is_a_value_from_the_overlay_table(self):
+        """★ 默认值必须是 `OVERLAYS` 里的**值**，不是下标（同 `MARKET_PERIOD_DEFAULT`）。
+
+        下标一旦被当成值存进 `session_state`，控件找不到那个选项会**静默退回
+        第一项**——页面上看着像"它自己切回了均线"。
+        """
+        assert OVERLAY_DEFAULT in OVERLAYS
+        assert market.overlay_readout(
+            _frame(n=70, start="2026-01-05"), OVERLAY_DEFAULT)[0].label == "MA5"
 
 
 # --------------------------------------------------------------------------- 成交量那三条
@@ -777,7 +946,7 @@ class TestTheVolumeMa:
         屏幕上只是"量那一行的小数点位置有点怪"——所以这一条把量纲钉死。
         """
         frame = _vol_bars([1e8, 2e8] + [1e8] * 18)      # 20 根，够最长那根量均线
-        by_window = {p.window: p for p in market.volume_ma_readout(frame)}
+        by_window = {p.key: p for p in market.volume_ma_readout(frame)}
         # 20 根的平均 = (1 + 2 + 18×1) 亿 / 20 = 1.05 亿股；最后 5 根全是 1 亿股。
         assert by_window[20].text == "1.05亿股"
         assert by_window[5].text == "1.00亿股"

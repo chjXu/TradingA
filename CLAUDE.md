@@ -202,7 +202,8 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   `traces[1:1 + len(MA_WINDOWS)]` 取价均线的假设——★ **别再写 `traces[1:-1]`**，
   量均线加进来之后它指的是别的东西，而测试看着还是通过的。
   ★ **2026-09-18 那一格改成「均线 / 布林线」二选一**（用户点名，照东财 K 线页
-  那个「均线 ▾」下拉）：位置还是"蜡烛后面、成交量前面"这一句，只是那 1~5 条
+  那个「均线 ▾」下拉；控件本身就是 `st.selectbox`，见下面「周期」那条）：
+  位置还是"蜡烛后面、成交量前面"这一句，只是那 1~5 条
   trace 由 `views._overlay_traces(view)` 按 `view.overlay` 挑——均线五条
   （`market.moving_averages`，`MA_COLORS[w]`）**或**布林线三条
   （`market.bollinger_bands`，`BOLL_COLORS[键]`）。★ 布林线**不是**第六、七、
@@ -336,10 +337,17 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   `_MARKET_CONTROL_WIDTHS = (3, 2, 2)`），`app._market_page` 只调它一个。
   ★ 省下来那两行正好抵消图上方**那一行**读数（台账：报价行 + 价均线 → 价均线，
   量均线那行加过又删了，见 ⑧）——一格的高度没有变高，第二排才还在同一屏里。
-  ★ 三个控件都用 `st.radio(horizontal=True)` + 收起标签，`radio` 是 `flex-wrap`
-  的：**真挤到折行，那一行就该拆开**（宽度比
+  ★ 三个控件**形状不同，是故意的**（别"统一"成一种）：标的和叠线是**下拉**，
+  周期是横排 `radio`。周期要四个选项一眼看全（券商 app 那排「日K / 周K / 月K /
+  年K」），叠线两个选项、选完只需要看见选中的那一个——**照东财那一格的
+  「均线 ▾」**（用户 2026-09-18 第二次点名，第一次给的是横排 radio）。
+  ★ `radio` 是 `flex-wrap` 的：**真挤到折行，那一行就该拆开**（宽度比
   `_MARKET_CONTROL_WIDTHS` 是这一页唯一一个**要实机看一眼**的参数）。
   折行是**后果**，不是许可——折了就是"三个挤一格"这件事没做成。
+  ★ 叠线那个下拉**别想用 `width="content"` 贴字**：本机这版 streamlit 的
+  `selectbox` 不收 `content`（只有 `stretch` 或整数像素），传了当场
+  `StreamlitInvalidWidthError`、四格全白；整数像素也别写——"布林线"三个汉字
+  多宽跟着主题字号走，钉死了就是窄一点截成「布…」，而**截断不报错**。
   ★ 并排之后那些控件在框里**多套了一层**，所以 `AppTest` 里"控件在不在
   框里"必须**递归**读元素树（直接子节点只看得到那个 `Block`）——
   `tests/test_ui_app.py` 的 `keys_under` 就是干这个的。

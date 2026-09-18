@@ -486,9 +486,17 @@ def market_overlay(panel: MarketPanel) -> str:
       均线一起画就是十一条线挤在一格里。这是用户 2026-09-18 点名要的形状，
       照东财 K 线页那个「均线 ▾」下拉。
 
-    ★ 和 `market_period` 是同一个形状：`radio(horizontal=True)`、标签收起来
-      （框里紧挨着另外两个控件，三个都摊开标签就是六行控件挤一格）、
-      `session_state` 里存的就是**界面上那个中文标签**。
+    ★ **它是下拉，不是 `market_period` 那种横排 radio**（用户 2026-09-18 第二次
+      点名）：东财那一格本来就是「均线 ▾」一个按钮，点开再选——**照它的样子**。
+      和旁边那排「日线 周线 月线 年线」形状不同是**故意的**，别"统一"成一种：
+      周期四个选项要一眼看全（券商 app 那排 K 线按钮），叠线两个选项、选完
+      只需要看见**选中的那一个**。
+
+    ★ 标签**收起来**（`collapsed`）：框里紧挨着另外两个控件，三个都摊开标签就是
+      六行控件挤一格。收起来只是**不显示**，label 不能删——删了读屏软件念不出
+      这个控件是干什么的（同 `market_period`）。
+
+    ★ `session_state` 里存的就是**界面上那个中文标签**（"均线" / "布林线"）。
 
     ★ key 含**区域名**（`keys.overlay_key`）：四格是同轮渲染的四个控件，
       共用一个 key 直接白屏。
@@ -496,22 +504,29 @@ def market_overlay(panel: MarketPanel) -> str:
     ★ 它的位置**紧挨着「周期」**：两个都是"这张图怎么画"，标的那个是"画的是谁"
       ——同一层的东西排一行（见 `market_controls`）。
     """
-    return st.radio(
+    return st.selectbox(
         "叠线", list(OVERLAYS),
         index=list(OVERLAYS).index(OVERLAY_DEFAULT),
         key=keys.overlay_key(panel.title),
-        horizontal=True,
         label_visibility="collapsed",
+        # ★ 宽度取这一格给它的宽度（`_MARKET_CONTROL_WIDTHS`），不撑满整行。
+        #   ★ 别想着写 `width="content"` 让它贴着字——本机这版 streamlit 的
+        #   `selectbox` **不收** `content`（只有 `stretch` 或一个整数像素），
+        #   传了当场 `StreamlitInvalidWidthError`，四格全白。整数像素也别写：
+        #   "布林线"三个汉字多宽是**跟着主题字号走**的，钉死了就是窄一点截成
+        #   「布…」，而截断不报错。
+        width="stretch",
     )
 
 
 #: 「看哪只」「周期」「均线/布林线」那一行三格的宽度比。★ 唯一一个需要**实机
 #: 看一眼**的数：3:2:2 是照着标签长度估的（`sh513880 · 日经225ETF华安` 最长，
-#: 「日线 周线 月线 年线」四格比「均线 布林线」两格长），太挤就把「叠线」退回
-#: 第二行（或者三个都退回上下三行），别的都不用动。
+#: 「日线 周线 月线 年线」四格比「均线 ▾」长），太挤就把「叠线」退回第二行
+#: （或者三个都退回上下三行），别的都不用动。
 #: ★ 现在是**三个**控件挤一格，比两个那会儿更容易挤：真挤到不行时，`radio` 是
 #: `flex-wrap` 的，它会自己折行——那是**后果**，不是许可，折了就该像上面说的
-#: 那样把行拆开。
+#: 那样把行拆开。★ 2026-09-18 叠线从 radio 改成下拉之后，三格里只有中间那排
+#: K 线按钮还会折行（下拉不折，它按这个比例把自己撑满）。
 _MARKET_CONTROL_WIDTHS = (3, 2, 2)
 
 

@@ -566,16 +566,23 @@ class TestTheMarketPage:
     def test_every_box_has_its_own_overlay_control(self, offline):
         """★ 「均线 / 布林线」在**每个框里面**，四格各有各的，和「周期」并排。
 
-        ★ 二选一的 `radio`，不是复选框：两套一起画就是十一条线挤在一格里。
-          这是用户 2026-09-18 点名的形状，照东财 K 线页那个「均线 ▾」下拉。
+        ★ 二选一的**下拉**，不是复选框也不是横排 radio：两套一起画就是十一条线
+          挤在一格里；而形状是用户 2026-09-18 第二次点名要的——东财 K 线页那一格
+          本来就是「均线 ▾」一个按钮，点开再选，所以这边就是 `selectbox`。
+        ★ **`radio` 里一个都不该有**：形状改回横排的话这条当场红——那正是要防的
+          "看着改好了一个字，其实没改"（`at.selectbox` 里找不到时下面这条会红）。
         ★ key 含**区域名**（`keys.overlay_key`）——和 `period_key` 同一条规矩：
           四格是同轮渲染的四个控件，共用一个 key 直接白屏。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        boxes = [r for r in at.radio if r.key.startswith(keys.MARKET_OVERLAY + "_")]
+        boxes = [s for s in at.selectbox
+                 if s.key.startswith(keys.MARKET_OVERLAY + "_")]
         assert len(boxes) == len(MARKET_PANELS) == 4, "每格该有一个叠线控件"
+        assert not [r for r in at.radio
+                    if r.key.startswith(keys.MARKET_OVERLAY + "_")], \
+            "叠线退回横排 radio 了——用户要的是东财那个下拉"
         for panel, box in zip(MARKET_PANELS, boxes):
             assert box.key == keys.overlay_key(panel.title)
             assert box.value == OVERLAY_DEFAULT
@@ -603,7 +610,7 @@ class TestTheMarketPage:
         _nav_button(at, "行情").click().run()
 
         panel = next(p for p in MARKET_PANELS if p.title == "美股指数")
-        at.radio(key=keys.overlay_key(panel.title)).set_value(OVERLAY_BOLL).run()
+        at.selectbox(key=keys.overlay_key(panel.title)).set_value(OVERLAY_BOLL).run()
 
         charts = {p.title: json.loads(c.proto.spec)
                   for p, c in zip(MARKET_PANELS, at.get("plotly_chart"))}
@@ -656,7 +663,7 @@ class TestTheMarketPage:
         _nav_button(at, "行情").click().run()
         before = list(offline.windows)
 
-        at.radio(key=keys.overlay_key(MARKET_PANELS[0].title)) \
+        at.selectbox(key=keys.overlay_key(MARKET_PANELS[0].title)) \
             .set_value(OVERLAY_BOLL).run()
 
         assert {(c, s, e) for c, s, e in offline.windows} == set(before), \
@@ -829,7 +836,7 @@ class TestTheMarketPage:
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
-        at.radio(key=keys.overlay_key(MARKET_PANELS[0].title)) \
+        at.selectbox(key=keys.overlay_key(MARKET_PANELS[0].title)) \
             .set_value(OVERLAY_BOLL).run()
 
         charts = at.get("plotly_chart")
@@ -940,8 +947,9 @@ class TestTheMarketPage:
 
         所以这里按前缀过滤，不是列表全等：全等的话，页面上任何地方多一个
         selectbox 都会让这条红，而它想说的只是"四格各有一个、各自停在自己
-        列表的第一项"。★ 周期那一排是 `radio`，不是 `selectbox`，所以
-        「每格一个 selectbox」这句话仍然只剩那四个。
+        列表的第一项"。★ 周期那一排是 `radio`；叠线那个**也是** `selectbox`
+        （2026-09-18 照东财改成下拉的），所以「页面上只有四个 selectbox」
+        这句话早就不成立了——前缀过滤正是为了这个。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
@@ -1007,8 +1015,9 @@ class TestTheMarketPage:
         控件。所以这条断言的是**看不见**，不是"没有 label"。
 
         ★ 周期那一排**相反**：它在框里紧挨着这个下拉，摊开标签就是四行控件
-          挤一格——所以那条断言只看 `selectbox`，周期是 `radio`（见
-          `widgets.market_period`）。
+          挤一格——所以这条断言只看 `selectbox`，周期是 `radio`（见
+          `widgets.market_period`）。★ 叠线那个下拉（2026-09-18 加的）也是
+          `collapsed`，所以下面按**区域名前缀**过滤，不是"所有 selectbox"。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()

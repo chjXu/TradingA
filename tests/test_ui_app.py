@@ -1105,16 +1105,19 @@ class TestTheMarketPage:
 
         assert not any("本格口径" in c.value for c in at.main.caption)
 
-    def test_it_says_what_the_korea_japan_panel_really_is(self, offline):
-        """★ 日经 / 韩国**没有 K 线通道**，那一格画的是代理基金。
+    def test_it_does_not_explain_the_korea_japan_panel_on_the_page(self, offline):
+        """★ 「日韩指数那一格画的是代理基金」这句话**2026-09-18 从页面上删了**。
 
-        这句实话必须在页面上——不然用户会以为自己在看日经指数。
+        用户看着页面点名的。★ 删的只是那段字：四个代码里 `sh513310` 仍然
+        **不是**指数基金（中韩半导体主题），事实记在 `presets.MARKET_PANELS`
+        上面的 ★ 里——这条测试就是防止它被"顺手"加回来。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
         captions = " ".join(c.value for c in at.main.caption)
-        assert "代理" in captions
+        assert "代理" not in captions
+        assert "日经、韩国" not in captions
 
     def test_one_broken_panel_leaves_the_other_three_alone(self, offline):
         """★ 四格是四次独立取数，不是一句 try 包住一整排。"""

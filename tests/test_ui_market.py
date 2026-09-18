@@ -1116,24 +1116,20 @@ class TestThePanels:
         for code, _ in _panel("美股指数").choices:
             assert code.startswith("us"), code
 
-    def test_the_korea_japan_panel_says_it_is_a_proxy(self):
-        """★ 日经和韩国的指数**没有 K 线通道**（实测：腾讯不认 jp/kr 前缀，
-        新浪的全球 K 线服务已下线）。那一格画的是 A 股上市的跟踪基金。
+    def test_no_panel_carries_a_note(self):
+        """★ **四个区域都不带 `note`**（2026-09-18 起）。
 
-        这条断言守的是**页面上的实话**：代理就是代理，不能让用户以为自己在看
-        日经指数。哪天通道变了、真能取到指数了，这条会转红——那时该改的是
-        这一格的内容和这句话，而不是把它删掉。
+        最后那条是「日韩指数」的——它说明那一格画的是 A 股上市的跟踪基金、
+        不是日经指数本身。用户看着页面点名删了，**删的只是页面上那段字**；
+        那个事实现在记在 `presets.MARKET_PANELS` 上面的 ★ 里，改那几行代码
+        之前先读它。
+
+        ★ `MarketPanel.note` 和 `views.render_market_panel` 里那次打印都还在
+        （和 `Quote` / `volume_ma_readout` 那两次同一个做法），所以这条**不是**
+        "字段没了"——它守的是"页面上别再冒出区域专用的一段话"。
         """
-        note = _panel("日韩指数").note
-        assert note, "日韩那一格必须说明它画的是什么"
-        assert "代理" in note
-        assert "没有 K 线通道" in note
-
-    def test_the_other_panels_do_not_carry_a_note(self):
-        """通用的话走页级的 `views.MARKET_CALIBER`，别在每个区域里各说一遍。"""
         for panel in MARKET_PANELS:
-            if panel.title != "日韩指数":
-                assert panel.note is None, f"{panel.title} 挂了一条区域专用的说明"
+            assert panel.note is None, f"{panel.title} 又挂了一条区域专用的说明"
 
 
 # --------------------------------------------------------------------------- 取数

@@ -54,6 +54,8 @@ LoadCell = Callable[["sweep.Cell"], None]
 
 __all__ = [
     "MARKET_CALIBER",
+    "MARKET_CALIBERS",
+    "market_caliber",
     "render_browse",
     "render_browse_blocked",
     "render_browse_empty",
@@ -619,16 +621,40 @@ def _kline_figure(data: "browse.BrowseData"):
 
 # ------------------------------------------------------------------ 行情
 
-#: 行情页的口径说明。**每一格下面都印一遍**——四个区域并排看的时候，最上面
-#: 那行字离第二排已经很远了，而"这是不复权价"是读这张图的前提。
+#: 行情页的口径**政策**：页头印一遍（这一页是怎么定口径的）。
 #:
-#: ★ 为什么是不复权（`presets.MARKET_FQT = 0`）写在那个常量的注释里；
-#:   这里只说**后果**：ETF 与股票图上会出现除权日的跳空，那不是行情。
+#: ★ 2026-09-18 起口径是**逐只**挑的（`presets.MARKET_FQTS`：前复权优先，
+#:   该标的没有复权序列才退不复权，理由全写在那个常量的 ★ 里），所以页头
+#:   只说政策——**"这一格实际用的是哪一档"由 `MARKET_CALIBERS` 印在那一格
+#:   下面**，四格可能各不相同。
 MARKET_CALIBER = (
-    "**不复权价**（指数没有复权口径；场内基金里有一批根本没有复权序列，"
-    "按区域分开设会让一半选项点下去报错）。所以 ETF 与股票图上的**除权日跳空**"
-    "是分红/送股，不是行情。回测那条路仍然是前复权，两边是分开的。"
+    "口径：**优先前复权**，这只标的在通道里没有复权序列时退回**不复权**"
+    "——每一格下面写着它实际用的是哪一档。指数没有除权除息，两档是同一份数据。"
+    "回测那条路固定前复权，和这一页是分开的。"
 )
+
+#: 每一格下面那一句：`PanelView.fqt` → 那句话。键就是 `presets.MARKET_FQTS` 里
+#: 那些值。
+#:
+#: ★ 做成一张表、不做成两个 `if`：真加了第三种口径（后复权）时，`market._fetch`
+#:   的循环和这张表**各缺一项**，键对不上会当场 `KeyError`，而不是悄悄印出
+#:   上一档的话（`web_source._FQ` 那张表是同一条理由）。
+#: ★ 措辞**不说"这只标的分过红"**：没有复权序列只说明通道没维护它，成色是
+#:   三种（真没分过 / 有分红但通道不给 / 指数），从这一格上看不出来——和浏览页
+#:   那条「数据缺口（成因未知）」同一条规矩。
+MARKET_CALIBERS = {
+    1: "本格口径：**前复权**价（除权日的跳空已经被填平）。",
+    0: ("本格口径：**不复权**价——这只标的在通道里没有复权序列。"
+        "指数本来就没有除权除息（两档是同一份数据）；ETF 与股票图上的"
+        "**除权日跳空**则是分红 / 送股，不是行情。"),
+}
+
+
+def market_caliber(fqt: int | None) -> str | None:
+    """一格的口径那句话。取不到数（`fqt` 是 `None`）时没有口径可说 → `None`。"""
+    if fqt is None:
+        return None
+    return MARKET_CALIBERS[fqt]
 
 
 def render_market_header() -> None:
@@ -729,6 +755,14 @@ def render_market_panel(view: "market.PanelView") -> None:
     else:
         st.plotly_chart(_market_chart(view), width="stretch",
                         config=_MARKET_CONFIG)
+        # ★ 口径印在**每一格自己下面**，不是页头一句了事（2026-09-18 起口径
+        #   逐只挑）：四格并排时上面那行字离第二排已经很远，而"这一格是前复权
+        #   还是不复权"是读这张图的前提。★ 它**排在 `view.note` 前面**：那句
+        #   说的是"图上第一根比区间起点晚了 N 天"，是这一帧的补充说明，口径
+        #   比它更靠近图。
+        caliber = market_caliber(view.fqt)
+        if caliber:
+            st.caption(caliber)
         if view.note:
             st.caption(view.note)
 

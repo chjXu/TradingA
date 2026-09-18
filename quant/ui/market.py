@@ -11,7 +11,9 @@
 所以这里**一个标记都不画**，也不给 `kline_figure` 传 `marks`。
 
 两者都用同一条取数路径（`runner.real_cache()` → 落盘缓存 → 腾讯/新浪回退），
-口径也一致：`presets.MARKET_FQT`（0，不复权）。
+但**复权口径不同**：行情页按 `presets.MARKET_FQTS` **逐只自动挑**（前复权优先，
+该标的没有复权序列才退不复权，见那个常量的 ★）；回测那条路钉死 `fqt=1`
+（`runner.build_source()`），浏览页走的是回测那套配置。
 
 ★ **均线也是从浏览页挪过来的**：窗口用 `browse.MA_WINDOWS`（同一张表），算法
 是同一个 `close.rolling(w).mean()`，配色用 `report.figures.MA_COLORS`（同一张
@@ -49,7 +51,7 @@ import pandas as pd
 from ..data.base import DataSource
 from ..exceptions import QuantError
 from .browse import MA_WINDOWS
-from .presets import (MARKET_FQT, MARKET_PERIODS, MARKET_PERIOD_DEFAULT,
+from .presets import (MARKET_FQTS, MARKET_PERIODS, MARKET_PERIOD_DEFAULT,
                       OVERLAY_BOLL, OVERLAY_DEFAULT, MarketPanel, MarketPeriod)
 
 __all__ = [
@@ -653,10 +655,49 @@ class PanelView:
     #:   说明（"日韩那一格画的是代理基金"，换成别的标的也照样成立），这个是
     #:   **这一只、这一段**的结果——标的一换就该消失。
     note: str | None = None
+    #: 这一帧是**哪个复权口径**（`presets.MARKET_FQTS` 里的值：1 前复权 / 0 不复权）。
+    #:
+    #: ★ **必须带着**：这一页是**逐只**挑口径的（`_fetch`），同屏四格可能不一样，
+    #:   而图上**看不出**哪一格退过——除权日那根跳空和一根真跌长得一模一样。
+    #:   印那句话的是 `views.render_market_panel`。
+    #: ★ 取不到数时是 `None`：没有帧就没有"这一帧是什么口径"这回事。
+    fqt: int | None = None
 
     @property
     def ok(self) -> bool:
         return self.frame is not None
+
+
+def _fetch(source: DataSource, code: str, start, end
+           ) -> tuple[pd.DataFrame | None, int | None]:
+    """按 `presets.MARKET_FQTS` 的顺序取 `[start, end]` 的日线。
+
+    → `(frame, 实际用的那个口径)`。**第一份非空的算数**：通道对"这只标的没有
+      复权序列"是**抛异常**（`web_source._empty` 那条），所以退到下一档就是
+      再取一次。
+
+    ★ 全都没取到时**抛最后一个口径上的异常**，不是第一个：对 `sh513520` 这种
+      "没有前复权"的标的，第一个异常会说"改用不复权口径能取到"——而那句话在
+      不复权也取不到的时候就是假的。最后一个才对应"实在没有"。
+    ★ 通道**没抛、只是给了空表**时返回 `(None, None)`：那不是异常，是"这段
+      区间一根都没有"，那句话由 `build` 自己写（措辞不一样）。
+    ★ 不传 `freq`：**永远按日线取，合并放在本地**（`resample`）。通道那些
+      周 / 月线端点在这台机器上从没实测过，而缓存本来就是按 freq 分区的
+      ——在这里传 freq 会让同一个标的的日线和周线落成两份缓存。
+    """
+    last: Exception | None = None
+    for fqt in MARKET_FQTS:
+        try:
+            frame = source.get_bars(code, start, end, fqt=fqt)
+        except (QuantError, ValueError) as exc:
+            last = exc
+            continue
+        if frame is not None and len(frame):
+            return frame, fqt
+        last = None
+    if last is not None:
+        raise last
+    return None, None
 
 
 def build(source: DataSource, panel: MarketPanel, code: str, start, end,
@@ -676,15 +717,18 @@ def build(source: DataSource, panel: MarketPanel, code: str, start, end,
     问题**（`docs/semantics.md` 那条"不许把猜测写成事实"）。
 
     ★ `period` 和 `overlay` **都只是"怎么看"**，不影响取数（取回来的永远是
-      日线、永远是不复权），所以它们两个都原样搬进 `PanelView` 就完事——
+      日线，合并与叠线都在本地），所以它们两个都原样搬进 `PanelView` 就完事——
       画图那一层拿得到，不必自己去猜这帧数据被怎么看过。
+
+    ★ **复权口径不是"怎么看"，是取数的一部分**（2026-09-18 起）：`_fetch` 按
+      `presets.MARKET_FQTS` 逐档试，取到的那一档跟着 frame 一起放进
+      `PanelView.fqt`，由页面印出来。★ 别把它挪进"怎么看"那一类（比如当成
+      参数收进来、或者干脆不记）：同一屏四格可以各是各的口径，而**图上分不
+      出来**——除权日那根跳空和一根真跌长得一模一样。
     """
     name = dict(panel.choices).get(code, code)
     try:
-        # ★ 不传 `freq`：**永远按日线取，合并放在本地**（`resample`）。通道那些
-        #   周 / 月线端点在这台机器上从没实测过，而缓存本来就是按 freq 分区的
-        #   ——在这里传 freq 会让同一个标的的日线和周线落成两份缓存。
-        frame = source.get_bars(code, start, end, fqt=MARKET_FQT)
+        frame, fqt = _fetch(source, code, start, end)
     except (QuantError, ValueError) as exc:
         return PanelView(panel, code, name, period, overlay,
                          frame=None, error=_say(exc, code, start, end))
@@ -700,7 +744,7 @@ def build(source: DataSource, panel: MarketPanel, code: str, start, end,
     #   ——年线上更是会平白冒出一句"前面那一段是空的"，而前面其实一根不缺。
     note = short_note(frame, start)
     return PanelView(panel, code, name, period, overlay,
-                     frame=resample(frame, period), error=None, note=note)
+                     frame=resample(frame, period), error=None, note=note, fqt=fqt)
 
 
 def _say(exc: Exception, code: str, start, end) -> str:

@@ -32,7 +32,7 @@ from quant.exceptions import DataError, NoDataError
 from quant.report.figures import BOLL_COLORS, MA_COLORS
 from quant.ui import market
 from quant.ui.presets import (
-    MARKET_FQT,
+    MARKET_FQTS,
     MARKET_PANELS,
     OVERLAY_BOLL,
     OVERLAY_DEFAULT,
@@ -67,15 +67,21 @@ class _FakeSource:
     name = "fake"
 
     def __init__(self, frames: dict[str, pd.DataFrame] | None = None,
-                 boom: Exception | None = None) -> None:
+                 boom: Exception | None = None,
+                 no_fq: set[str] | None = None) -> None:
         self.frames = frames if frames is not None else {}
         self.boom = boom
+        #: 这些标的**没有复权序列**：`fqt != 0` 抛 `NoDataError`。腾讯对
+        #:   `sh513520` / 指数就是这么回的（有行情，但没有 `qfqday`）。
+        self.no_fq = set(no_fq or ())
         self.calls: list[tuple[str, int]] = []
 
     def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
         self.calls.append((code, int(fqt)))
         if self.boom is not None:
             raise self.boom
+        if int(fqt) != 0 and code in self.no_fq:
+            raise NoDataError(f"腾讯通道**有** {code} 的行情，但**没有它的前复权序列**")
         if code not in self.frames:
             raise NoDataError(f"通道在 {start}~{end} 没有 {code} 的行情")
         return self.frames[code]
@@ -1133,18 +1139,59 @@ class TestThePanels:
 # --------------------------------------------------------------------------- 取数
 
 class TestBuild:
-    def test_it_asks_for_the_unadjusted_series(self):
-        """★ 全场 `fqt=0`。理由在 `presets.MARKET_FQT` 的注释里：指数没有复权
-        序列，而一批常见的场内基金（`sh513520` / `sh159915` 这些）也没有。
-        按区域分开设会让"下拉里一半选项点下去报错"。
+    def test_it_asks_for_the_adjusted_series_first(self):
+        """★ **先要前复权**。理由在 `presets.MARKET_FQTS` 的注释里：不复权价在
+        除权日有一根跳空，那不是行情。
 
-        这条断言是给那个常量的：改了 `MARKET_FQT` 而这里没跟着变，图上就会
-        静默换成另一个口径。
+        这条断言是给那个常量的：改了顺序而这里没跟着变，图上就会静默换成
+        另一个口径。★ 顺带钉住"只问一次"——取到了就不该再去问下一档。
         """
         source = _FakeSource({"sh000001": _frame()})
-        market.build(source, _panel("国内指数"), "sh000001", *_window())
-        assert source.calls == [("sh000001", MARKET_FQT)]
-        assert MARKET_FQT == 0
+        view = market.build(source, _panel("国内指数"), "sh000001", *_window())
+        assert source.calls == [("sh000001", MARKET_FQTS[0])]
+        assert MARKET_FQTS == (1, 0)
+        assert view.fqt == 1
+
+    def test_it_falls_back_when_the_code_has_no_adjusted_series(self):
+        """★ `sh513520` 那一类：要前复权时通道回的是"有行情，但没有复权序列"。
+
+        退到不复权是**唯一**能让这一格画出来的办法（本地算不出来：前复权要
+        除权除息那张表，而 `web_source` 只解析 OHLCV——见 `MARKET_FQTS` 的 ★）。
+        ★ 于是那一格的口径**跟前三格不是一个**，页面上必须写着（`view.fqt`
+        就是给它用的）。
+        """
+        source = _FakeSource({"sh513520": _frame()}, no_fq={"sh513520"})
+        view = market.build(source, _panel("日韩指数"), "sh513520", *_window())
+        assert view.ok and view.fqt == 0
+        assert source.calls == [("sh513520", 1), ("sh513520", 0)]
+
+    def test_a_panel_that_could_not_be_fetched_has_no_caliber(self):
+        """取不到数就没有"这一帧是什么口径"这回事——**不能默认成前复权**：
+        那一格下面会印出一句图上根本没有的话。"""
+        view = market.build(_FakeSource({}), _panel("国内指数"), "sh000001", *_window())
+        assert not view.ok and view.fqt is None
+
+    def test_the_last_calibers_error_is_the_one_that_surfaces(self):
+        """★ 全档都取不到时抛的是**最后**一个异常，不是第一个。
+
+        `_empty` 那句"改用不复权口径能取到"只在**不复权真的能取到**时才成立；
+        不复权也取不到的时候留着它，就是页面上一句**假的**指路（"换个口径就好
+        了"），而用户照着做还是空的。
+        """
+        class _TwoErrors(_FakeSource):
+            """两档各有各的错：前复权说"没有复权序列"，不复权说"压根没有"。"""
+
+            def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
+                self.calls.append((code, int(fqt)))
+                if int(fqt) != 0:
+                    raise NoDataError("有行情，但没有它的前复权序列")
+                raise NoDataError("这段区间一根 K 线都没有")
+
+        source = _TwoErrors()
+        view = market.build(source, _panel("日韩指数"), "sh513520", *_window())
+        assert not view.ok
+        assert source.calls == [("sh513520", 1), ("sh513520", 0)]
+        assert "一根 K 线都没有" in view.error, "留下的是第一个口径那句话"
 
     def test_it_carries_the_name_from_the_table(self):
         """名字来自 `presets` 那份表（**通道返回的真名**），不在这里编。"""

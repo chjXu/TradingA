@@ -52,7 +52,7 @@ from quant.report.figures import (      # noqa: E402
 from quant.ui import keys, market, views, widgets   # noqa: E402
 from quant.ui.market import MA_WINDOWS, VOLUME_MA_WINDOWS   # noqa: E402
 from quant.ui.presets import (              # noqa: E402
-    MARKET_FQT,
+    MARKET_FQTS,
     MARKET_PANELS,
     MARKET_PERIOD_DEFAULT,
     MARKET_PERIODS,
@@ -1069,27 +1069,48 @@ class TestTheMarketPage:
     def test_it_never_reaches_the_network(self, offline):
         """★ 这一页取数只经过 `runner.real_cache()`，而它被换掉了。
 
-        请求次数与口径一起钉：**四次、全是 `MARKET_FQT`**。取多了（比如每格
-        取两遍）在这里就看得见，改口径也在这里响。
+        请求次数与口径一起钉：**四次、每格都先要 `MARKET_FQTS[0]`**。取多了
+        （比如每格取两遍）在这里就看得见，改口径也在这里响。
+
+        ★ 假通道对每一档都给数据，所以这里**恰好四次**——退档那条路走不到
+        （它是 `test_ui_market.py::TestBuild` 里单独一条）。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        assert offline.calls == [(p.choices[0][0], MARKET_FQT) for p in MARKET_PANELS]
-        assert MARKET_FQT == 0
+        assert offline.calls == [(p.choices[0][0], MARKET_FQTS[0]) for p in MARKET_PANELS]
+        assert MARKET_FQTS[0] == 1
 
     def test_the_caliber_is_written_on_the_page(self, offline):
-        """★ 「不复权」这件事必须写在页面上，不能默认用户知道。
+        """★ 口径必须写在页面上，不能默认用户知道。
 
-        这一页画的是不复权价，所以 ETF 与股票图上的除权日跳空是分红 / 送股，
-        **不是行情**。不写出来的话，那根跳空会被当成真的跌。
+        ★ 它是**每格各印一句**的（2026-09-18 起逐只挑口径，见
+        `presets.MARKET_FQTS`）：假通道四格都取到了前复权，所以这里该看到
+        **四句**「本格口径」；页头那句说的是政策。
+        ★ 「不复权」两个字也必须在（政策句里："该标的没有复权序列时退回不复权"）
+        ——不然用户会以为四格永远是前复权，而 `sh513520` 那种退下来的时候
+        图上多出来的跳空没人解释。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
 
-        captions = " ".join(c.value for c in at.main.caption)
-        assert "不复权" in captions
-        assert "除权日跳空" in captions
+        captions = [c.value for c in at.main.caption]
+        assert sum("本格口径" in c for c in captions) == len(MARKET_PANELS)
+        assert all("前复权" in c for c in captions if "本格口径" in c)
+        header = " ".join(c for c in captions if "本格口径" not in c)
+        assert "优先前复权" in header and "退回" in header
+
+    def test_the_unadjusted_caliber_explains_the_gap(self):
+        """★ 退到不复权那一格的说明要**点破跳空是什么**——图上那根跳空和一根
+        真跌长得一模一样，不写就没人知道那不是行情。
+
+        ★ 假通道四格都取到了前复权，所以这句在页面上**看不到**，只能直接问
+        那张表。写这条的理由是它正是"退档"唯一存在的意义所在：退了却不说，
+        等于把口径这件事又藏起来了。
+        """
+        assert "不复权" in views.MARKET_CALIBERS[0]
+        assert "除权日跳空" in views.MARKET_CALIBERS[0]
+        assert "前复权" in views.MARKET_CALIBERS[1]
 
     def test_it_says_what_the_korea_japan_panel_really_is(self, offline):
         """★ 日经 / 韩国**没有 K 线通道**，那一格画的是代理基金。
@@ -1126,7 +1147,7 @@ class TestTheMarketPage:
         _nav_button(at, "行情").click().run()
 
         staged = [p.choices[0][0] for p in MARKET_PANELS]
-        assert offline.calls == [(c, MARKET_FQT) for c in staged]
+        assert offline.calls == [(c, MARKET_FQTS[0]) for c in staged]
 
         panel = MARKET_PANELS[0]
         second = panel.choices[1][0]
@@ -1134,7 +1155,7 @@ class TestTheMarketPage:
         box.select(second).run()
 
         assert offline.calls[4:] == \
-            [(c, MARKET_FQT) for c in [second, *staged[1:]]], \
+            [(c, MARKET_FQTS[0]) for c in [second, *staged[1:]]], \
             "只有被换的那一格该改口径，另外三格照旧"
         assert len(at.get("plotly_chart")) == len(MARKET_PANELS)
 

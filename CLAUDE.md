@@ -123,10 +123,21 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   ①**四个区域是四次独立取数**，一格失败只写一句话，不带走另外三格——所以
   `market.build` **不抛**（和 `browse.build_browse` 故意相反），但只接
   `QuantError` / `ValueError`，框架 bug 照旧往外抛。
-  ②一口径 **`presets.MARKET_FQT = 0`（不复权），四个区域一起**：指数没有复权序列，
-  而 `sh513520` / `sz159915` 这一批常见场内基金也没有——按区域分开设会让"下拉里
-  一半选项点下去报错"。代价是除权日跳空，所以 `views.MARKET_CALIBER` **必须**印在
-  页面上。回测那条路不受影响（`runner.build_source` 里钉死 `fqt=1`）。
+  ②**口径逐只挑**（`presets.MARKET_FQTS = (1, 0)`，2026-09-18 起）：`market._fetch`
+  依次试前复权 → 不复权，**第一份非空的算数**，用哪一档记在 `PanelView.fqt` 里。
+  ★ **本地算不出前复权**：前复权 = 原始价 × 复权因子，因子来自除权除息那张表，
+  而我们手上没有（`web_source` 三个 Transport 只解析 OHLCV，腾讯的 `qfqday` 是它
+  替我们算好的），从跳空反推就是猜。所以只能问通道要——实测（后缀空 / `qfq` /
+  `hfq` 各一次）：`sh510300` / `sz159915` 三档都有；`sh513520` 和**指数**三个后缀
+  回的是**同一份 `day`**。★ 指数那一行不是损失（指数没有除权除息，两档逐位相同），
+  真正退档的只有 `sh513520` 这一类。
+  ★ 代价：退档那次请求**必然失败、不进缓存**，所以每次重跑都要再来一次（实测
+  热缓存下 `sh000001` 0.28 s、`sh513520` 0.21 s；美股那一格不发请求——那条通道
+  `supports()` 只认 `fqt=0`，0.06 s 是读缓存）。认下来了——换来"不必在本地维护
+  一张哪只标的没有复权序列的名单"。
+  ★ 于是口径**每格各印一句**（`views.MARKET_CALIBERS`，键就是 `fqt`），页头那句
+  `views.MARKET_CALIBER` 只说政策：图上**分不出**哪一格退过档，除权日那根跳空
+  和一根真跌长得一模一样。回测那条路不受影响（`runner.build_source` 钉死 `fqt=1`）。
   ③下拉的 `key` 含**区域名**（`keys.market_key`），不含下标：区域可增删，下标一挪位，
   `session_state` 里的选择会**静默跑到别的那一格头上**。
   ④`presets.MARKET_PANELS` 的每个代码都要过 `is_quote_code`；指数的代码**必须

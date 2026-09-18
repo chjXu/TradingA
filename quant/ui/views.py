@@ -731,7 +731,14 @@ def render_market_panel(view: "market.PanelView") -> None:
     if not view.ok:
         st.error(f"**{view.code} {view.name}**：{view.error}")
     else:
-        st.plotly_chart(_market_chart(view), width="stretch",
+        # ★ `height="stretch"`（2026-09-18 起）：图的**高度跟着窗口走**，
+        #   由 `app._CSS` 里那条 `[data-testid="stPlotlyChart"]` 规则定
+        #   （`clamp(340px, 50vh - 22rem, 720px)`）。
+        #   ★ 别再写回 `height=_MARKET_CHART_HEIGHT` 那种死数，也别把
+        #   `height` 交给 plotly 的 `layout`——`layout.height` 是**像素**，
+        #   服务端不知道窗口多高（这一页也就没法自适应了）。下面
+        #   `_market_chart` 里那个 `height` 已经删掉，理由写在那里。
+        st.plotly_chart(_market_chart(view), width="stretch", height="stretch",
                         config=_MARKET_CONFIG)
         if view.note:
             st.caption(view.note)
@@ -753,6 +760,20 @@ _MARKET_CONFIG = {"scrollZoom": True, "displaylogo": False}
 
 #: 图高（像素）。★ 上下两块（K 线 + 成交量）加起来的高度：太高会把第二排
 #: 挤出屏幕，四张图要能同屏对比才有意义；太矮则 K 线的形态挤没了。
+#:
+#: ★ **2026-09-18 起它不再是"画上去的高度"，只是那条 CSS 规则的地板**
+#:   （`app._CSS` 里 `[data-testid="stPlotlyChart"]` 那条 `clamp()`）：真正的
+#:   图高跟着**窗口高度**走（`st.plotly_chart(height="stretch")`），这个数
+#:   只保证"再小的窗口也画这么高"。
+#:   ★ 服务端**不知道窗口多高**——所以这个值只能交给 CSS，不能在 Python 里
+#:   按 `session_state` 之类的东西去猜。谁要改图高，改的是那条 CSS。
+#:   ★ 那个 `clamp()` 的中段（`50vh - 22rem`）是**照实测倒推**的，算式和
+#:   实测数据都写在 `app._CSS` 那段注释里——两处记同一次测量只会走样，
+#:   所以这里不抄一遍。
+#:   ★ 这个数**不再是**"四格同屏"的保障：那条 CSS 已经保证"装得下就一定
+#:   装得下"（整页 = 实测 645px 固定开销 + 2×图高）。地板这一档（视口高不到
+#:   约 1384px）与改之前**逐像素一样**——最后一格底边 1325px，所以视口高
+#:   ≥ 1325px 时仍然是一屏装得下，再高才让图把余量吃掉。
 _MARKET_CHART_HEIGHT = 340
 
 #: 成交量那一块占整张图的比例。★ K 线是主角：给成交量和 K 线一样高的话，
@@ -974,7 +995,12 @@ def _market_chart(view: "market.PanelView"):
     view_range = list(market.view_indices(frame, view.period))
 
     fig.update_layout(
-        height=_MARKET_CHART_HEIGHT,
+        # ★ **这里不写 `height`**（2026-09-18 删的）：`layout.height` 是**死像素**，
+        #   而这一页要的是"图跟着窗口高矮走"。图高由 CSS 定（`app._CSS` 的
+        #   `.q-chart`），plotly 拿容器的高度自己算——所以这里必须留空，
+        #   由 `st.plotly_chart(height="stretch")` 那条路走。
+        #   ★ 别"补"回来：补上就是死数又赢了容器，页面上表现为"大屏上还是那么矮"，
+        #   而不报错。`_MARKET_CHART_HEIGHT` 现在只是那条 CSS 的**地板**。
         # ★ 底下留 26px 给刻度日期。别压到 6：那排字高 20 上下，压没了不会报错，
         #   只是图上没有日期——而 K 线图没有日期基本等于没有用。
         # ★ **左边只留 8px**（原来是 46）：价格刻度改成画在**图里面**了

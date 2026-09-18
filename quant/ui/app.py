@@ -178,6 +178,69 @@ _CSS = """
   /* 表格头稍微加深，和卡片边框同一族颜色 */
   [data-testid="stDataFrame"] { border: 1px solid #e3e8ef; border-radius: 8px; }
 
+  /* 行情页 K 线的**高度跟着窗口高矮走**（2026-09-18 起）。
+     ★ 为什么要 CSS：`views._market_chart` 里那个 `height` 是**死像素**，而
+       服务端**不知道窗口多高**——想让图在竖屏上长起来，只能把这件事交给
+       浏览器。所以那条路是 `st.plotly_chart(height="stretch")`（元素撑满
+       容器）+ 这里给容器一个高度。
+     ★ 那个 `clamp` 的三段各有理由：
+       · 地板 **340px** = `views._MARKET_CHART_HEIGHT`，也就是改之前那个死数
+         ——**任何窗口下都不会比原来更矮**，这条改动只往"变大"的方向走；
+       · 中间 `50vh - 22rem` 是从**实测倒推**的：整页高 = 固定开销 + 2×图高
+         （四格是 2×2 两排），实测**固定开销 645px**（页头 + 两排的标题 + 三行
+         控件 + 说明：图 340px 时最后一格底边在 **1325px**，1325 − 2×340 = 645），
+         所以一格最多 `(100vh − 645) / 2 = 50vh − 20.2rem`，取 **22rem** 留
+         59px 余量。★ 于是"**装得下就一定装得下**"：视口高 ≥ 约 1384px 时
+         这幅图开始长（低于它压在地板上），一路长到 720px 封顶为止。
+       · 上限 **720px**：再高就是"一根蜡烛占半屏"，2×2 的意义就没了。
+       ★ 实测（playwright，视口宽 1680，量的是**最后一格的底边**——`stMain`
+       的 `scrollHeight` 不行，它被主区自己的高度顶着，恒等于视口高）：
+
+           视口高   图高   最后一格底边
+            900    340      1325   ← 地板那一档，与改之前逐像素相同
+           1080    340      1325
+           1200    340      1325
+           1440    368      1381   ← 开始长，仍在一屏内
+           1600    448      1541
+           1920    608      1781
+           2160    720      2085   ← 封顶
+
+       ★ **别把中段调回 `16rem`**：那是照"每排约 250px 开销"估的（估错了，
+       实测是 645/2 ≈ 322），16rem 会让 1440 高的窗口上最后一格底边跑到
+       1573px——第二排被挤出一屏，而图看着"变大了"，**不报错**。
+     ★ `!important` 在这一版**不是必须的**（实测：`stPlotlyChart` 那三层
+       ——它自己、`stFullScreenFrame`、`stElementContainer`——的 `style` 属性
+       都是空的，没有行内高度跟这条规则争）。留着是因为 `height="stretch"`
+       这种参数将来完全可能被实现成行内样式，而那种退化在页面上只表现为
+       "大屏上图还是那么矮"——**不报错**。
+     ★ 选择器是 `stPlotlyChart`——**全应用只有这一处用 plotly**
+       （浏览页和结果页都是 matplotlib 的 `st.pyplot`）。哪天别处也用 plotly，
+       这条要收窄到行情页那个容器上，别留着它去改别的页面。 */
+  [data-testid="stMain"] [data-testid="stPlotlyChart"] {
+    height: clamp(340px, calc(50vh - 22rem), 720px) !important;
+  }
+
+  /* 行情页「均线 ▾ + 读数」那一行：**左边那格钉死 96px**（2026-09-18 起）。
+     ★ 为什么要 CSS：`st.columns` 的 `spec` 只收**比例**（`[96, "stretch"]`
+       当场抛 `StreamlitInvalidParameterTypeError`），而比例是按窗口算的
+       ——窄了就把「布林线」截成「布…」，**截断不报错**。所以格子这里钉死，
+       控件那边也钉死（`widgets._OVERLAY_SELECT_WIDTH`，同一个数）。
+     ★ 为什么不用 `st.container(horizontal=True)` 让两个元素自己排：那样读数
+       变成**按内容宽**排（实测同一份读数：横向容器里 498px，列里 592px 且跟着
+       窗口缩），窗口一窄它不缩、整行往外顶。
+     ★ `!important` 在这一版**不是必须的**（实测：把两个 `!important` 去掉重跑，
+       左格照样是 96px——列宽是**样式表**给的，那几个 `stColumn` 的 `style`
+       属性都是空的，这条选择器已经压过它）。留着是防哪天 streamlit 改成写行内
+       宽度——那种退化**不报错**，只表现为"窗口一窄字又少了一截"。
+     ★ 选择器挂在**那一行的容器**上（`keys.overlay_row_key` →
+       `st-key-q_market_overlay_row_<区域名>`），不是挂在所有 `stColumn` 上：
+       这条要只管行情页那一行。★ 那个类名是**接口**，改 key 等于这条静默失效
+       （页面看着只是"叠线那格又变宽了"）。 */
+  [class*="st-key-q_market_overlay_row_"] [data-testid="stColumn"]:first-child {
+    flex: 0 0 96px !important;
+    min-width: 96px !important;
+  }
+
   /* 行情页每格图上方那行读数（`views.render_market_readout`）。
      ★ 这里只有**间距与字号**（骨架），**颜色一个都不写**——均线色和布林线色
        都是**语义色**，同一份 token（`figures.MA_COLORS` / `BOLL_COLORS`）

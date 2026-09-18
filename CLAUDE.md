@@ -333,6 +333,25 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   把两根蜡烛合并成一个类别；四档取的都是"那一格最后一根真实行情那天"，天然唯一。
   ★ 不画最高/最低箭头标注：annotation 钉在**数据坐标**上，视野一缩
   就跑到屏幕外，比不标更糟。
+  ⑩**图高跟着窗口高矮走**（2026-09-18 起，用户问"是不是没有自适应屏幕分辨率"）：
+  `st.plotly_chart(..., height="stretch")` + `app._CSS` 里
+  `[data-testid="stPlotlyChart"] { height: clamp(340px, 50vh - 22rem, 720px) }`。
+  ★ **两头都不能省**，少一头就是"看着自适应了其实没有"：图里**不许有**
+  `height`（`layout.height` 是像素，服务端不知道窗口多高——写上去大屏上永远
+  那么矮），样式表那条必须**含 `50vh`**（写成 `height: 340px !important`
+  一样是全绿）。`tests/test_ui_app.py::test_the_chart_height_follows_the_window`
+  两条都钉着，而且把 CSS 的地板和 `views._MARKET_CHART_HEIGHT` **对成同一个数**
+  （那个常量现在**只剩"地板"这一个身份**）。
+  ★ 中段那个 `22rem` 是**照实测倒推**的，不是拍的：整页 = 实测 **645px 固定开销**
+  + 2×图高（2×2 两排），所以一格最多 `50vh − 20.2rem`。实测（视口高 900 / 1080 /
+  1200 / 1440 / 1600 / 1920 / 2160 → 图高）340/340/340/368/448/608/720，
+  最后一格底边 1325/1325/1325/1381/1541/1781/2085——**"装得下就一定装得下"**，
+  地板那一档（视口高 < 约 1384px）与改之前**逐像素相同**。
+  ★ 量"装不装得下"**不能用 `stMain` 的 `scrollHeight`**：它被主区自己的高度
+  顶着，恒等于视口高（实测 1440 的窗口它也给 1440，看着"正好一屏"）。
+  要量**最后一格列元素的底边**。
+  ★ `!important` 这一版**不是必须的**（实测那三层的 `style` 都是空的），留着是
+  防 `height="stretch"` 将来被实现成行内高度——那种退化**不报错**。
 - **行情页「取多少」和「先看多少」是两个值**（`period.lookback_years`、
   `period.view_months`，`market.view_window` 算后者）。别合并成一个：只取
   默认视野那一段的话，图上"缩小"就没有东西可缩。★ 两样都按 **`DateOffset`**
@@ -380,26 +399,34 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   第一次给的是横排 radio）。
   ★ 叠线那个下拉**别想用 `width="content"` 贴字**：本机这版 streamlit 的
   `selectbox` 不收 `content`（只有 `stretch` 或整数像素），传了当场
-  `StreamlitInvalidWidthError`、四格全白；整数像素也别写——"布林线"三个汉字
-  多宽跟着主题字号走，钉死了就是窄一点截成「布…」，而**截断不报错**。
-  ★ ③那一行的宽度比 `_OVERLAY_ROW_WIDTHS = (1, 3)` 是**要实机看一眼**的参数，
-  而且要**在窄窗口下看**：它是**比例**，左边那格有多少像素**跟着浏览器窗口走**。
+  `StreamlitInvalidWidthError`、四格全白。
+  ★ ③那一行**左格是死像素 96px**（`_OVERLAY_SELECT_WIDTH`，2026-09-18 改的；
+  那条比例 `_OVERLAY_ROW_WIDTHS = (1, 3)` 降级成"CSS 没命中时的兜底"）。
+  ★ 为什么不能靠比例：它是**按窗口算的**，左边那格有多少像素**跟着浏览器窗口走**。
   2026-09-18 的经过，别重犯：用户说「均线框太大了」→ 从 `1:3` 收到 `1:5`
   → 用户回「框里的字都显示不全了」。当时**只在 1680px 下量过**，那一档
   1:5 = 87px、余量 11px，看着是安全的；而 1440px 下同一个比例只有 **67px**、
   文字区 33px，装不下「布林线」那 42px，**当场截断**（1280px 下更窄）。
-  ★ 所以这个数**不能按"大窗口下刚好放得下"来定**，得按**窄窗口**定；
-  ★ 真嫌大就给死像素宽度（`st.selectbox(width=<int>)`，和窗口无关），
-  **不是**压这个比例——比例压下去永远会在某个窗口宽度上截断，而**截断不报错**。
   ★ 控件那两个数是实测的：`14px` 下三个汉字 **42px**，控件本身的固定开销
-  （内边距 + 箭头）**34px**。右边窄了只是 `.q-lines` 多折一行、不报错，
-  所以这个比例是**左边**的约束定的。
+  （内边距 + 箭头）**34px**，所以 **76px** 是下限，取 **96px** 留余量。
+  ★ **这个数写了两处，必须一致**：控件的 `width=`（Python）和那条 CSS
+  （`flex: 0 0 96px !important`，钉**左格**）。只写控件：窗口一宽，比例给的那格
+  （2560 下 260px）比控件宽得多，下拉和读数之间空一大截；只写 CSS：类名一变就
+  退回比例截断那条老路。
+  ★ 那条 CSS 的钩子是**那行外面的容器**（`keys.overlay_row_key` →
+  DOM 上的 `st-key-q_market_overlay_row_<区域名>`，`app._CSS` 用
+  `[class*=…]` 找它）。★ **`st.columns` 的 `spec` 只收比例**——`[96, "stretch"]`
+  那种写法当场抛 `StreamlitInvalidParameterTypeError: Invalid 'spec' type`，
+  所以"左格 96px"这件事只能交给 CSS（`!important` 压掉行内 `flex: 1 1 0%`）。
+  `tests/test_ui_app.py::test_the_overlay_row_pins_the_dropdown_to_a_fixed_width`
+  把"类名 / 像素数"这两段字符串钉在一起。
   ★ **没动它的高度**（还是 streamlit 控件的 40px）：同框里上面那个标的下拉
   也是 40px，单把这一格压矮会让同一列两个下拉不一样高——真觉得高再说。
-  ★ 控件在框里**多套了一层**（③那行是内层 `st.columns`），所以 `AppTest` 里
-  "控件在不在框里"必须**递归**读元素树——`tests/test_ui_app.py` 的 `keys_under`
-  就是干这个的；框的直接子节点里，前三行**恰好**是 `Radio` / `Selectbox` /
-  `Block`（那条测试钉的就是这个顺序）。
+  ★ 控件在框里**多套了一层**（③那行外面是那个带 key 的容器、里面才是内层
+  `st.columns`），所以 `AppTest` 里"控件在不在框里"必须**递归**读元素树
+  ——`tests/test_ui_app.py` 的 `keys_under` 就是干这个的；框的直接子节点里，
+  前三行**恰好**是 `Radio` / `Selectbox` / `Block`（那条测试钉的就是这个顺序，
+  那层容器的节点类型是 `flex_container`，它自己的 key 按 `controls[2].key` 认）。
   ★ **窗口只能在循环里算**（`app._market_page`）：周期是每格自己的，取多长
   （`lookback_years`）自然也是——提到循环外面就是四格共用一个周期了，而图上
   只表现为"都变长了"，不报错。控件也必须排在 `market.window()` **之前**，

@@ -42,8 +42,8 @@ __all__ = [
     # 控件键 · 数据浏览
     "BROWSE_CODE",
     # 控件键 · 行情
-    "MARKET_OVERLAY", "MARKET_PERIOD", "MARKET_SELECT",
-    "market_key", "overlay_key", "period_key",
+    "MARKET_OVERLAY", "MARKET_OVERLAY_ROW", "MARKET_PERIOD", "MARKET_SELECT",
+    "market_key", "overlay_key", "overlay_row_key", "period_key",
     # 控件键 · 扫描
     "SWEEP_AXIS_Y", "SWEEP_AXIS_X", "SWEEP_VALUES", "SWEEP_TABLE",
     "SWEEP_METRIC",
@@ -222,6 +222,26 @@ def overlay_key(panel: str) -> str:
       布林线而用户以为自己点的是均线。
     """
     return f"{MARKET_OVERLAY}_{panel}"
+
+
+#: 行情页「叠线 + 读数」那一行外面的**容器**，key 前缀。
+MARKET_OVERLAY_ROW = global_key("market_overlay_row")
+
+
+def overlay_row_key(panel: str) -> str:
+    """那一行外面那层容器的 key：`q_market_overlay_row_<区域名>`。
+
+    ★ **它不是控件键**——它套在 `widgets.market_overlay_row` 外面，唯一的用处
+      是让 `st.container(key=...)` 给 DOM 添一个 `st-key-q_market_overlay_row_*`
+      的类名，好让 `app._CSS` 能**只**给这一行的左格钉宽度（`st.columns` 只收
+      比例，收不了"至少多少像素"，而比例在窄窗口下会截断，见
+      `widgets._OVERLAY_SELECT_WIDTH`）。所以这个类名是**接口**，改名等于那条
+      CSS 静默失效（页面看着只是"叠线那格变宽了"）。
+    ★ 区域名不是下标，理由同 `overlay_key`（区域可增删）。
+    ★ key 和 `overlay_key` **必须不同**：同一个 key 上既有容器又有控件，
+      streamlit 的重复键检查会当场抛 `StreamlitDuplicateElementKey`。
+    """
+    return f"{MARKET_OVERLAY_ROW}_{panel}"
 
 
 # --------------------------------------------------------------- 控件键 · 扫描

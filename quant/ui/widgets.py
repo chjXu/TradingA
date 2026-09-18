@@ -521,39 +521,53 @@ def market_overlay(panel: MarketPanel) -> str:
         index=list(OVERLAYS).index(OVERLAY_DEFAULT),
         key=keys.overlay_key(panel.title),
         label_visibility="collapsed",
-        # ★ 宽度取这一格给它的宽度（`_OVERLAY_ROW_WIDTHS` 的左边那格），不撑满整行。
+        # ★ **死像素宽**（2026-09-18 起）：这个控件**不跟着窗口变**。
         #   ★ 别想着写 `width="content"` 让它贴着字——本机这版 streamlit 的
         #   `selectbox` **不收** `content`（只有 `stretch` 或一个整数像素），
-        #   传了当场 `StreamlitInvalidWidthError`，四格全白。整数像素也别写：
-        #   "布林线"三个汉字多宽是**跟着主题字号走**的，钉死了就是窄一点截成
-        #   「布…」，而截断不报错。
-        width="stretch",
+        #   传了当场 `StreamlitInvalidWidthError`，四格全白。
+        #   ★ 也别改回 `"stretch"` + 靠外面那格的**比例**去卡：比例是按窗口算的，
+        #   窗口一窄就截断，而**截断不报错**（详见 `_OVERLAY_SELECT_WIDTH`）。
+        width=_OVERLAY_SELECT_WIDTH,
     )
 
 
-#: 「均线 ▾」和它右边那行读数（`.q-lines`）的宽度比。
+#: 「均线 ▾」那个下拉的**死像素宽**（`market_overlay` 的 `width=`），
+#: 也是 `market_overlay_row` 左边那格的宽（那一格由 `app._CSS` 钉住）。
 #:
-#: ★ 唯一一个需要**实机看一眼**的数，而且**要看好几眼**：它是**比例**，所以
-#:   左边那格有多少像素**跟着浏览器窗口走**——同一个比例，窗口一窄就跟着窄。
-#:   实测（`1:3` / `1:5` 两种比例 × 五个窗口宽）：
-
-#:       窗口   1:3     1:5        三个字要 42px，控件另有 34px 固定开销
-#:       1680   135px   87px       1:5 只剩 11px 余量
-#:       1440   116px   67px       ← 1:5 文字区只有 33px，**当场截断**
-#:       1280   103px   54px       1:5 文字区 20px
+#: ★ **2026-09-18 从"比例"改成"死像素"**。原来这一行是 `st.columns((1, 3))`：
+#:   左边那格有多少像素**跟着浏览器窗口走**，于是窗口一窄就截断，而**截断
+#:   不报错**（也不保证有省略号）。实测（playwright，视口宽 2560→800 各量一次，
+#:   控件内文需要的宽度是 **44px**）：
 #:
-#:   ★ 2026-09-18 的经过，别重犯：用户说"均线框太大了"→ 从 `1:3` 收到 `1:5`
-#:   → 用户回"框里的字都显示不全了"。**当时只在 1680px 的窗口下量过**，
-#:   那一档确实放得下，所以看着是安全的。★ 教训是：这个比例**不能按"大窗口下
-#:   刚好放得下"来定**，得按**窄窗口**定——`1:3` 在 1440px 下还有 116px，
-#:   安全余量大得多。
-#:   ★ 真嫌大，正确的做法是**给死像素宽度**（`st.selectbox(width=<int>)`，
-#:   和窗口无关），不是压这个比例：比例压下去的宽度是**跟着窗口浮动的**，
-#:   永远会在某个窗口宽度上截断，而**截断不报错**（也不保证有省略号）。
-#:   ★ 右边窄了也不报错，只是 `.q-lines` 按 `flex-wrap` **多折一行**——那是这一页
-#:   本来就认下来的行为（五格在窄框里自动折），不是坏了。所以这个比例是
+#:       视口   下拉宽   内文宽
+#:       1280    85px     51px   ← 刚好放下
+#:       1100    62px     28px   ← 截断成「布…」
+#:        900    37px     16px   ← 只剩省略号
+#:
+#:   ★ 那次改动的经过，别重犯：用户说"均线框太大了" → 从 `1:3` 收到 `1:5`
+#:   → 用户回"框里的字都显示不全了"。**当时只在 1680px 下量过**，那一档确实
+#:   放得下。教训是**比例不能按"大窗口下刚好放得下"来定**——它总会在某个窗口
+#:   宽度上截断，而那种失败在页面上只表现为"字少了一截"。
+#: ★ 这个数怎么来的：**14px 下三个汉字 42px**，控件另有 **34px** 固定开销
+#:   （内边距 + 箭头），所以 76px 是下限；取 **96px** 留余量（四个框对齐、
+#:   主题字号将来变大一点也不至于当场截断）。★ **别往小改**：压到 76 以下
+#:   就是上面那张表里的"截断"那一行。
+#: ★ 右边那格（读数 `.q-lines`）**跟着窗口伸缩**，窄了只是按 `flex-wrap`
+#:   多折一行——那是这一页本来就认下来的行为，不是坏了。所以这个数是
 #:   **左边**的约束定的，和右边无关。
-_OVERLAY_ROW_WIDTHS = (1, 3)
+#:
+#: ★ **这个数有两处，两边必须一致**（2026-09-18 定下来，实测见下）：
+#:   ①控件自己的 `width=`（这里，Python 端）——它保证**内容不截断**；
+#:   ②左格那条 CSS（`app._CSS` 里 `st-key-q_market_overlay_row_` 那条，
+#:     浏览器端）——它保证**格子也不留空档、也不被挤到溢出**。
+#:   只做 ①：窗口一宽，格子按比例能到两三百像素，比控件宽得多——下拉和读数
+#:   之间空一大截；只做 ②：CSS 哪天没命中（类名变了之类）就退回比例截断
+#:   那条老路，而**截断不报错**。所以两处都写，且写同一个数。
+#:   ★ 实测（playwright，改完之后量**真页面**，视口宽 2560→800 八档）：那一行
+#:   四格都在，左格恒 **96px**、下拉恒 **96px**、内容区 **62px**（装得下
+#:   「布林线」那 42px），全程不截断、不溢出。★ 那八档里**每一档**都是 96——
+#:   这正是"死像素"和比例的区别。
+_OVERLAY_SELECT_WIDTH = 96
 
 
 def market_controls(panel: MarketPanel) -> tuple[str, MarketPeriod]:
@@ -604,11 +618,37 @@ def market_overlay_row(panel: MarketPanel) -> tuple[str, DeltaGenerator]:
       ★ 别改成"先 build 再摆控件"：`market.build` 的 `overlay`
       参数正是这个下拉的值，而控件必须排在取数**之前**（"控件先于取数"这条
       在周期那边已经写死过一次，见 `app._market_page` 的 ★）。
+
+    ★ **外面那层带 key 的容器只是为了给 CSS 一个钩子**（2026-09-18 加的，
+      `keys.overlay_row_key`）：左格要钉在 `_OVERLAY_SELECT_WIDTH` 上，而
+      `st.columns` 的 `spec` **只收比例**——`[96, "stretch"]` 那种写法当场抛
+      `StreamlitInvalidParameterTypeError: Invalid 'spec' type… Provided type:
+      list`（"96 像素 + 剩下都给它"这件事它做不到），比例则会在窄窗口下把
+      「布林线」截成「布…」。所以：**比例只管兜底，像素由 CSS 钉**。
+      ★ 于是框里第三行的元素树**多了一层**：`Block`（这个容器）里面才是
+      那一行 `st.columns` 的两格——`tests/test_ui_app.py::
+      test_the_controls_are_stacked_in_the_eastmoney_order` 按这个结构读，
+      改这里要一起改（它那一条钉的就是"谁在哪一行"）。
     """
-    left, right = st.columns(_OVERLAY_ROW_WIDTHS)
-    with left:
-        overlay = market_overlay(panel)
+    with st.container(key=keys.overlay_row_key(panel.title)):
+        # ★ 比例只是**兜底**（CSS 没命中时的退路）：左格真正的宽由 `app._CSS`
+        #   钉死在 `_OVERLAY_SELECT_WIDTH`。右格 `stretch`——窗口宽窄只改变
+        #   读数那行的宽度，窄了它按 `flex-wrap` 多折一行。
+        left, right = st.columns(_OVERLAY_ROW_WIDTHS)
+        with left:
+            overlay = market_overlay(panel)
     return overlay, right
+
+
+#: 「叠线 + 读数」那一行左右两格的**比例**。
+#:
+#: ★ 它现在只是**兜底**：左格真实的宽是 `_OVERLAY_SELECT_WIDTH` 那个死像素
+#:   （`app._CSS` 里 `flex: 0 0 96px` 钉的）。留着它是因为"CSS 没命中"这种事
+#:   不会报错——那时退回这里，页面还是四级比例的旧样子（不至于乱）。
+#: ★ `(1, 3)` 是用户 2026-09-18 那一轮**回退**回来的值：`1:5` 在 1440px 下
+#:   只有 67px，把「布林线」截成了「布…」。**别再往小调**，理由见
+#:   `_OVERLAY_SELECT_WIDTH`（比例定不了这件事，定不了就是截断）。
+_OVERLAY_ROW_WIDTHS = (1, 3)
 
 
 def render_sidebar() -> str:

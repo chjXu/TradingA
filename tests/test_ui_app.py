@@ -42,6 +42,7 @@ from streamlit.proto.LabelVisibility_pb2 import LabelVisibility   # noqa: E402
 from streamlit.testing.v1 import AppTest   # noqa: E402
 
 import quant.ui.runner as runner            # noqa: E402
+from quant.ui import app                    # noqa: E402
 from quant.exceptions import NoDataError    # noqa: E402
 from quant.report.figures import (      # noqa: E402
     BOLL_COLORS,
@@ -907,6 +908,61 @@ class TestTheMarketPage:
             assert layout["margin"]["l"] <= 10, \
                 "刻度搬进图里了，左边还留着那条空白"
 
+    def test_the_overlay_row_pins_the_dropdown_to_a_fixed_width(self):
+        """★ 叠线那一行的**左格**钉在 `widgets._OVERLAY_SELECT_WIDTH` 上。
+
+        ★ 为什么要钉：这一格是"比例摆不下 → 换死像素"那次改动的落点
+          （用户 2026-09-18："我这个UI的分辨率是不是没有自适应"，先前的
+          `(1, 5)` 在 1440px 窗口下把「布林线」截成「布…」，而**截断不报错**）。
+        ★ 而它靠的是**两个字符串碰头**：`app._CSS` 拿
+          `st-key-<keys.MARKET_OVERLAY_ROW>` 这个类名找那一行。改 key 不改
+          CSS、或者改 CSS 的像素数不改 `_OVERLAY_SELECT_WIDTH`，这条样式就
+          **静默失效**——页面上只表现为"叠线那格又跟着窗口变宽变窄了"，
+          窄下去还是截断。所以这里把三段拼在一处断言。
+        """
+        rule = re.search(
+            r'\[class\*="st-key-([^"]+)"\][^{]*\{([^}]*)\}', app._CSS)
+        assert rule, "`app._CSS` 里那条给叠线那行钉宽度的规则没了"
+        # ★ 比的是**前缀**：真正的 key 是 `<前缀>_<区域名>`，而 CSS 那边
+        #   要的正是"四个区域都算"（`class*=` 是包含匹配，`_` 收尾把
+        #   `q_market_overlay_row` 和旧的那个 `q_market_overlay` 分开）。
+        assert rule.group(1).startswith(f"{keys.MARKET_OVERLAY_ROW}_"), (
+            f"样式表找的类名是 st-key-{rule.group(1)}，而 "
+            f"`keys.MARKET_OVERLAY_ROW` 是 {keys.MARKET_OVERLAY_ROW}"
+            f"——两边写岔了，这条样式就静默失效")
+        assert f"{widgets._OVERLAY_SELECT_WIDTH}px" in rule.group(2), (
+            f"CSS 里没有 {widgets._OVERLAY_SELECT_WIDTH}px：格子会和控件"
+            f"（`market_overlay` 的 `width=`）不是一个宽度")
+
+    def test_the_chart_height_follows_the_window(self, offline):
+        """★ 图高**跟着窗口高矮**走（2026-09-18），不是画死在图里。
+
+        ★ 为什么要钉：这件事**坏掉不报错**。`layout.height` 或
+          `st.plotly_chart(height=<整数>)` 随便哪一个回来，图就在大屏上
+          永远那么矮——页面看着完全正常，只是不再自适应。所以两头都要钉：
+          **图里**不许有 `height`（服务端不知道窗口多高，写进去就是死数），
+          **样式表**里那条规则必须用 `50vh` 算并且地板等于
+          `views._MARKET_CHART_HEIGHT`（那个常量只剩"地板"这一个身份，
+          两边写岔了就是"小窗口比原来还矮"或者"大窗口长不起来"）。
+        """
+        at = _app().run()
+        _nav_button(at, "行情").click().run()
+
+        for chart in at.get("plotly_chart"):
+            layout = json.loads(chart.proto.spec)["layout"]
+            assert "height" not in layout, \
+                "layout.height 是死像素——写上去这一页就不再跟着窗口高了"
+
+        rule = re.search(
+            r'\[data-testid="stMain"\]\s*\[data-testid="stPlotlyChart"\]\s*\{([^}]*)\}',
+            app._CSS)
+        assert rule, "`app._CSS` 里那条图高规则没了"
+        body = rule.group(1)
+        assert "50vh" in body, "图高要按视口高算（一屏两排），不能是死数"
+        assert f"clamp({views._MARKET_CHART_HEIGHT}px," in body, (
+            f"CSS 的地板和 `views._MARKET_CHART_HEIGHT`"
+            f"（{views._MARKET_CHART_HEIGHT}）对不上——两处要一起改")
+
     def test_the_controls_are_stacked_in_the_eastmoney_order(self, offline):
         """★ 框里三行，**顺序**就是东财那一页的顺序（用户 2026-09-18 点名"跟
         东财一样，将日周月年K线重新布局"）：
@@ -921,8 +977,15 @@ class TestTheMarketPage:
           `Block`——那个 Block 是③那一行的 `st.columns`，**两**格：左边装叠线
           那个下拉、右边装读数。读数不是控件（没有 key），所以右边那格按
           "里面有没有 `.q-lines`"认。
+        ★ ③ **外面还套着一层容器**（2026-09-18 起，`keys.overlay_row_key`）：
+          它的唯一用处是给 `app._CSS` 一个类名，好把那一行的**左格**钉在
+          96px 上（`st.columns` 的 spec 只收比例，比例在窄窗口下会把「布林线」
+          截成「布…」）。所以那两格是**递归**找出来的——多一层少一层都不该让
+          这条红，它钉的是"谁在哪一行、谁在哪一边"。★ 那层容器本身按
+          `controls[2].key` 认（它的节点类型是 `flex_container`，`keys_under`
+          只看**子节点**，量不到它自己）。
         ★ ①②**不是** `st.columns` 摆的（各占整行），所以框的直接子节点里
-          看不到 Column——③ 才有一个 Block。别按"有几个 Block"写。
+          看不到 Column——③ 底下才有一个。别按"有几个 Column"写。
         ★ 只看**前三个**子节点：框里还有图和说明（`plotly_chart` 在 `AppTest`
           里是 `UnknownElement`、说明是 `Caption`），它们排在控件后面——"控件
           在图上面"这件事就由这个顺序保证，不用另外断言。
@@ -937,6 +1000,15 @@ class TestTheMarketPage:
                 if key:
                     found.add(key)
                 found |= keys_under(child)
+            return found
+
+        def columns_under(node):
+            """`node` 底下**所有层**的列（同上，③外面那层容器要穿过去）。"""
+            found = []
+            for child in (getattr(node, "children", None) or {}).values():
+                if type(child).__name__ == "Column":
+                    found.append(child)
+                found += columns_under(child)
             return found
 
         def has_readout(node):
@@ -959,8 +1031,9 @@ class TestTheMarketPage:
             assert controls[1].key == keys.market_key(panel.title), \
                 "第二行该是选标的的下拉"
 
-            inner = [ch for ch in controls[2].children.values()
-                     if type(ch).__name__ == "Column"]
+            assert controls[2].key == keys.overlay_row_key(panel.title), \
+                "③外面那层容器不见了——`app._CSS` 就靠它的类名给左格钉 96px"
+            inner = columns_under(controls[2])
             assert len(inner) == 2, "第三行该是「叠线 + 读数」两格"
             assert keys.overlay_key(panel.title) in keys_under(inner[0]), \
                 "叠线在下拉那一行的左边那格"

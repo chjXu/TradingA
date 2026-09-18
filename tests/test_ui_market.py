@@ -124,11 +124,15 @@ class TestTheWindow:
 
 
 class TestThePeriods:
-    """「周期」那个下拉：日 / 周 / 月 / 年，以及每一档往回取多久。
+    """「周期」那一排标签：日K / 周K / 月K / 年K，以及每一档往回取多久。
 
-    ★ 页面上第一档是「日线」，所以默认那一档必须**恰好**是 `window()` 的
-      默认值——两处各写一个"日线"，改一处忘另一处就会出现"打开时是日线、
-      下拉里显示的是周线"。
+    ★ 页面上第一档是「日K」，所以默认那一档必须**恰好**是 `window()` 的
+      默认值——两处各写一个"日K"，改一处忘另一处就会出现"打开时是日K、
+      那一排里高亮的是周K"。
+    ★ 2026-09-18 标签从「日线 / 周线 / 月线 / 年线」改成「日K / 周K / 月K /
+      年K」（照东财），**它同时是 `session_state` 里的值**——所以这个文件里
+      那些 `period_of(...)` 的字面量也必须一起改，只改一处就是"按标签找不到
+      周期"，当场 `KeyError`。
     """
 
     def test_the_default_is_the_first_offered_period(self):
@@ -138,10 +142,10 @@ class TestThePeriods:
         assert market.DEFAULT_PERIOD is MARKET_PERIODS[0]
         assert market.window(AS_OF) == market.window(AS_OF, market.DEFAULT_PERIOD)
 
-    def test_the_four_periods_are_what_the_dropdown_shows(self):
+    def test_the_four_periods_are_what_the_tab_row_shows(self):
         from quant.ui.presets import MARKET_PERIODS
 
-        assert [p.label for p in MARKET_PERIODS] == ["日线", "周线", "月线", "年线"]
+        assert [p.label for p in MARKET_PERIODS] == ["日K", "周K", "月K", "年K"]
         assert [p.rule for p in MARKET_PERIODS] == [None, "W-FRI", "ME", "YE"]
 
     def test_the_day_period_is_not_a_no_op_resample(self):
@@ -259,7 +263,7 @@ class TestThePeriods:
         #: ★ 日线那份是 `1 年 ≈ 244 根` 折算来的，三个都是粗略值——这条断言要的
         #:   是"量级一致"，不是精确根数。
         per_three_months = {None: 61, "W-FRI": 13, "ME": 3}
-        day_months = market.period_of("日线").view_months
+        day_months = market.period_of("日K").view_months
 
         for period in MARKET_PERIODS:
             if period.rule == "YE":
@@ -283,7 +287,7 @@ class TestTheResampling:
              "volume": [100.0, 200.0, 300.0]},
             index=pd.bdate_range("2026-09-14", periods=3),      # 周一到周三
         )
-        bars = market.resample(frame, market.period_of("周线"))
+        bars = market.resample(frame, market.period_of("周K"))
         assert len(bars) == 1
         bar = bars.iloc[0]
         assert (bar["open"], bar["high"], bar["low"], bar["close"]) == \
@@ -308,7 +312,7 @@ class TestTheResampling:
              "volume": [100.0, 200.0, 300.0, 400.0]},
             index=index,
         )
-        bars = market.resample(frame, market.period_of("周线"))
+        bars = market.resample(frame, market.period_of("周K"))
         assert len(bars) == 2, "休市那一周不该变成一根蜡烛"
         assert bars["close"].notna().all()
 
@@ -321,7 +325,7 @@ class TestTheResampling:
         的蜡烛，横轴也白白多出一截。
         """
         frame = _frame(n=3, start="2026-09-14")          # 周一到周三
-        bars = market.resample(frame, market.period_of("周线"))
+        bars = market.resample(frame, market.period_of("周K"))
         assert bars.index[0] == pd.Timestamp(frame.index[-1]) == pd.Timestamp("2026-09-16")
         # 而 pandas 自己给的标签是那一周的周五，落在数据**后面**。
         assert bars.index[0] != pd.Timestamp("2026-09-18")
@@ -332,15 +336,15 @@ class TestTheResampling:
         剔掉它 = 图上看不到今天，那比"最后一根的量看着小"糟得多。
         """
         frame = _frame(n=3, start="2026-09-14")
-        bars = market.resample(frame, market.period_of("年线"))
+        bars = market.resample(frame, market.period_of("年K"))
         assert len(bars) == 1
         assert bars["close"].iloc[-1] == frame["close"].iloc[-1]
 
     def test_a_weekly_bar_never_holds_more_than_its_own_week(self):
         """一周一根：五周的行情合出来就是五根，不是一根。"""
         frame = _frame(n=25, start="2026-07-06")         # 五个完整自然周
-        assert len(market.resample(frame, market.period_of("周线"))) == 5
-        assert len(market.resample(frame, market.period_of("月线"))) == 2
+        assert len(market.resample(frame, market.period_of("周K"))) == 5
+        assert len(market.resample(frame, market.period_of("月K"))) == 2
 
 
 class TestTheDefaultView:
@@ -369,8 +373,8 @@ class TestTheDefaultView:
         # ★ 这个 frame 得**比周线那一档（15 个月）还长**，否则起点一路夹到
         #   第一根上，三种周期算出来是同一段——那样这条断言什么都测不出来。
         frame = _frame(n=400, start="2024-01-02")
-        week = market.view_window(frame, market.period_of("周线"))
-        year = market.view_window(frame, market.period_of("年线"))
+        week = market.view_window(frame, market.period_of("周K"))
+        year = market.view_window(frame, market.period_of("年K"))
 
         # 周线一屏是 15 个月，比日线那 3 个月**更早**开始——起点是往前推的，
         # 不是往后挪的（写反了在图上看着是"周线只显示最近三个月"）。
@@ -597,7 +601,7 @@ class TestTheQuoteFollowsThePeriod:
         这正是页面上**不能写"今日"**的原因：那句话在日线上对、在周线上是假的，
         而两种写法在屏幕上长得一模一样。
         """
-        weekly = market.resample(_bars(self.DAILY), market.period_of("周线"))
+        weekly = market.resample(_bars(self.DAILY), market.period_of("周K"))
         assert len(weekly) == 2
         quote = market.last_quote(weekly)
         assert quote.open == 11.4               # 本周（第二周）的开盘
@@ -645,7 +649,7 @@ class TestTheMaReadout:
         才能解释的数——而它看着完全正常。
         """
         daily = _frame(n=30, start="2026-01-05")          # 6 周
-        weekly = market.resample(daily, market.period_of("周线"))
+        weekly = market.resample(daily, market.period_of("周K"))
         assert len(weekly) >= 5, "周线得够 MA5 用，否则这条测的是「—」"
         weekly_ma5 = market._price(weekly["close"].iloc[-5:].mean())
         assert _texts(market.ma_readout(weekly))[5] == weekly_ma5
@@ -839,7 +843,7 @@ class TestTheBollinger:
         样子窄一大截——而它看着完全正常。
         """
         daily = _frame(n=60, start="2026-01-05")          # 12 周
-        weekly = market.resample(daily, market.period_of("周线"))
+        weekly = market.resample(daily, market.period_of("周K"))
         assert len(weekly) < market.BOLL_WINDOW, "这帧周线得短到算不出中轨"
         assert market.boll_readout(weekly)[1].text == "—"
         assert market.boll_readout(daily)[1].text != "—"
@@ -976,7 +980,7 @@ class TestTheVolumeMa:
         量和价的窗口数的是同一件事（**根数**），所以周线上的量均线是"几周"。
         """
         frame = _vol_bars([1e8] * 10)
-        weekly = market.resample(frame, market.period_of("周线"))
+        weekly = market.resample(frame, market.period_of("周K"))
         assert len(weekly) < len(frame)
         for point in market.volume_ma_readout(weekly):
             assert point.text == "—", "这帧周线不够 5 根，读出来该是「—」"
@@ -1046,7 +1050,7 @@ class TestTheShortNote:
           只有那句结论不对。
         """
         frame = _frame(n=30, start="2026-09-16")
-        for label in ("周线", "月线", "年线"):
+        for label in ("周K", "月K", "年K"):
             view = market.build(
                 _FakeSource({"sh000001": frame}), _panel("国内指数"), "sh000001",
                 pd.Timestamp("2026-09-16"), pd.Timestamp("2026-10-30"),

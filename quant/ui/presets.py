@@ -147,6 +147,11 @@ class MarketPeriod(NamedTuple):
 
     #: 界面上的中文，同时也是写进 `session_state[keys.MARKET_PERIOD]` 的值
     #: （和 `MODES` / `NAV_SECTIONS` 同一条规矩：改文案等于改状态键里存的东西）。
+    #: ★ 2026-09-18 从「日线 / 周线 / 月线 / 年线」改成「**日K / 周K / 月K / 年K**」
+    #:   ——东财那一排标签就是这么写的（用户点名）。改的是**显示**，但因为它同时
+    #:   是状态键里的值，`tests/test_ui_*.py` 里那些 `period_of("周线")` 也得跟着
+    #:   改成 `period_of("周K")`。★ 它**只**出现在那一排标签上（`widgets.market_period`），
+    #:   不进任何整句文案——所以不必为它另立一个"显示名"字段，一处就是一处。
     label: str
     #: pandas 重采样规则。`None` = 就是日线，原样画。
     rule: str | None
@@ -165,7 +170,12 @@ class MarketPeriod(NamedTuple):
     view_months: int
 
 
-#: 行情页「周期」的四个选项。★ **顺序就是下拉的顺序**，日线在最前面（默认）。
+#: 行情页「周期」的四个选项。★ **顺序就是那一排标签的顺序**，日K 在最前面（默认）。
+#:
+#: ★ 2026-09-18 从「日线 / 周线 / 月线 / 年线」改成「**日K / 周K / 月K / 年K**」，
+#:   照东财那一排标签（用户点名）。★ 四个字是**整格宽**的一排标签栏里印的
+#:   （`widgets.market_period` + `app._CSS` 里那几条 `stRadioOption` 规则），
+#:   不是以前那种挤在角落的横排 radio——短名字在这一排里也更像标签。
 #:
 #: ★ `lookback_years` 是按**根数**定的，不是按通道上限定的：四种周期都想要
 #:   "默认视野约 60 根 + **最长那根均线**的预热"，折成日线就是 1 / 5 / 11 / 20 年。
@@ -183,15 +193,15 @@ class MarketPeriod(NamedTuple):
 #:   上市晚"从 frame 上分不出来，和浏览页那条「数据缺口（成因未知）」同一个
 #:   道理）。实测：上证指数取 20 年拿到 4861 根，道琼斯取 3 年只剩 641 根。
 MARKET_PERIODS: tuple[MarketPeriod, ...] = (
-    MarketPeriod("日线", None, 1, 3),
-    MarketPeriod("周线", "W-FRI", 5, 15),
-    MarketPeriod("月线", "ME", 11, 63),
-    MarketPeriod("年线", "YE", 20, 240),
+    MarketPeriod("日K", None, 1, 3),
+    MarketPeriod("周K", "W-FRI", 5, 15),
+    MarketPeriod("月K", "ME", 11, 63),
+    MarketPeriod("年K", "YE", 20, 240),
 )
 
 #: 默认选哪个周期。★ 是 `MARKET_PERIODS` 里的 `label`，不是下标——下标会在
 #: 增删档位时静默指到别的档上。
-MARKET_PERIOD_DEFAULT = "日线"
+MARKET_PERIOD_DEFAULT = "日K"
 
 #: K 线那一格**叠什么**：均线 或 布林线。**选项值就是这两个中文字**——和
 #: `MODES` / `MARKET_PERIODS` 同一条规矩：它们会被写进 `session_state`

@@ -20,9 +20,12 @@ Streamlit 会复用 `session_state` 里那个 1.0——而 DIV 不归一化，
 from __future__ import annotations
 
 import datetime as _dt
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 import streamlit as st
+
+if TYPE_CHECKING:  # ★ 只给类型用：`from __future__ import annotations` 让注解不求值，
+    from streamlit.delta_generator import DeltaGenerator  # 运行时不必 import 它
 
 from . import keys, market, runner, sweep
 from .presets import (
@@ -445,26 +448,33 @@ def market_select(panel: MarketPanel) -> str:
 
 
 def market_period(panel: MarketPanel) -> MarketPeriod:
-    """某个行情区域框里的「周期」（日线 / 周线 / 月线 / 年线）。返回**周期对象**。
+    """某个行情区域框里的「周期」：**整格宽的一排标签栏**（日K / 周K / 月K / 年K）。
 
-    ★ **每格一个，就在那个框里面**——和上面那个"看哪只标的"的下拉并排。
-      这是用户明确要的位置（"放在每个子框当中"）：周期是"这张图"的属性，
-      和"这张图画的是哪只标的"是同一层的东西，摆在页头会让人以为它只作用于
-      某一张图。
+    ★ **每格一个，就在那个框里面、在最上面**——用户明确要的位置（"放在每个
+      子框当中"）：周期是"这张图"的属性，摆在页头会让人以为它只作用于某一张图。
 
-    ★ 用 `st.radio(horizontal=True)` 而不是下拉：四个选项都短，一行横排就是
-      券商 app 里那排「日K / 周K / 月K / 年K」，点一下就换，不用先展开再选。
+    ★ **2026-09-18 重新布局成东财那一排**：整格宽、四格等分、选中的那个**蓝字
+      + 蓝下划线**（东财的 `分时 五日 日K 周K 月K 更多▾` 就是这一排，用户点名
+      "跟东财一样"）。★ 它原来和别人挤在同一行的 2/7 里，四个选项**当场折成
+      两行**（实测：`日线 周线` / `月线 年线`）——所以那次改的不是好看，是它
+      本来就摆不下。
 
-    ★ 标签**收起来**（`collapsed`）：框里紧挨着旁边那两个控件（标的 / 叠线），
-      三个都摊开标签就是六行控件挤一格。删掉 label 也不行——那样读屏软件念不出
+    ★ 控件本身还是 `st.radio(horizontal=True)`——"标签栏"那个样子是
+      `app._CSS` 里几条 `stRadioOption` 规则画出来的（选中态在 DOM 上就是
+      `data-selected="true"`，圆点是个空 `div`，两条都按实测的 DOM 写）。
+      ★ **别为了这个换控件**：`radio` 是 `session_state` + `AppTest` 都认的那一个，
+      换成自己拼的 HTML 按钮就等于把"选中了哪个"从 streamlit 手里拿走。
+
+    ★ 标签**收起来**（`collapsed`）：这一排自己在最上面一格，但它上下都是控件，
+      再摊开一行「周期」只是多占一行。删掉 label 也不行——那样读屏软件念不出
       来这个控件是干什么的。
 
-    ★ `session_state` 里存的是**标签**（"周线"），和 `MODES` / `NAV_SECTIONS`
+    ★ `session_state` 里存的是**标签**（"周K"），和 `MODES` / `NAV_SECTIONS`
       同一条规矩——所以返回给调用方的是**周期对象**，翻译只在这一处做：
       `market` 拿到的是能直接用的东西（`window` / `resample` / `view_window`
       都要它），不必各自再解析一遍中文。
 
-    ★ key 含**区域名**（`keys.period_key`），和上面那个下拉同一条规矩：四个是
+    ★ key 含**区域名**（`keys.period_key`），和下面那个标的下拉同一条规矩：四个是
       同轮渲染的四个控件，共用一个 key 会白屏；而含名字不含下标，是因为区域
       可增删，下标一挪位选择会静默跑到别的那一格头上。
     """
@@ -488,28 +498,30 @@ def market_overlay(panel: MarketPanel) -> str:
 
     ★ **它是下拉，不是 `market_period` 那种横排 radio**（用户 2026-09-18 第二次
       点名）：东财那一格本来就是「均线 ▾」一个按钮，点开再选——**照它的样子**。
-      和旁边那排「日线 周线 月线 年线」形状不同是**故意的**，别"统一"成一种：
+      和上面那排「日K 周K 月K 年K」形状不同是**故意的**，别"统一"成一种：
       周期四个选项要一眼看全（券商 app 那排 K 线按钮），叠线两个选项、选完
       只需要看见**选中的那一个**。
 
-    ★ 标签**收起来**（`collapsed`）：框里紧挨着另外两个控件，三个都摊开标签就是
-      六行控件挤一格。收起来只是**不显示**，label 不能删——删了读屏软件念不出
-      这个控件是干什么的（同 `market_period`）。
+    ★ 标签**收起来**（`collapsed`）：它右边紧挨着一行读数，摊开标签就是多占一行。
+      收起来只是**不显示**，label 不能删——删了读屏软件念不出这个控件是干什么的
+      （同 `market_period`）。
 
     ★ `session_state` 里存的就是**界面上那个中文标签**（"均线" / "布林线"）。
 
     ★ key 含**区域名**（`keys.overlay_key`）：四格是同轮渲染的四个控件，
       共用一个 key 直接白屏。
 
-    ★ 它的位置**紧挨着「周期」**：两个都是"这张图怎么画"，标的那个是"画的是谁"
-      ——同一层的东西排一行（见 `market_controls`）。
+    ★ 它的位置**在这一格控件的第三行、那行读数左边**（`market_overlay_row`）：
+      东财那一页也是「均线 ▾」打头、后面跟着每条线的数值，而且这么排之后
+      "换了叠线"和"读数跟着换"这两件事**贴在一起**——它们是同一次选择的两面
+      （图和读数必须看同一个 `view.overlay`，见 `views.render_market_readout`）。
     """
     return st.selectbox(
         "叠线", list(OVERLAYS),
         index=list(OVERLAYS).index(OVERLAY_DEFAULT),
         key=keys.overlay_key(panel.title),
         label_visibility="collapsed",
-        # ★ 宽度取这一格给它的宽度（`_MARKET_CONTROL_WIDTHS`），不撑满整行。
+        # ★ 宽度取这一格给它的宽度（`_OVERLAY_ROW_WIDTHS` 的左边那格），不撑满整行。
         #   ★ 别想着写 `width="content"` 让它贴着字——本机这版 streamlit 的
         #   `selectbox` **不收** `content`（只有 `stretch` 或一个整数像素），
         #   传了当场 `StreamlitInvalidWidthError`，四格全白。整数像素也别写：
@@ -519,40 +531,71 @@ def market_overlay(panel: MarketPanel) -> str:
     )
 
 
-#: 「看哪只」「周期」「均线/布林线」那一行三格的宽度比。★ 唯一一个需要**实机
-#: 看一眼**的数：3:2:2 是照着标签长度估的（`sh513880 · 日经225ETF华安` 最长，
-#: 「日线 周线 月线 年线」四格比「均线 ▾」长），太挤就把「叠线」退回第二行
-#: （或者三个都退回上下三行），别的都不用动。
-#: ★ 现在是**三个**控件挤一格，比两个那会儿更容易挤：真挤到不行时，`radio` 是
-#: `flex-wrap` 的，它会自己折行——那是**后果**，不是许可，折了就该像上面说的
-#: 那样把行拆开。★ 2026-09-18 叠线从 radio 改成下拉之后，三格里只有中间那排
-#: K 线按钮还会折行（下拉不折，它按这个比例把自己撑满）。
-_MARKET_CONTROL_WIDTHS = (3, 2, 2)
+#: 「均线 ▾」和它右边那行读数（`.q-lines`）的宽度比。
+#:
+#: ★ 唯一一个需要**实机看一眼**的数。1:3 是照着两边各自的内容估的：左边只有
+#:   一个「均线 ▾」按钮，右边是五格（MA5…MA60）或三格（布林线）。
+#:   ★ 别把左边再收窄：下拉里要放得下「布林线」三个汉字，宽度是**跟着主题字号
+#:   走**的，钉太死就是窄一点截成「布…」，而**截断不报错**。
+#:   ★ 右边窄了不报错，只是 `.q-lines` 按 `flex-wrap` **多折一行**——那是这一页
+#:   本来就认下来的行为（五格在窄框里自动折），不是坏了。真嫌挤就先动左边这个
+#:   比例，然后**实机看一眼**再定。
+_OVERLAY_ROW_WIDTHS = (1, 3)
 
 
-def market_controls(panel: MarketPanel) -> tuple[str, MarketPeriod, str]:
-    """一个区域框里那行控件：**「看哪只」+「周期」+「均线 / 布林线」**，并排一行。
+def market_controls(panel: MarketPanel) -> tuple[str, MarketPeriod]:
+    """一个区域框里**最上面那两行**：先整行的一排周期标签，再整行的选标的下拉。
 
-    ★ 排一行是**对标券商 app** 的（标的、周期、叠什么都在同一行），顺带省下
-      两行——图上方那几行读数正是由它抵消的，一格的高度没有变高。四格并排时
-      "高度不变"是有意义的：第二排要能在同一屏里。
+    ★ 2026-09-18 重新布局成东财那样（用户点名"跟东财一样，将日周月年K线重新
+      布局"），**从"三个控件挤一行"改成两行各占整格**：
 
-    ★ 三个控件各自还是独立函数（`market_select` / `market_period` /
-      `market_overlay`），这里只负责摆位置。它们的 `key` 都含区域名
+          日K   周K   月K   年K          ← 整行标签栏（`market_period`）
+          [sh000001 · 上证指数      ▾]   ← 整行（`market_select`）
+
+      ★ 原来那版是 `st.columns((3, 2, 2))` 里塞三个控件，周期只有 2/7 宽，四个
+      标签**当场折成两行**（实测 `日线 周线` / `月线 年线`）——所以那次不是
+      "换个好看的排法"，是它本来就摆不下。整行之后四格等分，谁都不折。
+
+    ★ 代价认下来了：一格**多出一行**（两行控件变三行，第三行见
+      `market_overlay_row`）。这正是以前三个挤一行要省的东西——现在用东财的
+      排法换掉了，别拿"高度"当理由改回去。
+
+    ★ 三件事仍然是三处独立的摆位，各自还是独立函数（`market_select` /
+      `market_period` / `market_overlay`）。它们的 `key` 都含区域名
       （`keys.market_key` / `keys.period_key` / `keys.overlay_key`），
-      并排不改变这一点。
+      分成几行都不改变这一点。
 
-    ★ 返回 `(代码, 周期对象, 叠线的标签)`，和分开调那三个函数拿到的是同一样
-      东西——`app._market_page` 因此只换一行调用，取数与窗口那一段一个字都不用动。
+    ★ 返回 `(代码, 周期对象)`——叠线不在里面：它和那行读数是**同一行**
+      （`market_overlay_row`），而读数要拿到 `PanelView` 才画得出来，
+      那个值要在 `market.build` **之后**才有。
     """
-    left, middle, right = st.columns(_MARKET_CONTROL_WIDTHS)
+    period = market_period(panel)
+    code = market_select(panel)
+    return code, period
+
+
+def market_overlay_row(panel: MarketPanel) -> tuple[str, DeltaGenerator]:
+    """框里**第三行**：左边「均线 ▾」，右边是那行读数要写进去的**槽位**。
+
+    ★ 返回那个空列（`DeltaGenerator`）而不是自己画读数，是因为读数的内容是
+      `views.render_market_readout(view)`，而 `view` 只有在 `market.build`
+      之后才存在——那时这一行早就摆好了。`app._market_page` 于是：
+
+          overlay, slot = widgets.market_overlay_row(panel)
+          view = market.build(..., overlay=overlay)
+          with slot:
+              views.render_market_readout(view)
+
+      ★ **槽位是能后填的**：streamlit 的列是"位置"不是"时间"，`with slot:`
+      写在后面，元素照样落进那一列的格子里，不会跑到页面底下。
+      ★ 别改成"先 build 再摆控件"：`market.build` 的 `overlay`
+      参数正是这个下拉的值，而控件必须排在取数**之前**（"控件先于取数"这条
+      在周期那边已经写死过一次，见 `app._market_page` 的 ★）。
+    """
+    left, right = st.columns(_OVERLAY_ROW_WIDTHS)
     with left:
-        code = market_select(panel)
-    with middle:
-        period = market_period(panel)
-    with right:
         overlay = market_overlay(panel)
-    return code, period, overlay
+    return overlay, right
 
 
 def render_sidebar() -> str:

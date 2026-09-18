@@ -691,13 +691,13 @@ class TestTheMarketPage:
         seen = len(offline.windows)
         panel = next(p for p in MARKET_PANELS if p.title == "美股指数")
         box = next(r for r in at.radio if r.key == keys.period_key(panel.title))
-        box.set_value("周线").run()
+        box.set_value("周K").run()
 
         asked = [(code, start, end) for code, start, end in offline.windows[seen:]]
         assert asked, "换了周期之后一次数都没取——窗口算在控件前面了？"
         # 美股那一格问 5 年，另外三格还是 1 年。
         us = next(c for c in before if c.startswith("us"))
-        weekly, daily = market.period_of("周线"), market.period_of("日线")
+        weekly, daily = market.period_of("周K"), market.period_of("日K")
         assert {c for c, _, _ in asked} == set(before), "四格都该还在取数"
         for code, start, end in asked:
             period = weekly if code == us else daily
@@ -727,7 +727,7 @@ class TestTheMarketPage:
         daily_bars, daily_ma = bars_and_ma(0)
 
         box = next(r for r in at.radio if r.key.startswith(keys.MARKET_PERIOD + "_"))
-        box.set_value("周线").run()
+        box.set_value("周K").run()
 
         weekly_bars, weekly_ma = bars_and_ma(0)
         assert weekly_bars < daily_bars, "换成周线之后蜡烛没有变少"
@@ -907,14 +907,25 @@ class TestTheMarketPage:
             assert layout["margin"]["l"] <= 10, \
                 "刻度搬进图里了，左边还留着那条空白"
 
-    def test_the_three_controls_share_one_row(self, offline):
-        """★ 「看哪只」+「周期」+「均线 / 布林线」**并排一行**（`widgets.market_controls`）。
+    def test_the_controls_are_stacked_in_the_eastmoney_order(self, offline):
+        """★ 框里三行，**顺序**就是东财那一页的顺序（用户 2026-09-18 点名"跟
+        东财一样，将日周月年K线重新布局"）：
 
-        三个都是"这张图"的属性（画的是谁、多长一根、叠什么），券商 app 也是
-        排一行。省下来那两行正好抵消图上方那行读数——所以这条测试的另一半是
-        "一格没有变高"。
+            ①整行的一排周期标签（日K / 周K / 月K / 年K）
+            ②整行的选标的下拉
+            ③「均线 ▾」+ 它右边那行读数
 
-        ★ 读元素树：框里那个 `Block` 下恰好三列，从左到右是下拉 / 周期 / 叠线。
+        ★ 这条钉的正是**顺序和"谁在里面"**：周期挪到下拉下面、或者叠线又跑回
+          第二行，图上看着都"还是个能用的页面"，只有这里会红。
+        ★ 读元素树：框里依次是 `Radio`（周期）、`Selectbox`（标的）、一个
+          `Block`——那个 Block 是③那一行的 `st.columns`，**两**格：左边装叠线
+          那个下拉、右边装读数。读数不是控件（没有 key），所以右边那格按
+          "里面有没有 `.q-lines`"认。
+        ★ ①②**不是** `st.columns` 摆的（各占整行），所以框的直接子节点里
+          看不到 Column——③ 才有一个 Block。别按"有几个 Block"写。
+        ★ 只看**前三个**子节点：框里还有图和说明（`plotly_chart` 在 `AppTest`
+          里是 `UnknownElement`、说明是 `Caption`），它们排在控件后面——"控件
+          在图上面"这件事就由这个顺序保证，不用另外断言。
         """
         at = _app().run()
         _nav_button(at, "行情").click().run()
@@ -928,19 +939,33 @@ class TestTheMarketPage:
                 found |= keys_under(child)
             return found
 
+        def has_readout(node):
+            for child in (getattr(node, "children", None) or {}).values():
+                if 'class="q-lines"' in str(getattr(child, "value", "")):
+                    return True
+                if has_readout(child):
+                    return True
+            return False
+
         boxes = [c for c in at.get("column") if c.proto.show_border]
         assert len(boxes) == len(MARKET_PANELS)
         for box, panel in zip(boxes, MARKET_PANELS):
-            blocks = [ch for ch in box.children.values()
-                      if type(ch).__name__ == "Block"]
-            assert len(blocks) == 1, "这行控件该是**一个** Block（一次 st.columns）"
-            inner = [ch for ch in blocks[0].children.values()
+            controls = list(box.children.values())[:3]
+            kinds = [type(ch).__name__ for ch in controls]
+            assert kinds == ["Radio", "Selectbox", "Block"], \
+                f"「{panel.title}」框里的控件不是那三行：{kinds}"
+            assert controls[0].key == keys.period_key(panel.title), \
+                "第一行该是周期那一排标签"
+            assert controls[1].key == keys.market_key(panel.title), \
+                "第二行该是选标的的下拉"
+
+            inner = [ch for ch in controls[2].children.values()
                      if type(ch).__name__ == "Column"]
-            assert len(inner) == 3, "该是并排的三格"
-            holders = [keys_under(col) for col in inner]
-            assert keys.market_key(panel.title) in holders[0], "下拉在左边那格"
-            assert keys.period_key(panel.title) in holders[1], "周期在中间那格"
-            assert keys.overlay_key(panel.title) in holders[2], "叠线在右边那格"
+            assert len(inner) == 2, "第三行该是「叠线 + 读数」两格"
+            assert keys.overlay_key(panel.title) in keys_under(inner[0]), \
+                "叠线在下拉那一行的左边那格"
+            assert has_readout(inner[1]), "读数该在叠线右边那格"
+            assert not has_readout(inner[0]), "读数不该和叠线挤在同一格里"
 
     def test_every_panel_has_its_own_selectbox(self, offline):
         """★ 四格各一个**选标的**的下拉。
@@ -998,10 +1023,10 @@ class TestTheMarketPage:
                     if type(child).__name__ == "Markdown"
                     and str(child.value).startswith("#### ")]
 
-        # ★ 不带边框的列**远不止四列**：每个框里那行控件还是几个无边框列
-        #   （`widgets.market_controls` 的 `st.columns`，3 个 × 4 个框 = 十二列）。
-        #   所以这里数的是**带标题的那些列**——"所有无边框列都恰好一个标题"
-        #   这句话本来就不成立，也从来不是这条测试想说的东西。
+        # ★ 不带边框的列**远不止四列**：每个框里还有一行「叠线 + 读数」也是
+        #   无边框列（`widgets.market_overlay_row` 的 `st.columns`，2 个 × 4 个
+        #   框 = 八列）。所以这里数的是**带标题的那些列**——"所有无边框列都恰好
+        #   一个标题"这句话本来就不成立，也从来不是这条测试想说的东西。
         titled = [c for c in tops if headings(c)]
         assert len(titled) == len(MARKET_PANELS), "每个框上方恰好一个标题列"
         assert [len(headings(c)) for c in titled] == [1] * 4

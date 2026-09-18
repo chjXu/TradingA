@@ -203,6 +203,77 @@ _CSS = """
     margin: 0.1rem 0 0.25rem 0.1rem;
     font-size: 0.78rem; margin-top: -0.15rem; row-gap: 0.3rem;
   }
+
+  /* 行情页每格最上面那一排周期标签（`widgets.market_period`）——**整格宽
+     的一排标签栏**，选中的那个蓝字 + 蓝下划线，照东财 `分时 五日 日K 周K
+     月K 更多▾` 那一排。
+     ★ 控件本身还是 `st.radio(horizontal=True)`，下面这几条**只改它长什么样**：
+       "哪个被选中"始终是 streamlit 的事（`session_state` / `AppTest` 都认它）。
+       换成自己拼的 HTML 按钮就等于把这件事从 streamlit 手里拿走。
+     ★ 选择器按**实测的 DOM** 写（2026-09-18 用 playwright 在真页面上 dump 的）：
+       `stRadioGroup`（`role=radiogroup`）里是四个 `stRadioOption`（`<label>`），
+       选中的那个带 **`data-selected="true"`**——所以不用 `:has()` 也能选中它；
+       每个 label 里是一段视觉隐藏的 `<span>`（装 `<input type=radio>`）加几个
+       包装 div，文字在 `div[data-testid="stMarkdownContainer"] > p` 里。
+       ★ **圆点是两层**，别只藏一层：外面那层是 `16×16`、`border-radius: 50%`、
+       带底色的 div（选中的是蓝的、没选的是 `rgba(31,39,51,.2)`），里面那层才是
+       那个**空** div。只藏里面那层的话，外面那圈**原样还在**——实测就是四个
+       实心圆点排在标签栏里，而它看着还挺正常。所以两层一起藏：空 div 用
+       `:empty`，它的外壳用 `:has(> div:empty)` 认（那是唯一一个"以空 div 为
+       直接子元素"的 div）。
+       ★ 拿不准就**重新 dump 一次**，别照猜的写——这类规则失效时**不报错**，
+       只是看着"没那么像东财了"。
+     ★ `stRadioGroup` 出厂是 `gap: 16px` + 挤在左边（实测 240px 宽），要
+       `gap: 0` 才能在整格里四格等分。而**光给 `stRadioGroup` 写 `width: 100%`
+       不够**：它上面两层（`stRadio` / `stElementContainer`）是 `fit-content`，
+       百分比是相对它们算的——实测那样写出来还是 230px 挤在左边。
+       所以必须把这两层一起撑开，而 `stElementContainer` 是**每个元素**都有的
+       容器（图、表、markdown 全是它），不能全局改宽度——用 `:has()` **只挑
+       里面装了 radio 的那些**。
+     ★ 这是这段样式里唯一一处 `:has()`。它只管"撑多宽"，不是用来选选中态的
+       （那个有 `data-selected`，见上）；真遇到不认 `:has()` 的浏览器，表现是
+       **这一排没铺满、缩在左边**，一眼看得见，不会静默画错。
+     ★ label 出厂是 `display: block`，靠里面那层包装 div 排版；这里改成
+       `display: flex` + `justify-content: center`，圆点隐藏之后文字就居中。
+       ★ 下划线用 `border-bottom` + `margin-bottom: -1px` 压在标签栏那条底线上，
+       不然选中态会多出一条悬空的线。
+     ★ **作用域是 `stMain`**（主区）：现在主区里**只有**周期是 radio（一级导航
+       是按钮、叠线是下拉）。哪天主区多了别的 radio，它也会变成这个样子——
+       那时该做的是给这一排加一个稳定的包裹标记，**不是**放宽/收紧这几条规则。
+     ★ 那个蓝 `#2f6fdd` 就是 `.streamlit/config.toml` 里的 `primaryColor`，
+       在这里**是第三处**抄它（另两处：上面 h3 那条左侧色条、侧栏标题的图标）。
+       知道会不同步，仍然这么写：选中态那个蓝**必须**和主题同一个蓝，
+       而这三处都是"骨架"这一侧的东西。★ 真去改主题色的话，这三处要一起看。 */
+  [data-testid="stMain"] [data-testid="stRadio"],
+  [data-testid="stMain"] [data-testid="stElementContainer"]:has([data-testid="stRadio"]) {
+    width: 100%;
+  }
+  [data-testid="stMain"] [data-testid="stRadioGroup"] {
+    width: 100%; gap: 0;
+    border-bottom: 1px solid #e3e8ef;
+  }
+  [data-testid="stMain"] [data-testid="stRadioOption"] {
+    flex: 1 1 0;
+    display: flex; align-items: center; justify-content: center;
+    padding: 0.1rem 0.4rem 0.28rem 0.4rem;
+    margin-bottom: -1px;
+    border-bottom: 2px solid transparent;
+  }
+  /* 圆点：两层一起藏（空 div + 它的外壳），标签栏里不要它——选中态由颜色和
+     下划线说。只藏一层的话另一层还看得见，见上面那段 ★。 */
+  [data-testid="stMain"] [data-testid="stRadioOption"] div:empty,
+  [data-testid="stMain"] [data-testid="stRadioOption"] div:has(> div:empty) {
+    display: none;
+  }
+  [data-testid="stMain"] [data-testid="stRadioOption"] [data-testid="stMarkdownContainer"] p {
+    margin: 0; font-size: 0.82rem; color: #5b6673;
+  }
+  [data-testid="stMain"] [data-testid="stRadioOption"][data-selected="true"] {
+    border-bottom-color: #2f6fdd;
+  }
+  [data-testid="stMain"] [data-testid="stRadioOption"][data-selected="true"] [data-testid="stMarkdownContainer"] p {
+    color: #2f6fdd; font-weight: 600;
+  }
 </style>
 """.replace("__APP_ICON__", _APP_ICON)
 
@@ -256,7 +327,7 @@ _MARKET_COLUMNS = 2
 
 
 def _market_page() -> None:
-    """行情：四个区域各一张 K 线，每格**两个**控件（看哪只标的 + 什么周期）。
+    """行情：四个区域各一张 K 线，每格**三个**控件（周期 / 看哪只标的 / 叠什么）。
 
     ★ 取数走 `runner.real_cache()`——和回测、浏览**同一条路**：同一份落盘
     缓存、同一套通道回退（腾讯 → 腾讯美股 → 新浪）。在这一页另开一条取数
@@ -302,20 +373,32 @@ def _market_page() -> None:
 
         for panel, column in zip(row, st.columns(len(row), border=True)):
             with column:
-                # ★ 三个控件并排一行（`widgets.market_controls`）：标的、
-                #   周期、叠均线还是布林线——后两个是同一层的东西（"这张图
-                #   怎么画"），券商 app 也是排一行。省下来的那几行正好抵消
-                #   图上方那行读数。
-                code, period, overlay = widgets.market_controls(panel)
-                # ★ 周期控件**先渲染、先取值**，再算窗口——顺序反了就是"换了周期
+                # ★ 框里三行，就按这个顺序（照东财那一页排的，用户 2026-09-18
+                #   点名"跟东财一样，将日周月年K线重新布局"）：
+                #     ①整行的一排周期标签（日K / 周K / 月K / 年K）
+                #     ②整行的选标的下拉
+                #     ③「均线 ▾」+ 它右边那行读数
+                #   ①②由 `widgets.market_controls` 摆，③由
+                #   `widgets.market_overlay_row` 摆（它把右边那格**交出来**，
+                #   因为读数要等 `market.build` 之后才画得出来）。
+                code, period = widgets.market_controls(panel)
+                overlay, readout_slot = widgets.market_overlay_row(panel)
+                # ★ 控件**先渲染、先取值**，再算窗口——顺序反了就是"换了周期
                 #   要等下一轮才生效"（和一级导航那条 `st.rerun()` 是同一类坑，
                 #   只是这里靠顺序就够了：窗口是在本轮之后才算的）。
                 #   ★ 每格**各取各的窗口**：周期是每格自己的，取多长自然也是
                 #   （`period.lookback_years`）——所以窗口不能提到循环外面算。
                 start, end = market.window(as_of, period)
-                views.render_market_panel(
-                    market.build(source, panel, code, start, end, period,
-                                 overlay=overlay))
+                view = market.build(source, panel, code, start, end, period,
+                                    overlay=overlay)
+                # ★ 读数画进**上面交出来的那一格**（不是这里的主流程）：
+                #   streamlit 的列是"位置"不是"时间"，`with slot:` 写在 build
+                #   之后，元素照样落在③那一行的右边。★ 图和读数**看同一个
+                #   `view.overlay`**：只改一半的话读数里那串数字和图上的线对
+                #   不上，而两边各自看着都正常。
+                with readout_slot:
+                    views.render_market_readout(view)
+                views.render_market_panel(view)
 
 
 # ========================================================== 暂时摘下来的部分

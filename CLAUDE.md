@@ -238,8 +238,17 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   最长窗口 20 → 60 之后**月线那一档当场不够**（10 年月线 120 根 < 63 + 60），
   所以月线从 10 年改成 **11 年**。这条不是拍脑袋，是
   `tests/test_ui_market.py` 里那条把"取多少"和"看多少"绑在一起的断言算出来的。
-  ⑧**图上方只有一行读数**（`views.render_market_readout`，类 `.q-lines`），在
-  `st.plotly_chart` **之前**。★ 2026-09-18 加布林线时从 `render_market_ma` 改名、
+  ⑧**图上方只有一行读数**（`views.render_market_readout`，类 `.q-lines`）。
+  ★ 2026-09-18 当天它又搬过一次家：**从"图上面整一行"挪到框里第三行的右半边**
+  ——左边是「均线 ▾」，读数跟在它后面（东财那一页就是「均线 ▾」后头跟着数值）。
+  位置由 `widgets.market_overlay_row` 摆，那个函数**把右格交出来**（返回
+  `DeltaGenerator`），`app._market_page` 在 `market.build` 之后 `with` 进去画：
+  读数的内容要 `PanelView`，而 `view` 要等取数完才有——所以是"先摆位、后填"，
+  ★ 别再把它挪回 `render_market_panel` 里：那样"换叠线"和"读数跟着换"就隔了
+  一行，而且**取不到数的那一格会把整页带走**（`view.frame` 是 `None`，
+  当时就是 `if view.ok` 那个判断留在了原地——`TypeError` 不是 `QuantError`，
+  `market.build` 那层兜不住）。现在 `render_market_readout` 自己先看 `view.ok`。
+  ★ 2026-09-18 加布林线时从 `render_market_ma` 改名、
   类名从 `.q-ma` 改成 `.q-lines`：这一行现在装的不只是均线——选了布林线，里面
   就是「上轨 12.34↑ / 中轨 12.01↑ / 下轨 11.68↑」三格（同 `LinePoint` 由
   `MaPoint` 改名那件事）。★ **图和读数必须看同一个 `view.overlay`**
@@ -322,35 +331,51 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   ——中间隔着 `market.view_indices`（`searchsorted`），别把日期直接塞进
   `range`（见下面那条 ④′）。
 - **行情页的「周期」在每格自己的框里面**（`presets.MARKET_PERIODS` +
-  `keys.period_key(区域名)` + `widgets.market_period(panel)`），和"看哪只标的"
-  那个下拉并排——用户点名要的位置：周期是**这张图**的属性，和"这张图画的是
-  哪只标的"是同一层的东西，摆在页头会让人以为它只作用于某一张图。
-  ★ 它是 `st.radio(horizontal=True)`，不是下拉：四个选项都短，一行横排就是
-  券商 app 里那排「日K / 周K / 月K / 年K」。标签**收起来**（框里紧挨着标的下拉，
-  两个都摊开就是四行控件挤一格），但不能删——删了读屏软件念不出来。
+  `keys.period_key(区域名)` + `widgets.market_period(panel)`）——用户点名要的
+  位置：周期是**这张图**的属性，摆在页头会让人以为它只作用于某一张图。
+  ★ 它是 `st.radio(horizontal=True)`，不是下拉：四个选项都短，横排就是券商
+  app 里那排「日K / 周K / 月K / 年K」。标签**收起来**（框里上下都是控件，
+  摊开就是多占一行），但不能删——删了读屏软件念不出来。
   ★ key **含区域名**（`keys.period_key`），和 `market_key` 同一条规矩：四格是
   同轮渲染的四个控件，共用一个 key 直接白屏；含下标则会在增删区域时静默挪位。
-  ★ **2026-09-18 起框里那行是三个控件**：「看哪只」+「周期」+「均线 / 布林线」
-  （`widgets.market_overlay` / `keys.overlay_key`，第三格见 ⑦ 那条二选一）。
-  三个都是"这张图"的属性，同一层的东西排一行——券商 app 也是这么排的。
-  由 `widgets.market_controls(panel)` 摆位（内层 `st.columns`，宽度比
-  `_MARKET_CONTROL_WIDTHS = (3, 2, 2)`），`app._market_page` 只调它一个。
-  ★ 省下来那两行正好抵消图上方**那一行**读数（台账：报价行 + 价均线 → 价均线，
-  量均线那行加过又删了，见 ⑧）——一格的高度没有变高，第二排才还在同一屏里。
+  ★ **2026-09-18 起每格是"三行控件"，照东财那一页排**（用户当天点名的第二次
+  改版："跟东财一样，将日周月年K线重新布局"）：
+
+      日K   周K   月K   年K        ①整行的标签栏（`market_period`）
+      [sh000001 · 上证指数     ▾]  ②整行（`market_select`）
+      [均线 ▾] MA5 3,880↓ MA10 …   ③`market_overlay_row`：左叠线、右读数
+
+  ★ ①②由 `widgets.market_controls(panel)` 摆（返回 `(代码, 周期)`，**叠线不在
+  里面**）；③由 `widgets.market_overlay_row(panel)` 摆（返回 `(叠线标签, 右格)`）。
+  ★ **它上一版是"三个控件挤一行"**（`st.columns((3, 2, 2))`）：周期只有 2/7 宽，
+  四个标签**当场折成两行**（实测 `日线 周线` / `月线 年线`）——所以改版不是
+  "换个好看的排法"，是它本来就摆不下。整行之后四格等分，谁都不折。
+  ★ 代价是**一格多出一行**（两行控件变三行）。这是拿高度换东财那个形状，
+  **别拿"高度"当理由改回去**——四格并排时"第二排还在同一屏里"确实变紧了。
+  ★ **标签栏那个样子是 `app._CSS` 画的**（几条 `stRadioOption` 规则：整格等分、
+  圆点藏掉、选中的蓝字 + 蓝下划线）。控件本身没换——"选中了哪个"始终是
+  streamlit 的事（`session_state` / `AppTest` 都认 `radio`），换成自己拼的
+  HTML 按钮就等于把这件事从 streamlit 手里拿走。
+  ★ 那几条 CSS 有**三个坑**，都写在 `_CSS` 里那段 ★ 上：①圆点是**两层**
+  （外面 16×16 带底色的 div + 里面那个空 div），只藏一层的话四个实心圆点还在，
+  而它看着挺正常；②`stRadioGroup` 上面两层（`stRadio`/`stElementContainer`）是
+  `fit-content`，光给 group 写 `width:100%` 还是挤在左边；③选中态在 DOM 上是
+  `data-selected="true"`，不用 `:has()` 也选得到。**改这几条要实机看一眼**
+  （`playwright` + 本机 Chrome，见下），照着猜写不报错、只是看着不像东财了。
   ★ 三个控件**形状不同，是故意的**（别"统一"成一种）：标的和叠线是**下拉**，
-  周期是横排 `radio`。周期要四个选项一眼看全（券商 app 那排「日K / 周K / 月K /
-  年K」），叠线两个选项、选完只需要看见选中的那一个——**照东财那一格的
-  「均线 ▾」**（用户 2026-09-18 第二次点名，第一次给的是横排 radio）。
-  ★ `radio` 是 `flex-wrap` 的：**真挤到折行，那一行就该拆开**（宽度比
-  `_MARKET_CONTROL_WIDTHS` 是这一页唯一一个**要实机看一眼**的参数）。
-  折行是**后果**，不是许可——折了就是"三个挤一格"这件事没做成。
+  周期是横排 `radio` 的"标签栏"。周期要四个选项一眼看全，叠线两个选项、选完
+  只需要看见选中的那一个——**照东财那一格的「均线 ▾」**（同一天第二次点名，
+  第一次给的是横排 radio）。
   ★ 叠线那个下拉**别想用 `width="content"` 贴字**：本机这版 streamlit 的
   `selectbox` 不收 `content`（只有 `stretch` 或整数像素），传了当场
   `StreamlitInvalidWidthError`、四格全白；整数像素也别写——"布林线"三个汉字
   多宽跟着主题字号走，钉死了就是窄一点截成「布…」，而**截断不报错**。
-  ★ 并排之后那些控件在框里**多套了一层**，所以 `AppTest` 里"控件在不在
-  框里"必须**递归**读元素树（直接子节点只看得到那个 `Block`）——
-  `tests/test_ui_app.py` 的 `keys_under` 就是干这个的。
+  ★ ③那一行只有宽度比 `_OVERLAY_ROW_WIDTHS = (1, 3)` 是**要实机看一眼**的
+  参数（右边窄了 `.q-lines` 多折一行，不报错）。
+  ★ 控件在框里**多套了一层**（③那行是内层 `st.columns`），所以 `AppTest` 里
+  "控件在不在框里"必须**递归**读元素树——`tests/test_ui_app.py` 的 `keys_under`
+  就是干这个的；框的直接子节点里，前三行**恰好**是 `Radio` / `Selectbox` /
+  `Block`（那条测试钉的就是这个顺序）。
   ★ **窗口只能在循环里算**（`app._market_page`）：周期是每格自己的，取多长
   （`lookback_years`）自然也是——提到循环外面就是四格共用一个周期了，而图上
   只表现为"都变长了"，不报错。控件也必须排在 `market.window()` **之前**，
@@ -396,8 +421,9 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   `st.columns(len(row), border=True)` 放框（控件 + 图上方**那行**读数 + 图 + 说明）。
   两行列数必须相同，改一个就得改另一个，否则标题会错到别的框头上（有测试钉着）。
   ★ 测试按"这列里有没有 `#### ` 小节标题"筛，别去数列数：不带边框的列**远不止
-  那四个标题列**——每个框里那行控件自己就是一对无边框列（`market_controls`），
-  四个框就是八列。"无边框 = 标题行"本来就不是这条测试想说的东西。
+  那四个标题列**——每个框里还有一行无边框列（③「叠线 + 读数」，
+  `market_overlay_row` 的 `st.columns`），四个框就是八列。
+  "无边框 = 标题行"本来就不是这条测试想说的东西。
 - **一级导航的三个坑**（都是实测）：①选中态在 `keys.NAV`（状态键），按钮键走
   `keys.nav_key(分区名)`——四个是**同轮渲染的四个控件**，共用一个 key 会白屏。
   ②`type=`（蓝底）是**画的参数**，而"被按下"是渲染**之后**才知道的：写完状态

@@ -62,6 +62,7 @@ __all__ = [
     "render_market_header",
     "render_market_panel",
     "render_market_title",
+    "render_quant_header",
     "render_results",
     "render_section_placeholder",
     "render_stale_warning",
@@ -98,6 +99,23 @@ _HEADLINE = (
 _ROW_LIMIT = 500
 
 
+def render_quant_header() -> None:
+    """「量化」那一格的主区抬头。
+
+    ★ 和 `render_market_header` 是同一件事：主区得点出**自己在哪一格**，
+    不然"还没做"和"坏了"在屏幕上是一个样子。`tests/test_ui_app.py` 里
+    `at.main.title` 那条断言钉着的就是这个。
+
+    ★ **两个模式都用它**（2026-09-19 起）：扫描那三个 `render_sweep*` 原来
+    各自有一个 `st.title("参数扫描")`，现在归这一条抬头 + 主区顶上那排模式
+    标签说——两个 h1 叠着就是两行同样的大字。
+
+    ★ 所以它必须画在**配置区之前**（`app._quant_page` 的第一句）：抬头在
+    "这一格是哪一格"，配置与结果都在它下面。
+    """
+    st.title("量化")
+
+
 def render_section_placeholder(section: str, blurb: str) -> None:
     """一级导航那一格的**内容还没接上**时，主区写什么。
 
@@ -107,19 +125,17 @@ def render_section_placeholder(section: str, blurb: str) -> None:
     """
     st.title(section)
     st.info(f"**「{section}」还没接内容。**{blurb}")
-    st.caption("四个分区现在都只是壳，接一个开一个。")
+    st.caption("一级导航里还有两格是壳，接一个开一个。")
 
 
 def render_empty() -> None:
     """还没有任何结果时的首屏。
 
-    ★ **暂时没有调用点**：配置面板摘下来之后跑不出结果，这个首屏也就无从显示
-    （`app.main` 现在走 `render_section_placeholder`）。原样留着——见 `app.py`
-    末尾那段 ★。
+    ★ 抬头**不在这里**（`render_quant_header` 画）：它说的是"这一格是哪一格"，
+    和"有没有结果"无关——写在这里，跑完一次之后抬头就没了。
     """
-    st.title("量化回测")
     st.info(
-        "在左边选好标的与策略，点「▶ 运行回测」。\n\n"
+        "在上面那几张卡里选好标的与策略，点「▶ 运行回测」。\n\n"
         "**代码记不住就直接填名字**——代码框里写「贵州茅台」和写 600519 "
         "是一回事（侧栏的「刷新名称表」会拉一份全市场名单存到本地）。\n\n"
         "行情走腾讯 / 新浪的免费接口，抓到之后落到本地缓存：同一个区间"
@@ -172,7 +188,7 @@ def render_stale_warning(current_key: str, result_key: str | None) -> bool:
     if result_key is None or current_key == result_key:
         return False
     st.warning(
-        "⚠️ 左侧配置已经改过了，**下面还是上一次运行的结果**。"
+        "⚠️ 上面的配置已经改过了，**下面还是上一次运行的结果**。"
         "点「▶ 运行回测」才会用新配置重跑。"
     )
     return True
@@ -370,22 +386,21 @@ def _render_checks_tab(outcome: RunOutcome) -> None:
 # ------------------------------------------------------------------ 参数扫描
 
 def render_sweep_blocked(messages: Sequence[str]) -> None:
-    """扫描配置有错时的右半屏。
+    """扫描配置有错时的主区。
 
-    侧栏已经把每条错误都列出来了，这里只说明"为什么右边什么都没有"——
-    空白屏幕会让人以为程序卡住了。
+    错误本身已经在配置区那行 `st.warning` 里列出来了，这里只说明"为什么
+    下面什么都没有"——空白的屏幕会让人以为程序卡住了。
     """
-    st.title("参数扫描")
-    st.error("扫描设置还不完整，左边标红的地方改一下。")
+    st.error("扫描设置还不完整，上面标出的地方改一下。")
     if messages:
         st.caption(f"当前有 {len(messages)} 处问题。")
 
 
 def render_sweep_empty(axes: Sequence["sweep.SweepAxis"]) -> None:
     """设置好了但还没跑。"""
-    st.title("参数扫描")
     st.info(
-        "左边选好两个轴和各自的取值，点「▶ 运行回测」。\n\n"
+        "在上面那张「扫描设置」卡里选好两个轴和各自的取值，点「▶ 开始扫描」。"
+        "\n\n"
         f"当前网格：**{axes[0].label}** × **{axes[1].label}**"
         f" = {len(axes[0].values) * len(axes[1].values)} 格。"
     )
@@ -407,8 +422,6 @@ def render_sweep(
     on_load: LoadCell,
 ) -> None:
     """渲染一次扫描。"""
-    st.title("参数扫描")
-
     # ★ 警示在数字**之前**，不是下面一行小字。
     #
     # 顺序由 `test_the_warning_is_emitted_before_the_numbers` 钉住——它查的是

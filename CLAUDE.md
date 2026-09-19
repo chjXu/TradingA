@@ -23,7 +23,7 @@ A 股量化回测框架，包名 `quant`，本机自用。Python `>=3.11`（本�
 # 跑界面（工作目录不必是仓库根，app.py 自己把根塞进 sys.path）
 .venv/Scripts/python -m streamlit run quant/ui/app.py
 
-# 跑测试（全套约 2 分钟，1086 条）
+# 跑测试（全套约 3.5 分钟，1169 条）
 .venv/Scripts/python -m pytest
 .venv/Scripts/python -m pytest tests/test_broker.py -k some_name
 .venv/Scripts/python -m pytest -o addopts="" -rs        # 见下面「-q 叠加」那条
@@ -111,14 +111,55 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
 
 ### UI 约定（碰 `ui/` 时）
 
-- ★ **侧栏现在只有一级导航，跑不了回测**。四个按钮（行情 / 交易 / 工具 / 量化）竖排
-  一列，点它换高亮 + 换主区。`行情` 已经接上（`app._market_page`），另外三格仍是
-  一句占位。原来的配置面板（模式 radio、标的、策略、区间、基准、运行按钮）整段摘下来了，
-  **代码没删**：`widgets._render_config_panel`（带 ★ 记号），`app.py` 末尾那一段接线
-  （`_current_spec` / `_run_and_store` / `_cached_run` / `_browse_page` / `_sweep_page` /
-  `_apply_pending_load`）同理。剩下的分区接手各自那一段时把它们挂回去。
-  跟着摘下来的还有 `tests/test_ui_app.py` 那 60 多条端到端用例（在 `0857091` 里，
-  `git checkout 0857091 -- tests/test_ui_app.py` 取回）。
+- ★ **侧栏只有一级导航，配置区在主区**（2026-09-19 用户点名改的版面）。四个按钮
+  （行情 / 交易 / 工具 / 量化）竖排一列，点它换高亮 + 换主区。`行情` / `量化` 已经
+  接上，**交易 / 工具**仍是占位。
+  ★ 上一版把摘下来的面板**原样挂回了侧栏**，用户当场否了：「你这还是把之前的搬过来了，
+  忘记之前的，重新设计UI啊，右边给你那么多位置，不够你用？」——所以这一格不是
+  "把旧东西接回去"，是重排。**别再往侧栏里加控件**：
+  `TestStartup::test_the_panel_is_there_only_in_the_quant_section` 两头都钉着
+  （面板的 key 必须在 `at.main` 里、侧栏里除导航按钮外一个 key 都不许有）。
+- **量化格的版面**（`app._quant_page` + `widgets.render_config_panel`）：
+  抬头 → 模式标签栏 → 四张白卡（标的 / 策略与参数 / 区间·资金 / 基准）→ 校验 →
+  右对齐的运行按钮 → 结果区。卡的铺法照行情页的"两行同宽"（`widgets._cards_row`：
+  上一行不带边框只放 `#### 标题`，下一行 `border=True` 放控件）。扫描模式下多一张
+  整宽的「扫描设置」卡，按钮变成「▶ 开始扫描」。
+  ★ **面板随分区卸载**：切到别的分区时控件不再渲染，`session_state` 里的控件键被
+  Streamlit 清掉——切回来面板回默认值，而结果与指纹还在，于是顶上挂着「配置改过了」。
+  认下来了。
+  ★ **`MODE_BROWSE` 那几个分支在量化格够不着**（「浏览哪一只」卡、
+  `_backtest_container` 的折叠、跳过参数校验、藏运行按钮）：**故意的，别删**——
+  行情接手浏览时把 `MODE_BROWSE` 传进同一个面板就活过来了。
+  ★ 同一个面板还带着三行按分工属于「工具」的东西（`_render_names_table` /
+  `_render_real_search` / `_render_real_cache`）：代码框的名字→代码翻译要靠本地名称表，
+  摘走「刷新名称表」那条路就退化成每次查网。工具那一格建起来时整段搬过去。
+- ★ **主区里所有 radio 都是"标签栏"，所以成本和成交是下拉**。`app._CSS` 那几条
+  `[data-testid="stMain"] [data-testid="stRadioOption"]`（整格等分、圆点藏掉、选中的
+  蓝字 + 蓝下划线）**没有作用域限制**，行情页那四排周期用它是对的（四条各占 1/4），
+  照搬到量化格就是两条半屏宽的大块。所以：
+  * **成本模型 / 成交模式用 `st.selectbox`，不许改回 `st.radio`**。它们各有三条，
+    改成 radio 就是两根占满整行的标签条——**看着像坏了，但不报错**。
+    `TestStartup::test_the_costs_and_fills_are_dropdowns_not_radios` 是唯一警报
+    （它按 key 数主区里的 radio，只许有模式栏和行情页那四排周期）。
+    换成下拉也顺手省掉了原来那个「高级」折叠。
+  * **换成下拉的代价认下来了**：卡片只有半屏宽，`presets.COST_PRESETS`
+    那几条说明六十来个字，**收起来的下拉和展开的候选列表一样宽、一样截**
+    （实测 1440 / 1680 下都截到「过户费 0.1bp」为止）。所以两个下拉都带
+    `help=`，全文在那个 ⓘ 的悬浮提示里——`help` 要的是**当前那一项**的全文，
+    由 `widgets._current_choice` 算（`selectbox` 的返回值那一刻还没拿到）。
+    ★ **不许为了排版去缩短 `presets.COST_PRESETS` / `FILL_MODES` 的文案**：
+    那是界面上唯一讲清"真实成本扣了哪几项"的地方，缩短等于删掉口径说明。
+    `TestStartup::test_the_cost_and_fill_dropdowns_carry_their_full_text` 钉着
+    "全文在 help 里"和"help 跟着选择走"（换到 `zero` 还显示"真实成本"那段的话，
+    用户读到的是另一个口径的说明）。
+  * **模式栏那两条要单独收窄**：`widgets._render_mode_bar` 把它们套在
+    `st.container(key=keys.MODE_BAR)` 里，`app._CSS` 用生成的
+    `st-key-q_mode_bar` 类名给 `flex: 0 0 auto` + 左右内边距（只覆盖宽度，颜色 /
+    下划线 / 圆点沿用上面那组）。**`keys.MODE_BAR` 是接口**：改了而不同步改 CSS，
+    页面只是"两个大块又回来了"——`TestStartup::test_the_mode_bar_carries_its_own_css_hook`
+    把两段字符串钉在一处。这跟 `keys.overlay_row_key` 是同一个套路。
+  * 主区里再加 radio 之前先想清楚它会不会变成一整行标签；真要加就得给它一个自己的
+    容器钩子。
 - **行情页（`ui/market.py` + `app._market_page`）的四条约定**：
   ①**四个区域是四次独立取数**，一格失败只写一句话，不带走另外三格——所以
   `market.build` **不抛**（和 `browse.build_browse` 故意相反），但只接
@@ -489,8 +530,8 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   **不报错**，只是空白——所以只挑 Material 标准名。
   ④「一列」这件事在 `AppTest` 里只能这样断言：元素树按**父块**铺开，两列时
   `at.sidebar.button` 的顺序会变成 行情 / 工具 / 交易 / 量化。
-- **下面的约定描述的是摘下来的那套配置面板**（以及它那条端到端的路）——挂回去后
-  照旧适用，别因为现在没渲染就把它们删了。
+- **下面的约定描述的是量化格那套配置面板**（以及它那条端到端的路）——面板现在
+  渲染在**主区**，这些约定照旧适用。
 - **每个控件都要显式 `key`**（`ui/keys.py` 的 `global_key` / `real_search_hit_key`）：
   `AppTest` 按下标取控件（`at.number_input[3]`）会随渲染分支漂移，只有带 `key` 才能稳定定位。
 - **要在渲染后写控件值，必须走 `keys.PENDING_LOAD` + `st.rerun()`**：控件已实例化时直接写

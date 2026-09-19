@@ -11,6 +11,7 @@ from typing import NamedTuple
 from ..portfolio.cost import CostModel
 
 __all__ = [
+    "BACKTEST_MODES",
     "COST_PRESETS",
     "DEFAULT_BENCHMARK",
     "DEFAULT_END",
@@ -52,6 +53,14 @@ MODE_BROWSE = "数据浏览"
 #: radio 的选项顺序，**就是界面上的顺序**。按字母排会变成
 #: 「单次回测 / 参数扫描 / 数据浏览」之外的另一种排列，没有理由。
 MODES: tuple[str, ...] = (MODE_SINGLE, MODE_SWEEP, MODE_BROWSE)
+
+#: 「量化」那一格给出来的两个模式。
+#:
+#: ★ 数据浏览**不在这里**：它归「行情」那一格（`app._browse_page` 正等在那里），
+#: 接上去的时候才活过来。所以量化格的模式 radio 是**两项**，而 `MODES` 仍是
+#: 三个模式的完整表——两张表不合并，是因为它们回答的是两个问题：
+#: 「一共有哪些模式」和「这一格给哪几个」。
+BACKTEST_MODES: tuple[str, ...] = (MODE_SINGLE, MODE_SWEEP)
 
 #: 默认基准。★ 是一个**代码**（中证500ETF），不是中文简称——界面只走真实
 #: 行情，而真实通道不认中文名。用别的标的当基准要自己填代码。

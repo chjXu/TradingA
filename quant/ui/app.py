@@ -7,18 +7,28 @@ streamlit run quant/ui/app.py
 ## 这个文件只做三件事
 
 1. 画左侧面板、拿回**一级导航选中的那一格**；
-2. 按那一格决定主区画什么（`行情` 走 `_market_page`，其余三格一句占位）；
+2. 按那一格决定主区画什么（`行情` 走 `_market_page`，`量化` 走 `_quant_page`，
+   剩下两格一句占位）；
 3. 把各分区需要的接线摆好。
 
-所有真实逻辑都在 `runner.py` / `market.py` / `browse.py`（都不依赖 streamlit，
-可单测）。这里刻意不写任何判断——`if strategy == ...`、`if costs == zero`
-这类分支一个都不该出现在这里，它们属于 `schema.py` 和 `views.py`。
+所有真实逻辑都在 `runner.py` / `market.py` / `sweep.py` / `browse.py`（都不依赖
+streamlit，可单测）。这里刻意不写任何判断——`if strategy == ...`、
+`if costs == zero` 这类分支一个都不该出现在这里，它们属于 `schema.py` 和
+`views.py`。
 
 ## 四个分区一个接一个地建
 
-配置面板那整套（模式 radio、标的、策略、区间、基准、运行按钮）连同它下面
-的接线**整段摘下来了**，见本文件末尾那段 ★。`量化` 接手时把它挂回去，
-挂回去的同时删掉 `CLAUDE.md` 里那句"侧栏只有一级导航"的说明。
+`行情`（2026-09-17）与 `量化`（2026-09-19）已经接上，**`交易` / `工具` 两格
+仍是壳**——点它写一句占位。
+
+`量化` 这一格挂回来的东西：`widgets.render_config_panel(presets.BACKTEST_MODES)`
+（模式 radio 只有"单次回测 / 参数扫描"两项）+ `_quant_page` 那段接线
+（`_current_spec` → 指纹 → `_run_and_store` → `render_results`）。
+
+★ **还有一段没挂**：`app._browse_page`（数据浏览）与 `views.render_browse*`。
+按分工它归 `行情` 那一格（`widgets.py` 那段 ★ 里的原话是"行情要浏览那一套"），
+所以它留在本文件末尾的"暂时摘下来的部分"里，一个调用点都没有——**别删**。
+`render_config_panel` 里 `MODE_BROWSE` 那几个分支是同一件事的另一半，同理。
 
 ## 那时仍然不要用 `st.form`
 
@@ -337,6 +347,27 @@ _CSS = """
   [data-testid="stMain"] [data-testid="stRadioOption"][data-selected="true"] [data-testid="stMarkdownContainer"] p {
     color: #2f6fdd; font-weight: 600;
   }
+
+  /* 量化页顶上那排模式标签（`widgets._render_mode_bar` 的容器，
+     `keys.MODE_BAR` → DOM 上的 `st-key-q_mode_bar`）。
+     ★ 上面那组 `stRadioOption` 规则是**整格等分**——行情页四条各占 1/4，
+       四张 K 线并排时那是对的。照搬到只有两条的模式栏上就是两个半屏宽的
+       块（宽屏上一块 800px），看着不像标签。
+     ★ 所以这里**只覆盖"占多宽"**：`flex` 从"等分"改成"按自己的字宽"，
+       左右各留一点内边距。颜色 / 圆点 / 蓝下划线全部沿用上面那组，一个字
+       都不重写——两处各写一份就是两个要同步的地方。
+     ★ 为什么要给这一排加容器（而不是把上面那组收窄）：那组规则是**行情页
+       四条周期**的样子，按 `stMain` 生效；收窄它就得同时说清"哪些 radio
+       算行情页的"，而周期控件的 key 里带区域名、没有稳定的公共前缀。
+       给它自己一个容器最省事，也是那段 ★ 里本来就写好的做法。
+     ★ 容器 key 是**接口**：改 `keys.MODE_BAR` 这条规则就静默失效（页面看着
+       只是"两个大块又回来了"），`tests/test_ui_app.py` 有一条把这两段字符串
+       钉在一起。 */
+  [class*="st-key-q_mode_bar"] [data-testid="stRadioOption"] {
+    flex: 0 0 auto;
+    padding-left: 1.1rem;
+    padding-right: 1.1rem;
+  }
 </style>
 """.replace("__APP_ICON__", _APP_ICON)
 
@@ -369,16 +400,79 @@ def _current_spec(ui: dict) -> RunSpec:
 
 def main() -> None:
     _inject_css()
+    # ★ **必须在最前面**：它往控件键里倒值，而控件一旦实例化就写不进去了。
+    #   见 `_apply_pending_load` 的 ★。
+    _apply_pending_load()
 
-    # ★ 一级导航决定主区画什么。**只有「行情」接上了**，另外三格照旧是占位
-    #   ——四个分区一个接一个地建，建好一区开一区。
-    #   配置面板与它下面那一整段接线（跑回测 / 扫描 / 浏览）暂时摘下来了，
-    #   见本文件末尾那段 ★。
+    # ★ 一级导航决定主区画什么。建好一区开一区：「行情」「量化」接上了，
+    #   另外两格（交易 / 工具）照旧一句占位。
     section = widgets.render_sidebar()
     if section == "行情":
         _market_page()
+    elif section == "量化":
+        _quant_page()
     else:
         views.render_section_placeholder(section, widgets.nav_blurb(section))
+
+
+# ------------------------------------------------------------------ 量化
+
+def _quant_page() -> None:
+    """「量化」那一格：主区的配置卡 + 回测 / 扫描的结果。
+
+    ★ **版面**：抬头 → 配置区（模式标签栏 + 四张卡，见
+      `widgets.render_config_panel`）→ 结果。配置区**不在侧栏**——侧栏现在
+      只有一级导航那四个按钮，改参数不必在一条窄栏里上下找。抬头排在配置区
+      **前面**：卡是"这一页的配置"，得先有"这是哪一页"。
+
+    ★ 面板随分区卸载：切到别的分区时这些控件不再渲染，`session_state` 里那些
+    控件键会被 Streamlit 清掉——切回来面板回默认值，而结果与指纹还在，
+    于是顶上挂着「配置改过了」那条警示。认下来了，理由写在
+    `widgets.render_sidebar` 的 ★。
+
+    ★ 模式的分派顺序**不能动**：扫描先走（它自己画热力图与明细表），剩下的才是
+    单次回测。数据浏览不在这里——它归「行情」那一格，见 `_browse_page`。
+    """
+    views.render_quant_header()
+
+    ui, errors = widgets.render_config_panel(presets.BACKTEST_MODES)
+
+    if ui["mode"] == presets.MODE_SWEEP:
+        _sweep_page(ui, errors)
+        return
+
+    try:
+        spec = _current_spec(ui)
+        current_key = runner.spec_cache_key(spec)
+    except Exception:
+        # 兜底。**这条路理论上走不到**：`spec_from_ui` 对任何策略名都能给出
+        # 配置（未知策略得到空参数），`codes=()` 也合法。
+        #
+        # 留着是因为真抛了就意味着 schema 有 bug，而此时给用户一个"还没跑"
+        # 的可用界面，比让 Streamlit 甩一屏 traceback 好——用户至少还能
+        # 改配置自救。注意这里**不是**在兜框架 bug 的底：渲染期的异常由
+        # app 外面那层 Streamlit 自己的错误界面负责。
+        views.render_empty()
+        return
+
+    # 只有**按钮按下且配置合法**时才真的跑。`errors` 非空时按钮是禁用的，
+    # 这个条件是对"禁用没生效"这类前端问题的兜底。
+    if ui["submitted"] and not errors:
+        _run_and_store(current_key)
+
+    # 过期的结果**照样显示**（用户要能对着旧数字看），只是顶上挂一条
+    # 警示。所以这里只调它、不看返回值：没有"因为过期就不显示"这条路径。
+    views.render_stale_warning(current_key, st.session_state.get(_KEY_KEY))
+
+    failure = st.session_state.get(_KEY_FAILURE)
+    outcome = st.session_state.get(_KEY_RESULT)
+
+    if failure is not None:
+        views.render_failure(failure)
+    if outcome is not None:
+        views.render_results(outcome)
+    elif failure is None:
+        views.render_empty()
 
 
 # ------------------------------------------------------------------ 行情
@@ -464,22 +558,13 @@ def _market_page() -> None:
                 views.render_market_panel(view)
 
 
-# ========================================================== 暂时摘下来的部分
+# ------------------------------------------------------- 量化格的接线（活的）
 #
-# ★ 下面这些是**摘下来的接线**：把侧栏那套配置面板（`widgets._render_config_panel`）
-#   接到 runner / sweep / browse 上去的那几段。侧栏只剩一级导航之后，它们
-#   一个调用点都没有了。
+# ★ 这几段是 `_quant_page` 的帮手：跑一次并落进 `session_state`、把「载入」
+#   写下的参数倒进控件键、扫描那一页的逐格跑与行选载入。
 #
-#   和 `widgets._render_config_panel` 是同一记号、同一件事：四个分区接手各自
-#   那一段时把它们挂回去（`量化` 要 `_current_spec` + `_run_and_store` +
-#   `_cached_run`，`行情` 要 `_browse_page`，`工具` 要名称表那一套）。
-#
-#   `_apply_pending_load()` 也在这里——它往控件键里倒值，而现在一个控件键
-#   都没有。`keys.PENDING_LOAD` 本身留着。
-#
-#   上面的 import 也照旧留着（`presets` / `sweep` / `build_browse` 现在只被
-#   这些摘下来的函数用到）：挂回去的时候少一个 import 就是一个 `NameError`，
-#   而那是运行时才炸的。
+# ★ 还剩**一段没挂**：`_browse_page`（数据浏览的右半屏），在下面 —— 它归
+#   「行情」那一格。
 
 
 def _run_and_store(cache_key: str) -> None:
@@ -504,7 +589,20 @@ def _run_and_store(cache_key: str) -> None:
         # "和当前配置一致"是错的。
 
 
-# ------------------------------------------------------------------ 数据浏览
+# ========================================================== 暂时摘下来的部分
+#
+# ★ 下面这一段（数据浏览）**一个调用点都没有**：按分工它归「行情」那一格
+#   （`widgets.py` 那段 ★ 的原话是"行情要浏览那一套"）。行情接它的时候要做
+#   两件事：把 `_browse_page` 挂进 `main()` 的行情分支，以及给
+#   `views.render_browse*` 那三条路一个入口。
+#
+#   ★ 另一半在 `widgets.render_config_panel` 里：`MODE_BROWSE` 那几个分支
+#   （第 5 节「浏览哪一只」、`_backtest_container` 的折叠、跳过参数校验、
+#   藏运行按钮）。那时把 `presets.MODE_BROWSE` 传进 `modes`，两边一起活。
+#
+#   ★ 上面的 import 照旧留着（`build_browse` 现在只被这个函数用到）：挂回去的
+#   时候少一个 import 就是一个 `NameError`，而那是运行时才炸的。
+
 
 def _browse_page(ui: dict) -> None:
     """浏览模式的右半屏。

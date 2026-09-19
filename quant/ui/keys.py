@@ -108,6 +108,14 @@ RUN = global_key("run")
 #: 模式开关。**是控件键**——「载入」要把它切回单次回测。
 MODE = global_key("mode")
 
+#: 模式标签栏（「单次回测 / 参数扫描」那一排）的**容器**。
+#:
+#: ★ 这是 **CSS 钩子，不是控件的 key**——模式那个 radio 自己的 key 仍是 `MODE`。
+#:   容器上带 key 时 streamlit 会生成 `st-key-q_mode_bar` 这个类名，`app._CSS`
+#:   用它把那排标签钉住（主区里所有 radio 共用一组"整格等分"的规则，两条标签
+#:   摊满一行就是两个半屏宽的大块）。改这个值等于让那条规则静默失效。
+MODE_BAR = global_key("mode_bar")
+
 #: 一级导航那四个按钮的 key 前缀（一个分区一个），与选中态 `NAV`（见「状态键」
 #: 一节）配对。
 NAV_BUTTON = global_key("nav_button")

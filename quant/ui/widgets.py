@@ -38,7 +38,6 @@ from .presets import (
     MODE_BROWSE,
     MODE_SINGLE,
     MODE_SWEEP,
-    MODES,
     NAV_DEFAULT,
     NAV_SECTIONS,
     OVERLAYS,
@@ -67,6 +66,7 @@ __all__ = [
     "market_period",
     "market_select",
     "nav_blurb",
+    "render_config_panel",
     "render_sidebar",
 ]
 
@@ -358,6 +358,20 @@ def _initial_index(key: str, index: int) -> dict[str, Any]:
 def _initial_default(key: str, value: Any) -> dict[str, Any]:
     """`multiselect` 版的 `_initial`——那边初值叫 `default`。"""
     return {} if key in st.session_state else {"default": value}
+
+
+def _current_choice(key: str, options: dict[str, str]) -> str:
+    """那个下拉**现在选的是哪一项**（`options` 的键）。
+
+    ★ 只给"要在控件**外面**用到当前选值"的地方用——比如 `help=`：它是渲染
+      那一刻要算出来的，而 `st.selectbox` 的返回值那一刻还没拿到。
+    ★ 认的判据和 streamlit 一样：`session_state` 里有就用它，**没有就是第一项**
+      （`_initial_index(key, 0)` 那几处传的就是 0）。存着的值不在 `options` 里
+      （改过 `presets`、或是上个版本留下的）也退回第一项——`.get` 的默认值那
+      一条就是干这个的，不这么写会当场 `KeyError`。
+    """
+    stored = st.session_state.get(key)
+    return stored if stored in options else next(iter(options))
 
 
 #: 一级导航每个分区的**图标与一句话说明**。
@@ -654,81 +668,139 @@ _OVERLAY_ROW_WIDTHS = (1, 3)
 def render_sidebar() -> str:
     """画出左侧面板，返回**一级导航选中的那一格**。
 
-    ★ 侧栏现在**只有那四个按钮**。原来的配置面板（模式 radio、标的、策略、
-    区间、基准、运行按钮）整段摘下来了，见下面 `_render_config_panel` 的 ★。
+    ★ 这里**只画导航和标题**。配置面板是 `app._quant_page` 在选中「量化」
+    之后自己调的（`render_config_panel`）——挂在 `main()` 里而不是这里，
+    是因为"哪一格需要面板"是分区的判断，不是侧栏的判断。
+
+    ★ 因此**切到别的分区时面板不渲染**，而 Streamlit 会把没渲染的控件键
+    从 `session_state` 里清掉：切走再切回来，量化格的面板回到默认值。
+    结果与配置指纹留在 `session_state`，所以那时会看见「配置改过了」那条
+    警示——不是静默的错误，但也别把它当成 bug 去"修"（要治得上非控件键
+    持久化，见 `keys.PENDING_LOAD` 那套）。
     """
     with st.sidebar:
         st.title("量化回测")
         return _render_nav()
 
 
-# ========================================================== 暂时摘下来的部分
-#
-# ★ 下面这个函数是**原来的整个配置面板**：模式 radio + 标的 + 策略 + 区间 +
-#   基准 + 运行按钮。一级导航改版之后侧栏只剩那四个按钮，所以它**现在没有
-#   调用点**。
-#
-#   原样留着（而不是删掉再从 git 里捡）是因为四个分区迟早要把各自那一段挂
-#   回去：`量化` 要策略与区间，`工具` 要名称表与行情缓存，`行情` 要浏览那一套。
-#   挂回去的时候**连 `app.main()` 那边的接线一起**——那边也摘了一段，
-#   标了同样的记号。
-#
-#   还有一处一起摘了：`app._apply_pending_load()`（它给控件键倒值，而现在
-#   一个控件键都没有）。`keys.PENDING_LOAD` 本身留着。
+#: 每个模式一句话，给模式 radio 下面的 `st.caption` 用。
+#:
+#: ★ 和 radio 的 `help` 分开：`help` 说的是"这几个模式分别是什么"，
+#: 而 caption 说的是"你**现在**选的这个在干什么"。合成一句话的话，
+#: 用户选完还得自己去里面找哪半句说的是他选的那个。
+_MODE_BLURBS: dict[str, str] = {
+    MODE_SINGLE: "单次回测：配置 → 运行 → 看结果",
+    MODE_SWEEP: "参数扫描：每个格子跑一次完整回测",
+    MODE_BROWSE: "数据浏览：不跑策略，只看这份行情长什么样",
+}
 
 
-def _render_config_panel() -> tuple[dict[str, Any], list[str]]:
-    """画出整个配置面板，返回 `(界面原始值, 错误列表)`。
+def _cards_row(labels: Sequence[str]) -> list[DeltaGenerator]:
+    """铺一排白卡，返回**卡本身**（调用方 `with` 进去画内容）。
+
+    照 `app._market_page` 的「两行同宽」铺法：上一行不带边框、只放
+    `#### 标题`，下一行 `border=True` 放内容。两行列数相同，标题才落在
+    自己那张卡的正上方。★ 和行情页那段不共用一个函数：那里是"四个区域 ×
+    每格三行控件"的一个循环，形状不同，硬合并会把两边都拧成一团。
+
+    ★ 标题**必须在框外**（和 `views.render_market_title` 同一条）：框就是
+    那个带边框的列，包含它的一切——标题放进框里，"标题在框上方"这件事就没了。
+    """
+    for label, column in zip(labels, st.columns(len(labels))):
+        with column:
+            st.markdown(f"#### {label}")
+    return st.columns(len(labels), border=True)
+
+
+def _render_mode_bar(modes: Sequence[str]) -> str:
+    """主区顶上那排模式标签（「单次回测 / 参数扫描」），返回选中的那个。
+
+    ★ 外面那层 `st.container(key=keys.MODE_BAR)` **不是包着好看**：主区里
+      所有 radio 共用行情页那排周期标签的样式（整格等分、圆点藏掉、蓝色
+      下划线），两条标签摊满一行就是两个半屏宽的大块。容器上的 key 会变成
+      `st-key-q_mode_bar` 这个类名，`app._CSS` 用它把这一排单独收窄。
+      去掉容器 = 那条规则**静默失效**（页面看着只是"两个大块又回来了"），
+      `tests/test_ui_app.py` 有一条把这两段字符串钉在一起。
+
+    ★ 标签**不显示**（`label_visibility="collapsed"`），但不是删掉：删了读屏
+      软件念不出这一排是干什么用的（和 `market_period` 同一条）。这一排本来
+      就是"选一个模式"，模式名就是它自己的标签。
+    """
+    with st.container(key=keys.MODE_BAR):
+        mode = st.radio(
+            "模式", options=list(modes),
+            horizontal=True, key=keys.MODE,
+            **_initial_index(keys.MODE, 0),
+            label_visibility="collapsed",
+            help="；".join(_MODE_BLURBS[m] for m in modes) + "。",
+        )
+    st.caption(_MODE_BLURBS[mode])
+    return mode
+
+
+def render_config_panel(
+    modes: Sequence[str],
+) -> tuple[dict[str, Any], list[str]]:
+    """画出量化格的配置区，返回 `(界面原始值, 错误列表)`。
 
     这个函数**只负责画和收值**，不做校验以外的任何判断——校验本身也调用
     `schema.validate_params`，规则只有一份。
+
+    ★ 版面：**主区，不是侧栏**。顶上一条模式标签栏，下面四张白卡
+      （标的 / 策略与参数 / 区间·资金 / 基准），运行按钮右对齐在最后。
+      卡是"标题在框外、框里有边框"，和行情页同一个铺法（`_cards_row`）。
+      侧栏现在只有一级导航那四个按钮——主区一行摆得下四组控件，改参数不必
+      在一条窄栏里上下找，而"我在哪一格"那件事归侧栏。
+
+    ★ `modes` 是**这一格给出来的模式**（`presets.MODES` / `BACKTEST_MODES`）。
+    不写死成三个的理由：一级导航把"模式"这件事提到了分区那一层——「量化」
+    只负责回测那两条路，「数据浏览」归「行情」。参数化而不是复制一份面板，
+    是因为这两格要的是**同一份**控件与同一套校验。
+
+    ★ 于是 `if mode == MODE_BROWSE` 那几处（「浏览哪一只」那张卡、
+    `_backtest_container` 的折叠、跳过参数校验、藏运行按钮）在
+    `BACKTEST_MODES` 下**够不着**——那是**故意的**，别删：它们是「行情」
+    接手 `app._browse_page` 时要用的同一段代码，那时把 `MODE_BROWSE` 传
+    进来就活过来了。
+
+    ★ 「标的」那张卡里还有三行（`_render_names_table` / `_render_real_search` /
+    `_render_real_cache`）按分工归「工具」那一格，**暂时留在这里**：代码框的
+    名字→代码翻译要靠本地名称表，把「刷新名称表」摘走，那条路就退化成每次
+    查网。工具那一格建起来时，这三行是连续的一段，整体搬过去。
     """
     from ..strategy.registry import available
 
     strategies = available()
     errors: list[str] = []
 
-    with st.sidebar:
-        st.title("量化回测")
+    mode = _render_mode_bar(modes)
 
-        # ---------------------------------------------------------- 模式
-        #
-        # 放在最上面：它决定这一页在干什么。
-        #
-        # ★ 参数控件在**三种模式下都渲染**（下面的 `_render_params` 是
-        # 无条件调用的）。两个理由：一是它们同时就是扫描的**基准配置**
-        # （扫描是在这份配置上逐维改值），二是「载入」要把某一格的参数写回
-        # 这些控件的 key——控件不渲染，key 就不存在，载入会静默失效。
-        mode = st.radio(
-            "模式", options=list(MODES),
-            horizontal=True, key=keys.MODE,
-            **_initial_index(keys.MODE, 0),
-            help="单次回测看一组参数的细节；参数扫描把一组参数各跑一遍，"
-                 "看结论稳不稳；数据浏览直接看行情本身（停牌 / 涨跌停 / "
-                 "零成交标在 K 线上）。",
-        )
-        st.caption({
-            MODE_SINGLE: "单次回测：配置 → 运行 → 看结果",
-            MODE_SWEEP: "参数扫描：每个格子跑一次完整回测",
-            MODE_BROWSE: "数据浏览：不跑策略，只看这份行情长什么样",
-        }[mode])
-
-        # ---------------------------------------------------------- 标的
-        st.subheader("1 · 标的")
+    # ------------------------------------------------- 回测才用得到的那几组
+    #
+    # ★ 数据浏览下这一段折进一个**折叠的 expander**，而不是
+    # `if mode != MODE_BROWSE` 干脆不渲染。理由见 `_backtest_container`：
+    # 不渲染的控件，它的 key 会被 Streamlit 清理，切回单次回测时策略与
+    # 参数**静默重置**——用户看见的是"我刚才调的那组参数没了"。
+    #
+    # ★ 参数控件在**每一种模式下都渲染**（下面的 `_render_params` 是
+    # 无条件调用的）。两个理由：一是它们同时就是扫描的**基准配置**
+    # （扫描是在这份配置上逐维改值），二是「载入」要把某一格的参数写回
+    # 这些控件的 key——控件不渲染，key 就不存在，载入会静默失效。
+    #
+    # ★ 两张卡的**先后是依赖，不是排版**：「策略与参数」里 `_render_params`
+    # 要拿「标的」那份 `codes`（权重类参数按代码展开），所以左边那张必须先
+    # 算完。列是容器，语句按源码顺序执行。
+    with _backtest_container(mode):
         real_target = latest_closed_session()
-        codes = _render_real_codes(errors)
-        _render_names_table()
-        _render_real_search(codes)
-        _render_real_cache()
 
-        # ------------------------------------------------- 回测才用得到的一段
-        #
-        # ★ 数据浏览下这一段折进一个**折叠的 expander**，而不是
-        # `if mode != MODE_BROWSE` 干脆不渲染。理由见 `_backtest_container`：
-        # 不渲染的控件，它的 key 会被 Streamlit 清理，切回单次回测时策略与
-        # 参数**静默重置**——用户看见的是"我刚才调的那组参数没了"。
-        with _backtest_container(mode):
-            st.subheader("2 · 策略")
+        card_codes, card_strategy = _cards_row(("标的", "策略与参数"))
+        with card_codes:
+            codes = _render_real_codes(errors)
+            _render_names_table()
+            _render_real_search(codes)
+            _render_real_cache()
+
+        with card_strategy:
             strategy = st.selectbox(
                 "策略", options=list(strategies),
                 format_func=lambda name: f"{name} — {strategies[name]}",
@@ -737,93 +809,116 @@ def _render_config_panel() -> tuple[dict[str, Any], list[str]]:
 
             raw_params = _render_params(strategy, codes)
 
-            # 成本与成交模式紧挨着策略：它们和策略一起构成"我用什么规则跑"，
-            # 而这两项与策略参数一样，都是数据浏览用不到的。
-            with st.expander("高级 · 成本与成交模式", expanded=False):
-                cost_preset = st.radio(
-                    "成本模型", options=list(COST_PRESETS),
-                    format_func=lambda key: COST_PRESETS[key],
-                    key=keys.COST,
-                )
-                fill = st.radio(
-                    "成交模式", options=list(FILL_MODES),
-                    format_func=lambda key: FILL_MODES[key],
-                    key=keys.FILL,
-                )
-                if fill != "next_open":
-                    st.warning(
-                        "当前不是默认的 `next_open`。`legacy` 复刻的是旧代码的"
-                        "**前视偏差**（用决策时刻还不存在的价格成交），"
-                        "只用来看「修好了多少」，不要用它评估策略。"
-                    )
-                st.caption(
-                    "提示：把成本切成零成本，可以看见自检清单里那条"
-                    "「成本拖累量级」检查从正常值掉出去——那是唯一能发现"
-                    "「成本整个没接上」的东西。"
+        card_range, card_bench = _cards_row(("区间 · 资金", "基准 · 成本 · 成交"))
+        with card_range:
+            col_a, col_b = st.columns(2)
+            with col_a:
+                start = st.date_input(
+                    "起始", key=keys.START,
+                    **_initial(keys.START, _parse_date(DEFAULT_START)))
+            with col_b:
+                # 结束日初值 = 最近一个**已收盘**交易日（当天盘中那根没走完的
+                # K 线不算）。★ 只当**初值**用：用户手动改过之后 `_initial`
+                # 看到 session_state 里已有值就不传初值了，不会天天覆盖他填的。
+                end = st.date_input(
+                    "结束", key=keys.END,
+                    **_initial(keys.END, real_target.date()))
+            cash_col, warm_col = st.columns(2)
+            with cash_col:
+                initial_cash = st.number_input(
+                    "初始资金（元）", min_value=10_000.0, max_value=1e9,
+                    step=100_000.0, format="%.0f",
+                    key=keys.CASH, **_initial(keys.CASH, 1_000_000.0))
+            with warm_col:
+                warmup = st.number_input(
+                    "预热交易日", min_value=0, max_value=250, step=5,
+                    key=keys.WARMUP, **_initial(keys.WARMUP, 0),
+                    help="设成 0 时，动量策略在前 N 个交易日空仓（净值平坦）"
+                         "——这是「不回补历史」的诚实结果。")
+            # 上限由**数据源**决定，不由用户决定：行情最远只有到最近已收盘
+            # 交易日。这里只**报错**、不偷偷把它改小——悄悄改掉用户填的日期，
+            # 他会以为自己回测到了 2026 年。
+            st.caption(f"行情的终点上限：**{real_target:%Y-%m-%d}**"
+                       "（最近一个已收盘的交易日）。")
+            if end > real_target.date():
+                errors.append(
+                    f"行情最远只能到 {real_target:%Y-%m-%d}"
+                    f"（最近已收盘交易日），当前结束日 {end} 超出了。"
                 )
 
-        # ---------------------------------------------------------- 区间
-        st.subheader("3 · 区间与资金")
-        col_a, col_b = st.columns(2)
-        with col_a:
-            start = st.date_input(
-                "起始", key=keys.START,
-                **_initial(keys.START, _parse_date(DEFAULT_START)))
-        with col_b:
-            # 结束日初值 = 最近一个**已收盘**交易日（当天盘中那根没走完的 K 线
-            # 不算）。★ 只当**初值**用：用户手动改过之后 `_initial` 看到
-            # session_state 里已有值就不传初值了，不会天天覆盖他填的日期。
-            end = st.date_input(
-                "结束", key=keys.END,
-                **_initial(keys.END, real_target.date()))
-        # 上限由**数据源**决定，不由用户决定：行情最远只有到最近已收盘交易日。
-        # 这里只**报错**、不偷偷把它改小——悄悄改掉用户填的日期，他会以为
-        # 自己回测到了 2026 年。
-        st.caption(f"行情的终点上限：**{real_target:%Y-%m-%d}**"
-                   "（最近一个已收盘的交易日）。")
-        if end > real_target.date():
-            errors.append(
-                f"行情最远只能到 {real_target:%Y-%m-%d}"
-                f"（最近已收盘交易日），当前结束日 {end} 超出了。"
+        with card_bench:
+            # ★ 基准也必须是代码：中文简称在行情通道里取不到。
+            bench_text = st.text_input(
+                "基准（6 位代码，留空＝不设）",
+                key=keys.REAL_BENCHMARK,
+                **_initial(keys.REAL_BENCHMARK, DEFAULT_BENCHMARK),
+                help=f"例如中证500ETF 是 {DEFAULT_BENCHMARK}。",
             )
-        initial_cash = st.number_input(
-            "初始资金（元）", min_value=10_000.0, max_value=1e9,
-            step=100_000.0, format="%.0f",
-            key=keys.CASH, **_initial(keys.CASH, 1_000_000.0))
-        warmup = st.number_input(
-            "预热交易日", min_value=0, max_value=250, step=5,
-            key=keys.WARMUP, **_initial(keys.WARMUP, 0),
-            help="设成 0 时，动量策略在前 N 个交易日空仓（净值平坦）——"
-                 "这是「不回补历史」的诚实结果。")
+            benchmark = bench_text.strip() or None
+            if benchmark is not None and not is_quote_code(benchmark):
+                errors.append(
+                    f"基准 {benchmark!r} 不是可取的 6 位代码。"
+                    f"中证500ETF 请填 {DEFAULT_BENCHMARK}。"
+                )
+            elif benchmark and benchmark in names.default_table():
+                # 基准**不接受名字**（它只有一格，还要参与报表里的相对指标
+                # 计算，换名字＝换一整列数），所以这里只把代码翻成名字给人看
+                # ——免得用户盯着 `510500` 反复确认是不是他要的那只。
+                st.caption(f"基准是 {names.default_table().label(benchmark)}")
 
-        # ---------------------------------------------------------- 基准
-        st.subheader("4 · 基准")
-        # ★ 基准也必须是代码：中文简称在行情通道里取不到。
-        bench_text = st.text_input(
-            "基准（6 位代码，留空＝不设）",
-            key=keys.REAL_BENCHMARK,
-            **_initial(keys.REAL_BENCHMARK, DEFAULT_BENCHMARK),
-            help=f"例如中证500ETF 是 {DEFAULT_BENCHMARK}。",
-        )
-        benchmark = bench_text.strip() or None
-        if benchmark is not None and not is_quote_code(benchmark):
-            errors.append(
-                f"基准 {benchmark!r} 不是可取的 6 位代码。"
-                f"中证500ETF 请填 {DEFAULT_BENCHMARK}。"
+            # 成本与成交模式放在这张卡里：它们和基准一样，都是**不随策略变**
+            # 的全局口径（"这份结果是怎么算出来的"），而左边那张卡装的是
+            # 这只标的、这套策略的**参数**。两张卡的分工就是"参数 / 口径"。
+            #
+            # ★ 这两项是**下拉，不是 radio**（2026-09-19 从 radio 改过来）。
+            #   主区里所有 radio 共用行情页那排周期标签的样式（整格等分、
+            #   圆点藏掉、蓝色下划线），这两项做成 radio 就是两条整宽的大
+            #   标签。下拉也顺手省掉了原来那个「高级」折叠——两项各占一行，
+            #   不必再点一次。换控件类型不影响 `keys.COST` / `keys.FILL`
+            #   这个身份，所以「载入某一格」那套照旧。
+            #
+            # ★ 两个下拉都带 `help=`，而 `help` 要的是**当前那一项的全文**：
+            #   卡片只有半屏宽，`realistic` 那条说明六十来个字放不下——实测
+            #   1440 与 1680 下都截到「过户费 0.1bp」为止，而**展开的候选列表
+            #   和控件同宽，也一样截**，所以全文在页面上根本没有别处可看。
+            #   `presets.COST_PRESETS` 的文案**不许为了排版缩短**：那是界面上
+            #   唯一讲清"真实成本"扣了哪几项的地方，缩短等于把口径说明删掉。
+            cost_preset = st.selectbox(
+                "成本模型", options=list(COST_PRESETS),
+                format_func=lambda key: COST_PRESETS[key],
+                key=keys.COST,
+                help=COST_PRESETS[_current_choice(keys.COST, COST_PRESETS)],
             )
-        elif benchmark and benchmark in names.default_table():
-            # 基准**不接受名字**（它只有一格，还要参与报表里的相对指标计算，
-            # 换名字＝换一整列数），所以这里只把代码翻成名字给人看——
-            # 免得用户盯着 `510500` 反复确认是不是他要的那只。
-            st.caption(f"基准是 {names.default_table().label(benchmark)}")
+            fill = st.selectbox(
+                "成交模式", options=list(FILL_MODES),
+                format_func=lambda key: FILL_MODES[key],
+                key=keys.FILL,
+                help=FILL_MODES[_current_choice(keys.FILL, FILL_MODES)],
+            )
+            if fill != "next_open":
+                st.warning(
+                    "当前不是默认的 `next_open`。`legacy` 复刻的是旧代码的"
+                    "**前视偏差**（用决策时刻还不存在的价格成交），"
+                    "只用来看「修好了多少」，不要用它评估策略。"
+                )
+            st.caption(
+                "提示：把成本切成零成本，可以看见自检清单里那条"
+                "「成本拖累量级」检查从正常值掉出去——那是唯一能发现"
+                "「成本整个没接上」的东西。"
+            )
 
-        # ---------------------------------------------------------- 浏览
-        #
-        # ★ 排在「4 · 基准」**之后**：候选里要含基准（基准那份行情也值得
-        # 看一眼），而基准的控件在上面。
-        browse_code: str | None = None
-        if mode == MODE_BROWSE:
-            st.subheader("5 · 浏览哪一只")
+    # ------------------------------------------------------------ 浏览
+    #
+    # ★ 在 `_backtest_container` **外面**：浏览模式下那个容器是折叠的
+    #   expander，而这张卡正是浏览**唯一**要看的东西，折进去就成了"要用
+    #   的东西收在'数据浏览用不到'里"。
+    #
+    # ★ 排在「基准」那张卡**之后**：候选里要含基准（基准那份行情也值得
+    # 看一眼），而基准的控件在上面。
+    browse_code: str | None = None
+    if mode == MODE_BROWSE:
+        (card,) = _cards_row(("浏览哪一只",))
+        with card:
             options = [*codes, *([benchmark] if benchmark else [])]
             if options:
                 browse_code = st.selectbox(
@@ -836,34 +931,42 @@ def _render_config_panel() -> tuple[dict[str, Any], list[str]]:
                 # Streamlit 清掉（不渲染的控件 key 不保留），只有它能记住。
                 st.session_state[keys.BROWSE_TARGET] = browse_code
             else:
-                st.caption("先在上面「1 · 标的」里选至少一个标的。")
+                st.caption("先在上面「标的」那张卡里选至少一个标的。")
 
-        # ---------------------------------------------------------- 扫描
-        sweep_axes: tuple[sweep.SweepAxis, ...] | None = None
-        sweep_metric = sweep.HEAT_METRICS[0].key
-        if mode == MODE_SWEEP:
+    # ------------------------------------------------------------ 扫描
+    sweep_axes: tuple[sweep.SweepAxis, ...] | None = None
+    sweep_metric = sweep.HEAT_METRICS[0].key
+    if mode == MODE_SWEEP:
+        (card,) = _cards_row(("扫描设置",))
+        with card:
             sweep_axes, sweep_metric, sweep_errors = _render_sweep(strategy)
-            errors.extend(sweep_errors)
+        errors.extend(sweep_errors)
 
-        # ---------------------------------------------------------- 校验
-        #
-        # ★ 数据浏览**跳过参数校验**：这一页不跑策略，权重和为 1.5 与它毫无
-        # 关系。挡住它只会让用户在一个与当前页面无关的地方看到红字。
-        # 剩下的那条（至少选一个标的）对两个模式都成立，所以照样拦。
-        all_errors = list(errors)
-        if mode != MODE_BROWSE:
-            all_errors += validate_params(strategy, raw_params, codes)
-        _render_errors(all_errors)
+    # ------------------------------------------------------------ 校验
+    #
+    # ★ 数据浏览**跳过参数校验**：这一页不跑策略，权重和为 1.5 与它毫无
+    # 关系。挡住它只会让用户在一个与当前页面无关的地方看到红字。
+    # 剩下的那条（至少选一个标的）对两个模式都成立，所以照样拦。
+    all_errors = list(errors)
+    if mode != MODE_BROWSE:
+        all_errors += validate_params(strategy, raw_params, codes)
+    _render_errors(all_errors)
 
-        # 浏览模式没有运行按钮：这一页是**看**数据的，没有"运行"这个动作。
-        # 按钮没有状态，藏掉不丢任何东西（与控件不同）。
-        submitted = False
-        if mode != MODE_BROWSE:
+    # 浏览模式没有运行按钮：这一页是**看**数据的，没有"运行"这个动作。
+    # 按钮没有状态，藏掉不丢任何东西（与控件不同）。
+    submitted = False
+    if mode != MODE_BROWSE:
+        # 按钮**右对齐**：它作用在这一整页的配置上，跟着某一张卡走会让人以为
+        # 只作用于那张卡。左格空着是刻意的——`st.columns` 只有比例，没有
+        # "靠右"这种参数，而按比例留白正好就是"贴着右边"。
+        _, right = st.columns((3, 1))
+        with right:
             submitted = st.button(
-                "▶ 运行回测", type="primary", key=keys.RUN,
+                "▶ 开始扫描" if mode == MODE_SWEEP else "▶ 运行回测",
+                type="primary", key=keys.RUN,
                 disabled=bool(all_errors),
                 # `st.button` 的宽度默认是 `content`（按钮只有文字那么宽），
-                # 这里要撑满侧栏。注意**不是** `use_container_width`：
+                # 这里要撑满右边那格。注意**不是** `use_container_width`：
                 # 那个参数过了 2025-12-31 的移除期限，每次渲染都会往 stderr
                 # 打一条废弃告警（今天是 2026-09）。`st.dataframe` 那边
                 # 反而不用写——它的 `width` 默认就是 `stretch`。
@@ -1032,7 +1135,6 @@ def _render_sweep(
     options = list(by_key)
     errors: list[str] = []
 
-    st.subheader("5 · 扫描设置")
     st.caption(
         "每个格子跑一次完整回测。**纵轴是行、横轴是列**"
         "（第 0 轴变化最慢）——热力图的行列与下面明细表的行按同一个规则排，"
@@ -1043,7 +1145,9 @@ def _render_sweep(
         spec = by_key[axis_key]
         return f"{spec.label}（{'策略参数' if spec.target == 'param' else '全局开关'}）"
 
-    col_y, col_x = st.columns(2)
+    # 一行三个：两个轴 + 看哪个指标。指标排在**同一行**是有意的——它和两个
+    # 轴一样是"这一张网格怎么看"，不是下面那张明细表的属性。
+    col_y, col_x, col_metric = st.columns(3)
     with col_y:
         y_key = st.selectbox(
             "纵轴（行）", options=options, format_func=_label,
@@ -1059,31 +1163,48 @@ def _render_sweep(
             **_initial_index(keys.SWEEP_AXIS_X, 1 if len(options) > 1 else 0),
         )
 
-    # ★ 两个轴选中**同一个维度**时只画一个取值编辑器。
+    # 看哪个指标。**只影响怎么看，不影响配置**——所以它换一下不该让已经
+    # 跑出来的结果作废，也因此它不在可扫的轴里。
+    metric_labels = [column.label for column in sweep.HEAT_METRICS]
+    with col_metric:
+        metric_choice = st.selectbox(
+            "热力图指标", options=metric_labels, key=keys.SWEEP_METRIC,
+            **_initial_index(keys.SWEEP_METRIC, 0),
+            help="颜色方向随指标变：「年化波动」是越小越好，其余都是越大越好。"
+                 "colorbar 上会写明方向。",
+        )
+    metric = sweep.HEAT_METRICS[metric_labels.index(metric_choice)].key
+
+    # 第二行：一个轴一个取值编辑器，按轴分列。
     #
+    # ★ 两个轴选中**同一个维度**时只画一个编辑器（`dict.fromkeys` 去重）。
     # 画两个的话会生成两个同 key 的控件，Streamlit 抛
     # `StreamlitDuplicateElementKey` ——整页白屏。而它本该只是一句
     # "换一个轴"的提示，用户还来得及自己改回来。
+    # ★ 列数因此是**算出来的**（1 或 2），不能写死 2：写死的话那个重复的
+    # 情况下右边会空出一格，看着像"另一个轴的编辑器丢了"。
     raws: dict[str, Any] = {}
-    for axis_key in dict.fromkeys((y_key, x_key)):
+    order = list(dict.fromkeys((y_key, x_key)))
+    for axis_key, column in zip(order, st.columns(len(order))):
         spec = by_key[axis_key]
         widget = keys.sweep_values_key(axis_key)
 
-        if spec.numeric:
-            raws[axis_key] = st.text_input(
-                f"「{spec.label}」的取值（逗号分隔）", key=widget,
-                **_initial(widget, _join_values(spec.default)),
-                help=spec.help or "用逗号分隔，会自动去重并升序排列。",
-            )
-        else:
-            raws[axis_key] = st.multiselect(
-                f"「{spec.label}」的取值",
-                options=list(spec.choices),
-                format_func=spec.label_for,
-                key=widget,
-                **_initial_default(widget, list(spec.default)),
-                help=spec.help,
-            )
+        with column:
+            if spec.numeric:
+                raws[axis_key] = st.text_input(
+                    f"「{spec.label}」的取值（逗号分隔）", key=widget,
+                    **_initial(widget, _join_values(spec.default)),
+                    help=spec.help or "用逗号分隔，会自动去重并升序排列。",
+                )
+            else:
+                raws[axis_key] = st.multiselect(
+                    f"「{spec.label}」的取值",
+                    options=list(spec.choices),
+                    format_func=spec.label_for,
+                    key=widget,
+                    **_initial_default(widget, list(spec.default)),
+                    help=spec.help,
+                )
 
     axes: list[sweep.SweepAxis] = []
     for axis_key in (y_key, x_key):
@@ -1092,17 +1213,6 @@ def _render_sweep(
             errors.append(error)
         else:
             axes.append(axis)
-
-    # 看哪个指标。**只影响怎么看，不影响配置**——所以它换一下不该让已经
-    # 跑出来的结果作废，也因此它不在可扫的轴里。
-    metric_labels = [column.label for column in sweep.HEAT_METRICS]
-    metric_choice = st.selectbox(
-        "热力图指标", options=metric_labels, key=keys.SWEEP_METRIC,
-        **_initial_index(keys.SWEEP_METRIC, 0),
-        help="颜色方向随指标变：「年化波动」是越小越好，其余都是越大越好。"
-             "colorbar 上会写明方向。",
-    )
-    metric = sweep.HEAT_METRICS[metric_labels.index(metric_choice)].key
 
     if errors:
         return None, metric, errors

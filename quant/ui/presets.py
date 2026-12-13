@@ -69,9 +69,8 @@ DEFAULT_BENCHMARK = "510500"
 #: 侧栏顶部的一级导航。**选项值就是这四个中文字**——和 `MODES` 一样，它们会被
 #: 写进 `session_state[keys.NAV]`，改文案等于改状态键里存的东西。
 #:
-#: ★ 这一层**目前只是壳**：点它只换高亮，不动下面的内容。四个分区各自装什么
-#: 写在 `widgets._NAV_STYLE` 的 tooltip 里；图标（streamlit 语法）也在那里，
-#: 因为这个模块必须保持 streamlit 无关。
+#: 四个分区的名称是界面状态值，改文案时要同步迁移 `session_state`；图标与帮助
+#: 文案（Streamlit 语法）放在 `widgets._NAV_STYLE`，本模块保持 Streamlit 无关。
 NAV_SECTIONS: tuple[str, ...] = ("行情", "交易", "工具", "量化")
 
 #: 默认停在哪一格。★ 是「量化」而不是列表第一项：一级导航的默认项应该指向

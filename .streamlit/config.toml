@@ -9,10 +9,14 @@
 
 [theme]
 base = "light"
-primaryColor = "#2f6fdd"
-backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#f2f4f7"
-textColor = "#1f2733"
+primaryColor = "#2563eb"
+backgroundColor = "#f6f8fc"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#172033"
+borderColor = "#e2e8f0"
+dataframeHeaderBackgroundColor = "#f1f5f9"
+greenColor = "#138a63"
+redColor = "#c43d4c"
 font = "sans serif"
 
 [client]

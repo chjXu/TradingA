@@ -42,8 +42,8 @@ __all__ = [
     # 控件键 · 数据浏览
     "BROWSE_CODE",
     # 控件键 · 行情
-    "MARKET_OVERLAY", "MARKET_OVERLAY_ROW", "MARKET_PERIOD", "MARKET_SELECT",
-    "market_key", "overlay_key", "overlay_row_key", "period_key",
+    "MARKET_OVERLAY", "MARKET_PERIOD", "MARKET_SELECT",
+    "market_key", "overlay_key", "period_key",
     # 控件键 · 扫描
     "SWEEP_AXIS_Y", "SWEEP_AXIS_X", "SWEEP_VALUES", "SWEEP_TABLE",
     "SWEEP_METRIC",
@@ -108,12 +108,7 @@ RUN = global_key("run")
 #: 模式开关。**是控件键**——「载入」要把它切回单次回测。
 MODE = global_key("mode")
 
-#: 模式标签栏（「单次回测 / 参数扫描」那一排）的**容器**。
-#:
-#: ★ 这是 **CSS 钩子，不是控件的 key**——模式那个 radio 自己的 key 仍是 `MODE`。
-#:   容器上带 key 时 streamlit 会生成 `st-key-q_mode_bar` 这个类名，`app._CSS`
-#:   用它把那排标签钉住（主区里所有 radio 共用一组"整格等分"的规则，两条标签
-#:   摊满一行就是两个半屏宽的大块）。改这个值等于让那条规则静默失效。
+#: 模式 segmented control 的容器 key，供界面测试稳定定位。
 MODE_BAR = global_key("mode_bar")
 
 #: 一级导航那四个按钮的 key 前缀（一个分区一个），与选中态 `NAV`（见「状态键」
@@ -188,16 +183,7 @@ MARKET_SELECT = global_key("market_select")
 
 
 def market_key(panel: str) -> str:
-    """某个行情区域的下拉 key：`q_market_select_<区域名>`。
-
-    ★ **必须含区域名**：四个下拉是**同一轮渲染里的四个控件**，共用一个 key 会抛
-    `StreamlitDuplicateElementKey`，整页白屏。和 `nav_key` / `param_key` /
-    `sweep_values_key` 是同一条规矩。
-
-    ★ 用**区域名**（`"国内指数"`）而不是下标：区域是可增删的，下标会随着插入
-    一个区域而整体挪位——那时 `session_state` 里存着的选择会**静默跑到另一个
-    区域头上**，看起来像"下拉自己变了"。区域名是稳定的。
-    """
+    """某个市场分区的标的控件 key：`q_market_select_<分区名>`。"""
     return f"{MARKET_SELECT}_{panel}"
 
 
@@ -206,13 +192,7 @@ MARKET_PERIOD = global_key("market_period")
 
 
 def period_key(panel: str) -> str:
-    """某个行情区域的周期控件 key：`q_market_period_<区域名>`。
-
-    ★ 和 `market_key` 是同一条规矩、同一个理由：四格是**同一轮渲染里的四个
-      控件**，共用一个 key 直接 `StreamlitDuplicateElementKey` 白屏；而含的是
-      **区域名**不是下标，因为区域可增删，下标一挪位，`session_state` 里的选择
-      会静默跑到别的那一格头上。
-    """
+    """某个市场分区的周期控件 key：`q_market_period_<分区名>`。"""
     return f"{MARKET_PERIOD}_{panel}"
 
 
@@ -221,35 +201,22 @@ MARKET_OVERLAY = global_key("market_overlay")
 
 
 def overlay_key(panel: str) -> str:
-    """某个行情区域的叠线控件 key：`q_market_overlay_<区域名>`。
-
-    ★ 和 `period_key` / `market_key` 是同一条规矩、同一个理由：四格是**同一轮
-      渲染里的四个控件**，共用一个 key 直接 `StreamlitDuplicateElementKey`
-      白屏；而含的是**区域名**不是下标，因为区域可增删，下标一挪位，
-      `session_state` 里的选择会静默跑到别的那一格头上——那一格于是叠着
-      布林线而用户以为自己点的是均线。
-    """
+    """某个市场分区的叠线控件 key：`q_market_overlay_<分区名>`。"""
     return f"{MARKET_OVERLAY}_{panel}"
 
 
-#: 行情页「叠线 + 读数」那一行外面的**容器**，key 前缀。
-MARKET_OVERLAY_ROW = global_key("market_overlay_row")
+#: 主区行情分区控件与它们的非控件记忆。未显示的控件会由 Streamlit 清理，
+#: 所以要把最后选择另存一份，切换市场组或页面后才能恢复。
+MARKET_VIEW = "market_view"
+MARKET_PANEL = "market_panel"
+MARKET_LAST_VIEW = global_key("market_last_view")
+MARKET_LAST_PANEL = global_key("market_last_panel")
+MARKET_SAVED = global_key("market_saved")
 
 
-def overlay_row_key(panel: str) -> str:
-    """那一行外面那层容器的 key：`q_market_overlay_row_<区域名>`。
-
-    ★ **它不是控件键**——它套在 `widgets.market_overlay_row` 外面，唯一的用处
-      是让 `st.container(key=...)` 给 DOM 添一个 `st-key-q_market_overlay_row_*`
-      的类名，好让 `app._CSS` 能**只**给这一行的左格钉宽度（`st.columns` 只收
-      比例，收不了"至少多少像素"，而比例在窄窗口下会截断，见
-      `widgets._OVERLAY_SELECT_WIDTH`）。所以这个类名是**接口**，改名等于那条
-      CSS 静默失效（页面看着只是"叠线那格变宽了"）。
-    ★ 区域名不是下标，理由同 `overlay_key`（区域可增删）。
-    ★ key 和 `overlay_key` **必须不同**：同一个 key 上既有容器又有控件，
-      streamlit 的重复键检查会当场抛 `StreamlitDuplicateElementKey`。
-    """
-    return f"{MARKET_OVERLAY_ROW}_{panel}"
+def market_saved_key(field: str, panel: str) -> str:
+    """某个市场组控件的非控件记忆键。"""
+    return f"{MARKET_SAVED}_{field}_{panel}"
 
 
 # --------------------------------------------------------------- 控件键 · 扫描
@@ -258,8 +225,8 @@ SWEEP_AXIS_Y = global_key("sweep_axis_y")
 SWEEP_AXIS_X = global_key("sweep_axis_x")
 #: 热力图看哪个指标。**是控件键**——它只影响怎么看，不影响配置。
 #:
-#: ★ 它**不属于扫描的轴**：改它不该让已经跑出来的结果作废。放在侧栏只是
-#: 因为"扫描的设置"该收在一处。
+#: ★ 它**不属于扫描的轴**：改它不该让已经跑出来的结果作废。与扫描设置放在
+#: 同一张配置卡上，方便一起调整。
 SWEEP_METRIC = global_key("sweep_metric")
 #: 两个轴的取值文本，`{轴名: "5,10,20"}`。**是控件键**（每轴一个输入框）。
 SWEEP_VALUES = global_key("sweep_values")
@@ -280,7 +247,7 @@ SWEEP_RESULT = global_key("sweep_result")
 #: 待载入的 `{控件键: 值}`。
 #:
 #: ★ 它**必须是非控件键**。行选发生在 `views.render_sweep` 里，那一刻
-#: `render_sidebar()` 早已跑完——直接写参数控件的 key 会抛
+#: 参数控件已经实例化——直接写参数控件的 key 会抛
 #: `StreamlitWidgetAlreadyInstantiatedError`。所以先写这里，
 #: 下一次 run 的最开头再倒进真正的控件键。
 PENDING_LOAD = global_key("pending_load")

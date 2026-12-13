@@ -62,6 +62,7 @@ _LAZY_EXPORTS = {
     "Order": "quant.backtest.order",
     "CostModel": "quant.portfolio.cost",
     "TradingRules": "quant.backtest.broker",
+    "PaperAccount": "quant.paper",
     # 绩效分析
     "summarize": "quant.analytics.summary",
     "sanity_checks": "quant.analytics.summary",

@@ -1,4 +1,4 @@
-"""左侧配置面板。**这是全项目唯一 import streamlit 的地方之一。**
+"""界面控件与配置面板。**这是全项目唯一 import streamlit 的地方之一。**
 
 控件本身不含判断逻辑——每个控件生成**界面原始值**，翻译与校验都交给
 `schema`。所以这个模块里没有一处 `if strategy == ...`：策略之间的差异
@@ -67,7 +67,8 @@ __all__ = [
     "market_select",
     "nav_blurb",
     "render_config_panel",
-    "render_sidebar",
+    "render_navigation",
+    "render_tools",
 ]
 
 
@@ -191,8 +192,8 @@ def _render_names_table() -> None:
     自动过期（`data/names.py` 顶部），所以它可能陈旧——改名 / ST / 新股 /
     退市都会让它漂。不写日期，用户会默认它是"现在的名字"，而它可能是一年前的。
 
-    ★ 挤成一行是有意的：这块是**维护动作**，不是每天要看的东西，可它每次
-    渲染都占三行侧栏。按钮在右边、状态在左边，读起来是"这行是说表的"。
+    ★ 挤成一行是有意的：这块是**维护动作**，不是每天要看的东西。按钮在右边、
+    状态在左边，读起来是"这行是说表的"。
     """
     col_info, col_button = st.columns([2.2, 1])
     with col_button:
@@ -384,44 +385,39 @@ def _current_choice(key: str, options: dict[str, str]) -> str:
 #: 空一块——看不出是 bug。所以只挑 Material 那一套里标准的名字，别用品牌图标。
 _NAV_STYLE: dict[str, tuple[str, str]] = {
     "行情": (":material/candlestick_chart:", "看行情本身：K 线、缺口、涨跌停一字板、零成交。"),
-    "交易": (":material/swap_horiz:", "下单与成交。还没有实盘那套东西，这一格先空着。"),
-    "工具": (":material/build:", "名称表、行情缓存这些杂项。还没搬进来。"),
+    "交易": (":material/swap_horiz:", "模拟账户、订单、持仓与成交记录。"),
+    "工具": (":material/build:", "本地行情缓存与标的名称表维护。"),
     "量化": (":material/functions:", "策略回测与参数扫描。"),
 }
 
 
+def render_tools() -> None:
+    """本地数据维护入口：清理行情缓存、刷新名称表。"""
+    st.title("工具")
+    st.caption("维护本地行情缓存与标的名称数据。")
+    cache_card, names_card = st.columns(2, border=True)
+    with cache_card:
+        st.subheader(":material/database: 行情缓存")
+        _render_real_cache()
+    with names_card:
+        st.subheader(":material/list_alt: 标的名称表")
+        _render_names_table()
+
+
 def _render_nav() -> str:
-    """侧栏顶部的**一级导航**：四个带图标的按钮，选中的那个是蓝底。
-
-    ★ 这一层**目前只是壳**：点它只换高亮，下面的内容不动。所以选中的那一格会
-    把自己的说明写一行小字出来（`_NAV_STYLE` 的第二项）——"点了一下什么都没
-    发生"必须看得出来是还没接上，而不是坏了。
-
-    ★ 选中态存在 `session_state[keys.NAV]`，不靠按钮的返回值：`st.button` 只在
-    **被按下的那一轮**返回真，下一轮就变回 False——光靠它记不住"现在在哪一格"，
-    页面上会变成"刚点亮的那个又灭了"。写 `NAV` 是安全的：它是我们自己拥有的
-    状态键，不是控件键，不受"渲染后不能赋值"那条限制（见 `keys.PENDING_LOAD`）。
-
-    ★ 但**光写状态还不够，必须 `st.rerun()`**。`type=` 是**画的参数**：它在这一轮
-    渲染这个按钮的时候就已经定了，而"被按下"是渲染**之后**才知道的——于是
-    不 rerun 的话，点完的那一轮高亮还留在**旧**格子上，要等下一次交互才跟上
-    （实测：`.click().run()` 之后断言 `proto.type == "primary"` 拿到 `secondary`）。
-    这和「载入某一格」需要 `st.rerun()` 是同一个坑，同一套解法。
-
-    ★ 说明那行小字**不在这里画**：主区（`views.render_section_placeholder`）已经
-    写了同一句话，侧栏再写一遍就是同一屏上两遍。
-    """
-    current = st.session_state.setdefault(keys.NAV, NAV_DEFAULT)
-    for section in NAV_SECTIONS:
-        icon, blurb = _NAV_STYLE[section]
-        if st.button(
-            section, key=keys.nav_key(section), icon=icon, help=blurb,
-            type="primary" if section == current else "secondary",
-            width="stretch",
-        ):
-            st.session_state[keys.NAV] = section
-            st.rerun()
-    return current
+    """主区顶部的一级导航，使用原生分段控件保存当前页面。"""
+    st.markdown("### :material/query_stats: 量化研究")
+    st.caption("A 股策略研究 · 行情分析 · 本地模拟交易")
+    st.session_state.setdefault(keys.NAV, NAV_DEFAULT)
+    return st.segmented_control(
+        "工作区",
+        options=list(NAV_SECTIONS),
+        format_func=lambda section: f"{_NAV_STYLE[section][0]} {section}",
+        key=keys.NAV,
+        required=True,
+        width="stretch",
+        help=" · ".join(f"{section}：{_NAV_STYLE[section][1]}" for section in NAV_SECTIONS),
+    )
 
 
 def nav_blurb(section: str) -> str:
@@ -430,262 +426,94 @@ def nav_blurb(section: str) -> str:
 
 
 def market_select(panel: MarketPanel) -> str:
-    """行情页一个区域的选标的下拉。返回**选中的代码**。
-
-    ★ 选项标签是 `代码 · 中文名`：只给代码没人认得出（`sh513880` 是什么？），
-      只给名字又取不了数（真实通道只认代码）。两个都给，用户才知道自己在选
-      什么，也才看得出**选中的是哪一只**。
-
-    ★ `key` 含**区域名**（`keys.market_key`）：四个下拉是同一轮渲染里的四个
-      控件，共用 key 会抛 `StreamlitDuplicateElementKey` 整页白屏。不用下标
-      是因为区域可增删，下标一挪位，存着的选择会**静默跑到别的那一格头上**。
-
-    ★ `format_func` 而不是把标签拼进选项值：`session_state` 里存的必须是
-      **代码**（`views` 要拿它去取数），存的要是 `"sh513880 · 日经225ETF华安"`
-      那种字符串，取数时还得再切一刀——而那一刀切错了没人会发现。
-
-    ★ **标签不显示**（`label_visibility="collapsed"`），但不是删掉：下拉里
-      每一行已经写着「代码 · 中文名」，上面再印一句「看哪只」是重复；而这一格
-      的边界由外面那个带边框的列画（`app._market_page` 的 `st.columns(border=True)`），
-      四个下拉各自已经在自己的框里，不需要再靠一行字去认。
-      留着 label 本身是因为它还在 DOM 里（无障碍读屏要念它），只是肉眼看不见。
-    """
+    """Select a symbol from the active market group and remember the choice."""
     options = [code for code, _ in panel.choices]
     labels = dict(panel.choices)
-    return st.selectbox(
+    widget_key = keys.market_key(panel.title)
+    saved_key = keys.market_saved_key("code", panel.title)
+    saved = st.session_state.get(saved_key)
+    if widget_key not in st.session_state and saved in options:
+        st.session_state[widget_key] = saved
+    code = st.selectbox(
         "看哪只", options,
-        key=keys.market_key(panel.title),
+        key=widget_key,
         format_func=lambda code: f"{code} · {labels[code]}",
-        label_visibility="collapsed",
+        label_visibility="visible",
         width="stretch",
     )
+    st.session_state[saved_key] = code
+    return code
 
 
 def market_period(panel: MarketPanel) -> MarketPeriod:
-    """某个行情区域框里的「周期」：**整格宽的一排标签栏**（日K / 周K / 月K / 年K）。
-
-    ★ **每格一个，就在那个框里面、在最上面**——用户明确要的位置（"放在每个
-      子框当中"）：周期是"这张图"的属性，摆在页头会让人以为它只作用于某一张图。
-
-    ★ **2026-09-18 重新布局成东财那一排**：整格宽、四格等分、选中的那个**蓝字
-      + 蓝下划线**（东财的 `分时 五日 日K 周K 月K 更多▾` 就是这一排，用户点名
-      "跟东财一样"）。★ 它原来和别人挤在同一行的 2/7 里，四个选项**当场折成
-      两行**（实测：`日线 周线` / `月线 年线`）——所以那次改的不是好看，是它
-      本来就摆不下。
-
-    ★ 控件本身还是 `st.radio(horizontal=True)`——"标签栏"那个样子是
-      `app._CSS` 里几条 `stRadioOption` 规则画出来的（选中态在 DOM 上就是
-      `data-selected="true"`，圆点是个空 `div`，两条都按实测的 DOM 写）。
-      ★ **别为了这个换控件**：`radio` 是 `session_state` + `AppTest` 都认的那一个，
-      换成自己拼的 HTML 按钮就等于把"选中了哪个"从 streamlit 手里拿走。
-
-    ★ 标签**收起来**（`collapsed`）：这一排自己在最上面一格，但它上下都是控件，
-      再摊开一行「周期」只是多占一行。删掉 label 也不行——那样读屏软件念不出
-      来这个控件是干什么的。
-
-    ★ `session_state` 里存的是**标签**（"周K"），和 `MODES` / `NAV_SECTIONS`
-      同一条规矩——所以返回给调用方的是**周期对象**，翻译只在这一处做：
-      `market` 拿到的是能直接用的东西（`window` / `resample` / `view_window`
-      都要它），不必各自再解析一遍中文。
-
-    ★ key 含**区域名**（`keys.period_key`），和下面那个标的下拉同一条规矩：四个是
-      同轮渲染的四个控件，共用一个 key 会白屏；而含名字不含下标，是因为区域
-      可增删，下标一挪位选择会静默跑到别的那一格头上。
-    """
+    """Select a chart period and remember the choice for this market group."""
     labels = [period.label for period in MARKET_PERIODS]
-    choice = st.radio(
+    period_key = keys.period_key(panel.title)
+    saved_key = keys.market_saved_key("period", panel.title)
+    saved = st.session_state.get(saved_key)
+    if period_key not in st.session_state and saved in labels:
+        st.session_state[period_key] = saved
+    choice = st.segmented_control(
         "周期", labels,
-        index=labels.index(MARKET_PERIOD_DEFAULT),
-        key=keys.period_key(panel.title),
-        horizontal=True,
-        label_visibility="collapsed",
+        key=period_key,
+        **({"default": MARKET_PERIOD_DEFAULT} if period_key not in st.session_state else {}),
+        required=True,
+        width="stretch",
     )
+    st.session_state[saved_key] = choice
     return market.period_of(choice)
 
 
 def market_overlay(panel: MarketPanel) -> str:
-    """某个行情区域框里的「均线 / 布林线」——K 线那一格叠哪一套。返回**中文标签**。
-
-    ★ **二选一**（`OVERLAYS` 只有两项），不是一个复选框：布林线三条轨加上五条
-      均线一起画就是十一条线挤在一格里。这是用户 2026-09-18 点名要的形状，
-      照东财 K 线页那个「均线 ▾」下拉。
-
-    ★ **它是下拉，不是 `market_period` 那种横排 radio**（用户 2026-09-18 第二次
-      点名）：东财那一格本来就是「均线 ▾」一个按钮，点开再选——**照它的样子**。
-      和上面那排「日K 周K 月K 年K」形状不同是**故意的**，别"统一"成一种：
-      周期四个选项要一眼看全（券商 app 那排 K 线按钮），叠线两个选项、选完
-      只需要看见**选中的那一个**。
-
-    ★ 标签**收起来**（`collapsed`）：它右边紧挨着一行读数，摊开标签就是多占一行。
-      收起来只是**不显示**，label 不能删——删了读屏软件念不出这个控件是干什么的
-      （同 `market_period`）。
-
-    ★ `session_state` 里存的就是**界面上那个中文标签**（"均线" / "布林线"）。
-
-    ★ key 含**区域名**（`keys.overlay_key`）：四格是同轮渲染的四个控件，
-      共用一个 key 直接白屏。
-
-    ★ 它的位置**在这一格控件的第三行、那行读数左边**（`market_overlay_row`）：
-      东财那一页也是「均线 ▾」打头、后面跟着每条线的数值，而且这么排之后
-      "换了叠线"和"读数跟着换"这两件事**贴在一起**——它们是同一次选择的两面
-      （图和读数必须看同一个 `view.overlay`，见 `views.render_market_readout`）。
-    """
-    return st.selectbox(
+    """Select moving averages or Bollinger bands and remember the choice."""
+    widget_key = keys.overlay_key(panel.title)
+    saved_key = keys.market_saved_key("overlay", panel.title)
+    saved = st.session_state.get(saved_key)
+    if widget_key not in st.session_state and saved in OVERLAYS:
+        st.session_state[widget_key] = saved
+    overlay = st.selectbox(
         "叠线", list(OVERLAYS),
-        index=list(OVERLAYS).index(OVERLAY_DEFAULT),
-        key=keys.overlay_key(panel.title),
-        label_visibility="collapsed",
-        # ★ **死像素宽**（2026-09-18 起）：这个控件**不跟着窗口变**。
-        #   ★ 别想着写 `width="content"` 让它贴着字——本机这版 streamlit 的
-        #   `selectbox` **不收** `content`（只有 `stretch` 或一个整数像素），
-        #   传了当场 `StreamlitInvalidWidthError`，四格全白。
-        #   ★ 也别改回 `"stretch"` + 靠外面那格的**比例**去卡：比例是按窗口算的，
-        #   窗口一窄就截断，而**截断不报错**（详见 `_OVERLAY_SELECT_WIDTH`）。
-        width=_OVERLAY_SELECT_WIDTH,
+        key=widget_key,
+        **({"index": list(OVERLAYS).index(OVERLAY_DEFAULT)}
+           if widget_key not in st.session_state else {}),
+        label_visibility="visible",
+        width="stretch",
     )
+    st.session_state[saved_key] = overlay
+    return overlay
 
 
-#: 「均线 ▾」那个下拉的**死像素宽**（`market_overlay` 的 `width=`），
-#: 也是 `market_overlay_row` 左边那格的宽（那一格由 `app._CSS` 钉住）。
-#:
-#: ★ **2026-09-18 从"比例"改成"死像素"**。原来这一行是 `st.columns((1, 3))`：
-#:   左边那格有多少像素**跟着浏览器窗口走**，于是窗口一窄就截断，而**截断
-#:   不报错**（也不保证有省略号）。实测（playwright，视口宽 2560→800 各量一次，
-#:   控件内文需要的宽度是 **44px**）：
-#:
-#:       视口   下拉宽   内文宽
-#:       1280    85px     51px   ← 刚好放下
-#:       1100    62px     28px   ← 截断成「布…」
-#:        900    37px     16px   ← 只剩省略号
-#:
-#:   ★ 那次改动的经过，别重犯：用户说"均线框太大了" → 从 `1:3` 收到 `1:5`
-#:   → 用户回"框里的字都显示不全了"。**当时只在 1680px 下量过**，那一档确实
-#:   放得下。教训是**比例不能按"大窗口下刚好放得下"来定**——它总会在某个窗口
-#:   宽度上截断，而那种失败在页面上只表现为"字少了一截"。
-#: ★ 这个数怎么来的：**14px 下三个汉字 42px**，控件另有 **34px** 固定开销
-#:   （内边距 + 箭头），所以 76px 是下限；取 **96px** 留余量（四个框对齐、
-#:   主题字号将来变大一点也不至于当场截断）。★ **别往小改**：压到 76 以下
-#:   就是上面那张表里的"截断"那一行。
-#: ★ 右边那格（读数 `.q-lines`）**跟着窗口伸缩**，窄了只是按 `flex-wrap`
-#:   多折一行——那是这一页本来就认下来的行为，不是坏了。所以这个数是
-#:   **左边**的约束定的，和右边无关。
-#:
-#: ★ **这个数有两处，两边必须一致**（2026-09-18 定下来，实测见下）：
-#:   ①控件自己的 `width=`（这里，Python 端）——它保证**内容不截断**；
-#:   ②左格那条 CSS（`app._CSS` 里 `st-key-q_market_overlay_row_` 那条，
-#:     浏览器端）——它保证**格子也不留空档、也不被挤到溢出**。
-#:   只做 ①：窗口一宽，格子按比例能到两三百像素，比控件宽得多——下拉和读数
-#:   之间空一大截；只做 ②：CSS 哪天没命中（类名变了之类）就退回比例截断
-#:   那条老路，而**截断不报错**。所以两处都写，且写同一个数。
-#:   ★ 实测（playwright，改完之后量**真页面**，视口宽 2560→800 八档）：那一行
-#:   四格都在，左格恒 **96px**、下拉恒 **96px**、内容区 **62px**（装得下
-#:   「布林线」那 42px），全程不截断、不溢出。★ 那八档里**每一档**都是 96——
-#:   这正是"死像素"和比例的区别。
-_OVERLAY_SELECT_WIDTH = 96
 
 
 def market_controls(panel: MarketPanel) -> tuple[str, MarketPeriod]:
-    """一个区域框里**最上面那两行**：先整行的一排周期标签，再整行的选标的下拉。
-
-    ★ 2026-09-18 重新布局成东财那样（用户点名"跟东财一样，将日周月年K线重新
-      布局"），**从"三个控件挤一行"改成两行各占整格**：
-
-          日K   周K   月K   年K          ← 整行标签栏（`market_period`）
-          [sh000001 · 上证指数      ▾]   ← 整行（`market_select`）
-
-      ★ 原来那版是 `st.columns((3, 2, 2))` 里塞三个控件，周期只有 2/7 宽，四个
-      标签**当场折成两行**（实测 `日线 周线` / `月线 年线`）——所以那次不是
-      "换个好看的排法"，是它本来就摆不下。整行之后四格等分，谁都不折。
-
-    ★ 代价认下来了：一格**多出一行**（两行控件变三行，第三行见
-      `market_overlay_row`）。这正是以前三个挤一行要省的东西——现在用东财的
-      排法换掉了，别拿"高度"当理由改回去。
-
-    ★ 三件事仍然是三处独立的摆位，各自还是独立函数（`market_select` /
-      `market_period` / `market_overlay`）。它们的 `key` 都含区域名
-      （`keys.market_key` / `keys.period_key` / `keys.overlay_key`），
-      分成几行都不改变这一点。
-
-    ★ 返回 `(代码, 周期对象)`——叠线不在里面：它和那行读数是**同一行**
-      （`market_overlay_row`），而读数要拿到 `PanelView` 才画得出来，
-      那个值要在 `market.build` **之后**才有。
-    """
-    period = market_period(panel)
-    code = market_select(panel)
+    """Render the symbol and period controls above the focused market chart."""
+    code_col, period_col = st.columns([1.65, 1])
+    with code_col:
+        code = market_select(panel)
+    with period_col:
+        period = market_period(panel)
     return code, period
 
 
 def market_overlay_row(panel: MarketPanel) -> tuple[str, DeltaGenerator]:
-    """框里**第三行**：左边「均线 ▾」，右边是那行读数要写进去的**槽位**。
-
-    ★ 返回那个空列（`DeltaGenerator`）而不是自己画读数，是因为读数的内容是
-      `views.render_market_readout(view)`，而 `view` 只有在 `market.build`
-      之后才存在——那时这一行早就摆好了。`app._market_page` 于是：
-
-          overlay, slot = widgets.market_overlay_row(panel)
-          view = market.build(..., overlay=overlay)
-          with slot:
-              views.render_market_readout(view)
-
-      ★ **槽位是能后填的**：streamlit 的列是"位置"不是"时间"，`with slot:`
-      写在后面，元素照样落进那一列的格子里，不会跑到页面底下。
-      ★ 别改成"先 build 再摆控件"：`market.build` 的 `overlay`
-      参数正是这个下拉的值，而控件必须排在取数**之前**（"控件先于取数"这条
-      在周期那边已经写死过一次，见 `app._market_page` 的 ★）。
-
-    ★ **外面那层带 key 的容器只是为了给 CSS 一个钩子**（2026-09-18 加的，
-      `keys.overlay_row_key`）：左格要钉在 `_OVERLAY_SELECT_WIDTH` 上，而
-      `st.columns` 的 `spec` **只收比例**——`[96, "stretch"]` 那种写法当场抛
-      `StreamlitInvalidParameterTypeError: Invalid 'spec' type… Provided type:
-      list`（"96 像素 + 剩下都给它"这件事它做不到），比例则会在窄窗口下把
-      「布林线」截成「布…」。所以：**比例只管兜底，像素由 CSS 钉**。
-      ★ 于是框里第三行的元素树**多了一层**：`Block`（这个容器）里面才是
-      那一行 `st.columns` 的两格——`tests/test_ui_app.py::
-      test_the_controls_are_stacked_in_the_eastmoney_order` 按这个结构读，
-      改这里要一起改（它那一条钉的就是"谁在哪一行"）。
-    """
-    with st.container(key=keys.overlay_row_key(panel.title)):
-        # ★ 比例只是**兜底**（CSS 没命中时的退路）：左格真正的宽由 `app._CSS`
-        #   钉死在 `_OVERLAY_SELECT_WIDTH`。右格 `stretch`——窗口宽窄只改变
-        #   读数那行的宽度，窄了它按 `flex-wrap` 多折一行。
-        left, right = st.columns(_OVERLAY_ROW_WIDTHS)
-        with left:
-            overlay = market_overlay(panel)
+    """Create a compact overlay selector beside the latest line readings."""
+    left, right = st.columns(_OVERLAY_ROW_WIDTHS)
+    with left:
+        overlay = market_overlay(panel)
     return overlay, right
 
 
-#: 「叠线 + 读数」那一行左右两格的**比例**。
+_OVERLAY_ROW_WIDTHS = (1, 5)
+
+
+def render_navigation() -> str:
+    """绘制主区导航；侧栏不再占用页面空间。"""
+    return _render_nav()
+
+
+#: 每个模式一句话，给模式选择器下面的 `st.caption` 用。
 #:
-#: ★ 它现在只是**兜底**：左格真实的宽是 `_OVERLAY_SELECT_WIDTH` 那个死像素
-#:   （`app._CSS` 里 `flex: 0 0 96px` 钉的）。留着它是因为"CSS 没命中"这种事
-#:   不会报错——那时退回这里，页面还是四级比例的旧样子（不至于乱）。
-#: ★ `(1, 3)` 是用户 2026-09-18 那一轮**回退**回来的值：`1:5` 在 1440px 下
-#:   只有 67px，把「布林线」截成了「布…」。**别再往小调**，理由见
-#:   `_OVERLAY_SELECT_WIDTH`（比例定不了这件事，定不了就是截断）。
-_OVERLAY_ROW_WIDTHS = (1, 3)
-
-
-def render_sidebar() -> str:
-    """画出左侧面板，返回**一级导航选中的那一格**。
-
-    ★ 这里**只画导航和标题**。配置面板是 `app._quant_page` 在选中「量化」
-    之后自己调的（`render_config_panel`）——挂在 `main()` 里而不是这里，
-    是因为"哪一格需要面板"是分区的判断，不是侧栏的判断。
-
-    ★ 因此**切到别的分区时面板不渲染**，而 Streamlit 会把没渲染的控件键
-    从 `session_state` 里清掉：切走再切回来，量化格的面板回到默认值。
-    结果与配置指纹留在 `session_state`，所以那时会看见「配置改过了」那条
-    警示——不是静默的错误，但也别把它当成 bug 去"修"（要治得上非控件键
-    持久化，见 `keys.PENDING_LOAD` 那套）。
-    """
-    with st.sidebar:
-        st.title("量化回测")
-        return _render_nav()
-
-
-#: 每个模式一句话，给模式 radio 下面的 `st.caption` 用。
-#:
-#: ★ 和 radio 的 `help` 分开：`help` 说的是"这几个模式分别是什么"，
+#: ★ 和选择器的 `help` 分开：`help` 说的是"这几个模式分别是什么"，
 #: 而 caption 说的是"你**现在**选的这个在干什么"。合成一句话的话，
 #: 用户选完还得自己去里面找哪半句说的是他选的那个。
 _MODE_BLURBS: dict[str, str] = {
@@ -696,42 +524,31 @@ _MODE_BLURBS: dict[str, str] = {
 
 
 def _cards_row(labels: Sequence[str]) -> list[DeltaGenerator]:
-    """铺一排白卡，返回**卡本身**（调用方 `with` 进去画内容）。
-
-    照 `app._market_page` 的「两行同宽」铺法：上一行不带边框、只放
-    `#### 标题`，下一行 `border=True` 放内容。两行列数相同，标题才落在
-    自己那张卡的正上方。★ 和行情页那段不共用一个函数：那里是"四个区域 ×
-    每格三行控件"的一个循环，形状不同，硬合并会把两边都拧成一团。
-
-    ★ 标题**必须在框外**（和 `views.render_market_title` 同一条）：框就是
-    那个带边框的列，包含它的一切——标题放进框里，"标题在框上方"这件事就没了。
-    """
-    for label, column in zip(labels, st.columns(len(labels))):
-        with column:
+    """创建带标题的配置卡，并返回卡片供调用方填充。"""
+    cards = st.columns(len(labels), border=True)
+    for label, card in zip(labels, cards):
+        with card:
             st.markdown(f"#### {label}")
-    return st.columns(len(labels), border=True)
+    return cards
 
 
 def _render_mode_bar(modes: Sequence[str]) -> str:
     """主区顶上那排模式标签（「单次回测 / 参数扫描」），返回选中的那个。
 
-    ★ 外面那层 `st.container(key=keys.MODE_BAR)` **不是包着好看**：主区里
-      所有 radio 共用行情页那排周期标签的样式（整格等分、圆点藏掉、蓝色
-      下划线），两条标签摊满一行就是两个半屏宽的大块。容器上的 key 会变成
-      `st-key-q_mode_bar` 这个类名，`app._CSS` 用它把这一排单独收窄。
-      去掉容器 = 那条规则**静默失效**（页面看着只是"两个大块又回来了"），
-      `tests/test_ui_app.py` 有一条把这两段字符串钉在一起。
-
-    ★ 标签**不显示**（`label_visibility="collapsed"`），但不是删掉：删了读屏
-      软件念不出这一排是干什么用的（和 `market_period` 同一条）。这一排本来
-      就是"选一个模式"，模式名就是它自己的标签。
+    用原生 `segmented_control` 显示模式，避免整行 radio 按钮把内容区切成大块。
     """
+    if len(modes) == 1:
+        mode = modes[0]
+        st.caption(_MODE_BLURBS[mode])
+        return mode
     with st.container(key=keys.MODE_BAR):
-        mode = st.radio(
-            "模式", options=list(modes),
-            horizontal=True, key=keys.MODE,
-            **_initial_index(keys.MODE, 0),
-            label_visibility="collapsed",
+        mode = st.segmented_control(
+            "模式",
+            options=list(modes),
+            key=keys.MODE,
+            **({"default": modes[0]} if keys.MODE not in st.session_state else {}),
+            required=True,
+            width="content",
             help="；".join(_MODE_BLURBS[m] for m in modes) + "。",
         )
     st.caption(_MODE_BLURBS[mode])
@@ -741,33 +558,7 @@ def _render_mode_bar(modes: Sequence[str]) -> str:
 def render_config_panel(
     modes: Sequence[str],
 ) -> tuple[dict[str, Any], list[str]]:
-    """画出量化格的配置区，返回 `(界面原始值, 错误列表)`。
-
-    这个函数**只负责画和收值**，不做校验以外的任何判断——校验本身也调用
-    `schema.validate_params`，规则只有一份。
-
-    ★ 版面：**主区，不是侧栏**。顶上一条模式标签栏，下面四张白卡
-      （标的 / 策略与参数 / 区间·资金 / 基准），运行按钮右对齐在最后。
-      卡是"标题在框外、框里有边框"，和行情页同一个铺法（`_cards_row`）。
-      侧栏现在只有一级导航那四个按钮——主区一行摆得下四组控件，改参数不必
-      在一条窄栏里上下找，而"我在哪一格"那件事归侧栏。
-
-    ★ `modes` 是**这一格给出来的模式**（`presets.MODES` / `BACKTEST_MODES`）。
-    不写死成三个的理由：一级导航把"模式"这件事提到了分区那一层——「量化」
-    只负责回测那两条路，「数据浏览」归「行情」。参数化而不是复制一份面板，
-    是因为这两格要的是**同一份**控件与同一套校验。
-
-    ★ 于是 `if mode == MODE_BROWSE` 那几处（「浏览哪一只」那张卡、
-    `_backtest_container` 的折叠、跳过参数校验、藏运行按钮）在
-    `BACKTEST_MODES` 下**够不着**——那是**故意的**，别删：它们是「行情」
-    接手 `app._browse_page` 时要用的同一段代码，那时把 `MODE_BROWSE` 传
-    进来就活过来了。
-
-    ★ 「标的」那张卡里还有三行（`_render_names_table` / `_render_real_search` /
-    `_render_real_cache`）按分工归「工具」那一格，**暂时留在这里**：代码框的
-    名字→代码翻译要靠本地名称表，把「刷新名称表」摘走，那条路就退化成每次
-    查网。工具那一格建起来时，这三行是连续的一段，整体搬过去。
-    """
+    """Render the main research configuration and return raw values with validation errors."""
     from ..strategy.registry import available
 
     strategies = available()
@@ -796,9 +587,10 @@ def render_config_panel(
         card_codes, card_strategy = _cards_row(("标的", "策略与参数"))
         with card_codes:
             codes = _render_real_codes(errors)
-            _render_names_table()
-            _render_real_search(codes)
-            _render_real_cache()
+            with st.expander("名称与行情数据工具", expanded=False):
+                _render_names_table()
+                _render_real_search(codes)
+                _render_real_cache()
 
         with card_strategy:
             strategy = st.selectbox(
@@ -1020,7 +812,7 @@ def _backtest_container(mode: str):
 def _browse_label(code: str) -> str:
     """浏览页下拉里的一行：**名字在最前**，后面才是交易规则。
 
-    ★ 名字排第一是有意的：侧栏窄，这一行会被截断，而用户在这一格里找的是
+    ★ 名字排第一是有意的：下拉列表可用宽度有限，这一行可能被截断，而用户在这一格里找的是
     "茅台"，不是"±10%"。表里没有这只（新上市 / 退市 / 表太旧）就退回只给
     代码和规则——**不编名字**。
     """

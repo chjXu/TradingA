@@ -888,8 +888,9 @@ class TestSignalInAWorkerThread:
 
 # --------------------------------------------------------------------------- 按名字搜代码
 
-#: 腾讯 suggest 的真实返回**形状**（本机实测 `q=沪深300ETF` 等几个查询后剪裁）。
-#: 编码是 **GBK**，`v_hint="…";` 外层带引号与分号，条目以 `^` 分隔，
+#: 腾讯 suggest 的真实返回**形状**之一（2026-09-13 本机实测 `q=沪深300ETF`
+#: 等几个查询后剪裁）：中文是真的、编码是 **GBK**。另一种形状见下面那份。
+#: `v_hint="…";` 外层带引号与分号，条目以 `^` 分隔，
 #: 字段是 `market~code~name~pinyin~kind`。
 _SEARCH_PAYLOAD = (
     'v_hint="'
@@ -900,6 +901,18 @@ _SEARCH_PAYLOAD = (
     "^sh~600519~贵州茅台~gzmt~GP-A"
     "^sz~000001~平安银行~payh~GP-A"
     "^sh~000001~上证指数~szzs~ZS"
+    '";'
+)
+
+
+#: 同一条通道的**另一种形状**（2026-09-19 实测，剪裁自 `q=标普500ETF` 的
+#: 真实返回）：整个响应**纯 ASCII**，中文全被转义成字面量 `\uXXXX`。
+#: ★ 两种形状都真的量到过，不是"新的把旧的替掉了"——`_unescape` 要同时认。
+_ESCAPED_SEARCH_PAYLOAD = (
+    'v_hint="'
+    r"sh~513500~\u6807\u666e500ETF\u535a\u65f6~bp500etfbs~QDII-ETF"
+    r"^sz~159612~\u6807\u666e500ETF\u56fd\u6cf0~bp500etfgt~QDII-ETF"
+    r"^sh~600519~\u8d35\u5dde\u8305\u53f0~gzmt~GP-A"
     '";'
 )
 
@@ -1022,6 +1035,34 @@ class TestNameSearch:
         raw = 'v_hint="sh~600519~贵州茅台~gzmt~GP-A";'.encode("gbk")
         hits = search_instruments("x", fetch_text=_search_fetcher(_decode(raw)))
         assert hits[0].name == "贵州茅台"
+
+    def test_a_name_escaped_as_backslash_u_is_unescaped(self):
+        """★ 用户报的"搜索 `标普500ETF` 出来一片乱码"就是这个：通道把中文回成
+        字面量 `\\u6807\\u666e500ETF\\u535a\\u65f6`，原样送进界面就是那串东西。
+
+        ★ 钉两件事：①转义串还原成中文；②真中文那一路**一个字符都不动**
+        ——同一台机器上量到过两种形状，别拿一种替掉另一种。
+        """
+        hits = search_instruments("x", fetch_text=_search_fetcher(_ESCAPED_SEARCH_PAYLOAD))
+
+        assert [h.code for h in hits] == ["513500", "159612", "600519"]
+        assert [h.name for h in hits] == ["标普500ETF博时", "标普500ETF国泰", "贵州茅台"]
+
+    def test_the_escaped_payload_is_pure_ascii(self):
+        """把**形状**本身钉住：这份夹具里一个非 ASCII 字节都没有，中文全是
+        `\\uXXXX`。★ 这就是它最坏的地方——`_decode` 那一层完全正常
+        （字节本来就是 ASCII），所以"编码回退链"永远救不了它。"""
+        assert _ESCAPED_SEARCH_PAYLOAD.isascii()
+
+    def test_a_surrogate_pair_comes_back_as_one_character(self):
+        """★ 非 BMP 字符是**两个**转义拼出来的一个字（`\\ud83d\\ude00` → 😀）。
+        只做 `\\uXXXX` → `chr` 会留下两个**孤立代理**，而它一声不响，直到
+        写名称表那一步才炸 `UnicodeEncodeError`。"""
+        text = r'v_hint="sh~511990~\ud83d\ude00\u57fa\u91d1~jj~MMF";'
+        hits = search_instruments("x", fetch_text=_search_fetcher(text))
+
+        assert hits[0].name == "😀基金"
+        assert hits[0].name.encode("utf-8"), "含孤立代理的话这一行当场抛"
 
     def test_a_dead_channel_is_unavailable_not_an_empty_result(self):
         """★ 通道不通必须和"没搜到"分开。混在一起的话，用户看到的是

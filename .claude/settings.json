@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cat)",
+      "Bash(git commit *)",
+      "Bash(.venv/Scripts/python -)",
+      "Bash(git checkout *)",
+      "Bash(.venv/Scripts/python -m pytest tests/test_ui_market.py tests/test_ui_app.py -o addopts=\"\" -q)",
+      "Bash(.venv/Scripts/python -m pytest tests/test_ui_app.py -o addopts=\"\" -q)",
+      "Bash(.venv/Scripts/python -m pytest tests/test_ui_market.py -o addopts=\"\" -q)",
+      "Bash(cat > *)",
+      "Bash(.venv/Scripts/python -m pytest tests/test_ui_app.py -o addopts=\"\" -x -q -k \"starts_without_raising or default_section_is_quant or names_the_current_section\")",
+      "Bash(cd /tmp && sed -n '78,104p' old_ui_app.py && echo \"=== browse refs in kept ranges ===\" && sed -n '105,802p;1064,1325p' old_ui_app.py | grep -n \"数据浏览\\\\|MODE_BROWSE\\\\|browse\" )",
+      "Read(//d/tmp/**)",
+      "Bash(cd /tmp && sed -n '1230,1246p' old_ui_app.py)",
+      "Bash(cd /tmp && sed -n '45,48p;104,106p;705,712p;800,806p;1062,1066p;1226,1231p;1242,1248p;1318,1335p' old_ui_app.py | cat -A | sed 's/\\\\$$//' | head -70)",
+      "Bash(cd /tmp && sed -n '47,77p;105,707p;708,802p;1064,1228p;1245,1325p' old_ui_app.py > fragment.py && wc -l fragment.py && grep -c \"    def test\" fragment.py && grep -n \"_NOISE_MARKERS\\\\|_stderr_noise\\\\|conflict_warning_armed\\\\|_two_cell_sweep\\\\|_run_button\\\\|offline_real\" /d/ubuntu/sock_a/tests/test_ui_app.py | head)",
+      "Bash(cd /tmp && grep -o \"_summary\\\\.[a-z_]*\\\\|REAL_CODE_PRESETS\\\\|names\\\\.[a-z_]*\\\\|widgets\\\\.[a-z_]*\\\\|views\\\\.[a-z_]*\\\\|presets\\\\.[A-Za-z_]*\\\\|runner\\\\.[a-z_]*\\\\|inspect\\\\.[a-z_]*\\\\|keys\\\\.[A-Za-z_]*\" fragment.py | sort -u)",
+      "Bash(cd /tmp && grep -n \"names\\\\.\\\\|runner\\\\.\\\\|widgets\\\\.\\\\|presets\\\\.\\\\|_summary\\\\.\" fragment.py | grep -v \"^.*#\" | head -20)",
+      "Bash(cd /tmp && sed -n '130,150p' fragment.py)",
+      "Bash(tail -3 tests/test_ui_app.py && printf '\\\\n\\\\n# =================================================================\\\\n# 配置面板 → 回测 / 扫描（2026-09-19 随面板挂回「量化」格时取回）\\\\n#\\\\n# ★ 下面这一段（原样取自 `0857091:tests/test_ui_app.py`）是**抱着另一个版本的\\\\n#   界面**写的：那时侧栏是一整块配置面板、没有一级导航。取回时只做了三件事：\\\\n#   ① 补上 `_FakeSource` 的缓存三件套（`root` / `describe` / `clear`）；\\\\n#   ② 把模式 radio 那条从\"三个模式\"改成两项（`presets.BACKTEST_MODES`）；\\\\n#   ③ 删掉浏览那一组（原 `TestBrowseMode` 14 条 + `_counts_line`），它归\\\\n#      「行情」那一格，接手 `app._browse_page` 时一起取回。\\\\n#   断言一条都没放宽。\\\\n# =================================================================\\\\n\\\\n' >> tests/test_ui_app.py && cat /tmp/fragment.py >> tests/test_ui_app.py && grep -c \"    def test\" tests/test_ui_app.py)",
+      "Read(//tmp/**)"
+    ],
+    "additionalDirectories": [
+      "\\tmp"
+    ]
+  }
+}

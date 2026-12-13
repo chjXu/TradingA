@@ -48,6 +48,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -135,6 +136,37 @@ def _decode(raw: bytes) -> str:
         except UnicodeDecodeError as exc:
             last = exc
     raise DataError(f"响应既不是 utf-8 也不是 gbk：{last}") from last
+
+
+#: 非 ASCII 字符的 `\uXXXX` 转义。腾讯 suggest **有时**这么回（见 `_unescape`）。
+_ESCAPED_CHAR = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def _unescape(text: str) -> str:
+    """`'\\u6807\\u666e500ETF\\u535a\\u65f6'` → `'标普500ETF博时'`。
+
+    ★ 同一个接口在本机量到**两种形状**（都是实测）：
+      * 2026-09-13：`v_hint="sh~600519~贵州茅台~gzmt~GP-A";`——真正的 GBK 中文，
+        `tests/test_data_web_source.py` 的 `_SEARCH_PAYLOAD` 就是照那次剪的；
+      * 2026-09-19：`v_hint="sh~513500~\\u6807\\u666e500ETF\\u535a\\u65f6~…"`——
+        **整个响应是纯 ASCII**，中文全被转义成字面量 `\\uXXXX`（实测连打三次
+        都一样，`q` 用 ASCII 的 `600519` 也一样）。
+    ★ 所以这**不是编码问题**：`_decode` 那一层没错，字节本来就全是 ASCII。
+      是**载荷格式**问题——转义串原样送去界面，用户看到的就是
+      `\\u6807\\u666e500ETF\\u535a\\u65f6`，而它**不报错**，只是每个候选名都
+      长这样。两种形状都得认：没有 `\\u` 的串原样返回，真中文一个字符都不动。
+
+    ★ 只还原 `\\uXXXX`（BMP 内，够 A 股标的用）。`\\ud83d\\ude00` 那种代理对
+      实测没见过，但仍然接住：不接的话它会炸在 `NameTable.save()` 写盘那一步
+      （`UnicodeEncodeError`），而这里两行就能合回去。
+    """
+    if "\\u" not in text:
+        return text
+    out = _ESCAPED_CHAR.sub(lambda m: chr(int(m.group(1), 16)), text)
+    if any("\ud800" <= ch <= "\udfff" for ch in out):
+        # 高位 + 低位两个合回一个字符；真落单的那个换成 U+FFFD 也好过炸。
+        out = out.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return out
 
 
 def _http_json(url: str, params: Mapping[str, Any], timeout: float = _DEFAULT_TIMEOUT) -> Any:
@@ -704,6 +736,10 @@ def _parse_hits(text: str, limit: int) -> list[SearchHit]:
 
     ★ 格式是五段制，**段数不对的条目直接丢**，不去猜缺了哪一段：猜错一段的
     后果是把拼音当成名称显示出来（看着像一串乱码名字，用户会以为通道坏了）。
+
+    ★ 名称要过 `_unescape`：这条通道**有时**把中文回成字面量 `\\uXXXX`，
+      不过那一手的后果和上面那句一模一样——一串"乱码名字"，而且**不报错**。
+      只还原名称段：拼音和类型段按构造就是 ASCII，`\\u` 出不来。
     """
     prefix = "v_hint="
     start = text.find(prefix)
@@ -724,7 +760,7 @@ def _parse_hits(text: str, limit: int) -> list[SearchHit]:
         if market not in ("sh", "sz", "bj") or not code:
             continue
         hits.append(SearchHit(
-            code=_quote_code(market, code), name=name.strip(), market=market,
+            code=_quote_code(market, code), name=_unescape(name.strip()), market=market,
             kind=_KINDS.get(raw_kind.strip().upper(), raw_kind.strip().upper() or "?"),
         ))
         if len(hits) >= limit:

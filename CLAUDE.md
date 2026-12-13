@@ -23,7 +23,7 @@ A 股量化回测框架，包名 `quant`，本机自用。Python `>=3.11`（本�
 # 跑界面（工作目录不必是仓库根，app.py 自己把根塞进 sys.path）
 .venv/Scripts/python -m streamlit run quant/ui/app.py
 
-# 跑测试（全套约 3.5 分钟，1169 条）
+# 跑测试（全套约 3.5 分钟，1172 条）
 .venv/Scripts/python -m pytest
 .venv/Scripts/python -m pytest tests/test_broker.py -k some_name
 .venv/Scripts/python -m pytest -o addopts="" -rs        # 见下面「-q 叠加」那条
@@ -542,6 +542,14 @@ SOXA_LIVE=1 .venv/Scripts/python -m pytest tests/test_data_web_source.py
   ——不缓存就是"每按一下别的控件搜一次网"）。于是 **UI 测试里禁止真的发出去**：
   `offline_real` 把 `web_source.search_instruments` 换成了明确的失败，要测名字就注入一张表
   （`monkeypatch.setattr(names, "_TABLE", names.NameTable(...))`）。
+  ★ **suggest 那条通道有时把中文回成字面量 `\uXXXX`**（2026-09-19 实测：整个响应是
+  纯 ASCII，`v_hint="sh~513500~\u6807\u666e500ETF\u535a\u65f6~…"`；同一天之前量到的是
+  真 GBK 中文，**两种形状都得认**）。这是**载荷格式**问题、**不是编码问题**——字节
+  本来就全是 ASCII，`_decode` 那条回退链永远救不了它，别往那个方向查。还原在
+  `web_source._unescape`（`_parse_hits` 里只对名称段用）。不管它的话：搜索候选和
+  「已识别」显示一串 `\u6807\u666e500ETF\u535a\u65f6`、**不报错**，而且
+  `names._remember` 会把这串东西原样写进 `data/cache/names.csv`（下次搜到同一只
+  会被覆盖，不用手删）。
 - 校验信息在侧栏走 `st.warning`（`_render_errors`），`st.error` 留给"跑挂了"那种更硬的失败。
   **测试要断言 warning，不是 error**。
 - 权重类控件的 `key` 必须含策略名：切策略时 Streamlit 会复用 `session_state` 的旧值，

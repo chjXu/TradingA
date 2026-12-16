@@ -37,6 +37,7 @@ from enum import Enum
 from typing import Any, Callable, Mapping, Sequence
 
 from ..strategy.periodic_rebalance import CYCLES
+from .presets import ASSET_DEFAULT_WEIGHTS
 
 __all__ = [
     "CYCLE_CHOICES",
@@ -307,6 +308,9 @@ def default_ui(name: str, codes: Sequence[str]) -> dict:
     ui: dict = {}
     for spec in PARAM_SPECS.get(name, []):
         ui[spec.key] = spec.default(codes) if callable(spec.default) else spec.default
+    if (name in ("buy_and_hold", "diversification")
+            and set(codes) == set(ASSET_DEFAULT_WEIGHTS)):
+        ui["weights"] = {code: ASSET_DEFAULT_WEIGHTS[code] for code in codes}
     return ui
 
 

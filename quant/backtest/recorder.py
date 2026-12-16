@@ -19,6 +19,7 @@ from typing import Mapping, Sequence
 import pandas as pd
 
 from ..utils import natural_days
+from .manifest import RunManifest
 from .order import Fill, Rejection
 
 __all__ = ["BacktestResult", "Recorder"]
@@ -64,6 +65,8 @@ class BacktestResult:
     metrics: dict = field(default_factory=dict)
     #: 回测期间的自检信息（交易日数、成本拖累、被拒订单数等）。
     diagnostics: dict = field(default_factory=dict)
+    #: 配置、行情和代码的可复现凭证。
+    manifest: RunManifest | None = None
 
     # ------------------------------------------------------------ 便捷访问
 
@@ -132,6 +135,8 @@ class BacktestResult:
             "n_fills": self.n_fills,
             "n_rejections": self.n_rejections,
             **self.metrics,
+            "run_id": self.manifest.run_id if self.manifest else None,
+            "data_sha256": self.manifest.data_sha256 if self.manifest else None,
         }
 
     def __repr__(self) -> str:
@@ -184,7 +189,8 @@ class Recorder:
     # ------------------------------------------------------------ 汇总
 
     def finish(self, *, strategy_name: str, start: pd.Timestamp,
-               end: pd.Timestamp, diagnostics: Mapping | None = None) -> BacktestResult:
+               end: pd.Timestamp, diagnostics: Mapping | None = None,
+               manifest: RunManifest | None = None) -> BacktestResult:
         """结算成 `BacktestResult`，并生成自然日对齐的净值序列。"""
         frame = pd.DataFrame(self._rows).set_index("date") if self._rows else _empty_frame()
         equity = frame["equity"] if len(frame) else pd.Series(dtype=float)
@@ -205,6 +211,7 @@ class Recorder:
             fills=_fills_frame(self._fills),
             rejections=_rejections_frame(self._rejections),
             diagnostics=dict(diagnostics or {}),
+            manifest=manifest,
         )
 
 

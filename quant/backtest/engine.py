@@ -34,6 +34,7 @@ from ..portfolio.portfolio import Portfolio
 from ..strategy.base import MarketSlice, RunContext, Strategy
 from ..utils import normalize_date
 from .broker import Broker, TradingRules
+from .manifest import BacktestSpec, RunManifest
 from .recorder import BacktestResult, Recorder
 
 __all__ = ["BacktestEngine", "FillMode"]
@@ -77,6 +78,7 @@ class BacktestEngine:
         calendar: TradingCalendar | None = None,
         calendar_mode: str = "union",
         benchmark: str | None = None,
+        risk_free_rate: float = 0.02,
         fill: FillMode = "next_open",
         warmup: int | object = 0,
         verbose: bool = False,
@@ -98,6 +100,7 @@ class BacktestEngine:
         self.calendar = calendar
         self.calendar_mode = calendar_mode
         self.benchmark = benchmark
+        self.risk_free_rate = float(risk_free_rate)
         self.fill = fill
         self.warmup = warmup
         self.verbose = verbose
@@ -188,10 +191,31 @@ class BacktestEngine:
 
         self.strategy.on_finish(run_ctx)
 
+        manifest_spec = BacktestSpec.capture(
+            strategy=self.strategy,
+            start=sessions[0],
+            end=sessions[-1],
+            initial_cash=self.initial_cash,
+            benchmark=self.benchmark,
+            risk_free_rate=self.risk_free_rate,
+            fill=self.fill,
+            warmup=self.warmup,
+            calendar_mode=(type(calendar).__qualname__ if self.calendar else self.calendar_mode),
+            cost_model=self.cost,
+            trading_rules=self.rules,
+        )
+        manifest = RunManifest.create(
+            spec=manifest_spec,
+            portal=portal,
+            source=portal.source,
+            strategy=self.strategy,
+        )
+
         result = recorder.finish(
             strategy_name=type(self.strategy).__name__,
             start=sessions[0], end=sessions[-1],
             diagnostics=self._diagnostics(portfolio, broker, dangling),
+            manifest=manifest,
         )
         return self._attach_benchmark(result, portal, sessions)
 

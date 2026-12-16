@@ -259,6 +259,7 @@ def run(spec: RunSpec) -> RunOutcome:
             initial_cash=spec.initial_cash,
             cost=cost_model_for(spec.cost_preset),
             benchmark=spec.benchmark,
+            risk_free_rate=spec.rf,
             fill=spec.fill,
             warmup=spec.warmup,
         )
@@ -386,7 +387,7 @@ def _check_codes(spec: RunSpec) -> None:
 
 
 def build_source(spec: RunSpec) -> tuple[DataSource, list[str]]:
-    """造数据源：腾讯为主、新浪兜底（见 `data/sources/web_source.py`），落盘缓存。
+    """造数据源：qstock 批量优先，腾讯 / 新浪回退，再落盘缓存。
     ★ 这是全仓库**唯一**构造数据源的地方。
 
     ★ 这里**不追加基准**。真实源是**按需取数**的——引擎来问哪只就取哪只，

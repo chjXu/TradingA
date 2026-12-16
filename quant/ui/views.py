@@ -90,6 +90,9 @@ _HEADLINE = (
     ("年化收益", "annual_return", "pct", "annual_return"),
     ("最大回撤", "max_drawdown", "pct", None),
     ("夏普比率", "sharpe", "ratio", "sharpe"),
+)
+
+_ACTIVITY = (
     ("胜率", "trade_win_rate", "pct", None),
     ("成交笔数", "n_fills", "int", None),
 )
@@ -100,21 +103,10 @@ _ROW_LIMIT = 500
 
 
 def render_quant_header() -> None:
-    """「量化」那一格的主区抬头。
-
-    ★ 和 `render_market_header` 是同一件事：主区得点出**自己在哪一格**，
-    不然"还没做"和"坏了"在屏幕上是一个样子。`tests/test_ui_app.py` 里
-    `at.main.title` 那条断言钉着的就是这个。
-
-    ★ **两个模式都用它**（2026-09-19 起）：扫描那三个 `render_sweep*` 原来
-    各自有一个 `st.title("参数扫描")`，现在归这一条抬头 + 主区顶上那排模式
-    标签说——两个 h1 叠着就是两行同样的大字。
-
-    ★ 所以它必须画在**配置区之前**（`app._quant_page` 的第一句）：抬头在
-    "这一格是哪一格"，配置与结果都在它下面。
-    """
+    """量化工作台抬头，配置与回测结果共用这一个标题。"""
+    st.markdown('<div class="q-page-eyebrow">QUANT RESEARCH</div>', unsafe_allow_html=True)
     st.title("量化")
-    st.caption("策略回测与参数扫描 · 成本、基准和成交规则均可配置")
+    st.caption("配置策略，回测表现，并检查结论对参数是否敏感。")
 
 
 def render_section_placeholder(section: str, blurb: str) -> None:
@@ -130,28 +122,17 @@ def render_section_placeholder(section: str, blurb: str) -> None:
 
 
 def render_empty() -> None:
-    """还没有任何结果时的首屏。
-
-    ★ 抬头**不在这里**（`render_quant_header` 画）：它说的是"这一格是哪一格"，
-    和"有没有结果"无关——写在这里，跑完一次之后抬头就没了。
-    """
-    st.info(
-        "在上面那几张卡里选好标的与策略，点「▶ 运行回测」。\n\n"
-        "**代码记不住就直接填名字**——代码框里写「贵州茅台」和写 600519 "
-        "是一回事（侧栏的「刷新名称表」会拉一份全市场名单存到本地）。\n\n"
-        "行情走腾讯 / 新浪的免费接口，抓到之后落到本地缓存：同一个区间"
-        "跑第二遍不再联网。"
-    )
-    st.markdown(
-        """
-        第一次用建议按这个顺序看：
-
-        1. **净值 vs 基准** —— 策略到底有没有跑赢？跑赢了是运气还是 beta？
-        2. **回撤水下** —— 最难受的时候有多难受，多久才修复。
-        3. **持仓权重** —— 它真的按你写的权重在持仓吗。
-        4. **自检清单** —— 每一条都打勾才值得相信上面的数字。
-        """
-    )
+    """尚无回测结果时，给出简短、明确的下一步。"""
+    with st.container(border=True):
+        st.markdown("#### 等待运行")
+        st.caption("设置标的、策略与日期区间，然后点击「运行回测」。")
+        first, second, third = st.columns(3)
+        first.markdown("**01 · 表现**")
+        first.caption("收益、回撤与基准对比")
+        second.markdown("**02 · 交易**")
+        second.caption("成交、拒单与持仓变化")
+        third.markdown("**03 · 检查**")
+        third.caption("核对结果是否自洽")
 
 
 # ------------------------------------------------------------------ 失败
@@ -207,7 +188,7 @@ def render_results(outcome: RunOutcome) -> None:
 
 
 def _render_headline(outcome: RunOutcome) -> None:
-    st.subheader("结果总览")
+    st.subheader("表现概览")
     metrics = outcome.metrics
     result = outcome.result
     assert result is not None
@@ -239,10 +220,36 @@ def _render_headline(outcome: RunOutcome) -> None:
             border=True,
         )
 
+    st.markdown("**交易统计**")
+    activity_columns = st.columns(len(_ACTIVITY))
+    for column, (label, key, kind, _vs) in zip(activity_columns, _ACTIVITY):
+        column.metric(label, _metric_text(metrics.get(key), kind), border=True)
+
+    from ..strategy.registry import available as available_strategies
+
+    strategy_name = available_strategies().get(outcome.spec.strategy, outcome.spec.strategy)
+    cost_name = {"realistic": "真实成本", "zero": "零成本"}.get(
+        outcome.spec.cost_preset, outcome.spec.cost_preset,
+    )
+    fill_name = {
+        "next_open": "T+1 开盘成交",
+        "same_close": "当日收盘成交",
+        "legacy": "旧版成交模式",
+    }.get(outcome.spec.fill, outcome.spec.fill)
+    assets_name = (
+        names.default_table().label(outcome.spec.codes[0])
+        if len(outcome.spec.codes) == 1 else f"{len(outcome.spec.codes)} 只标的"
+    )
+    benchmark_name = (
+        names.default_table().label(outcome.spec.benchmark)
+        if outcome.spec.benchmark else "未设置基准"
+    )
     st.caption(
-        f"{outcome.spec.strategy} · {outcome.spec.start} → {outcome.spec.end} · "
-        f"初始资金 {outcome.spec.initial_cash:,.0f} 元 · "
-        f"成本「{outcome.spec.cost_preset}」· 成交模式「{outcome.spec.fill}」"
+        f"{strategy_name} · {assets_name} · {outcome.spec.start} 至 {outcome.spec.end}"
+    )
+    st.caption(
+        f"初始资金 ¥{outcome.spec.initial_cash:,.0f} · {cost_name} · "
+        f"{fill_name} · 基准：{benchmark_name}"
     )
 
 
@@ -281,15 +288,16 @@ def _render_figures(outcome: RunOutcome) -> None:
     assert result is not None
 
     st.subheader("净值与回撤")
-    st.caption(
-        "曲线用**自然日**网格（非交易日沿用前一日），和基准对齐；"
-        "指标表里的年化、波动、夏普只算**交易日**——把非交易日喂进去会"
-        "把波动率稀释掉。"
-    )
+    st.caption("策略与基准净值共用时间轴；下方同步显示回撤。")
     # ★ 净值与回撤**画在一张图里**（共用一条时间轴），不再上下两张：
     #   回撤的形状就是净值的导数，分开看等于让读者自己在脑子里叠，而两屏
     #   之外的"哪一段对应哪一段"是记不住的。
     st.pyplot(equity_drawdown_figure(result), clear_figure=True)
+    with st.expander("曲线与风险指标口径"):
+        st.caption(
+            "曲线按自然日对齐，非交易日沿用前一日净值。年化、波动率与夏普"
+            "按交易日收益计算，避免非交易日稀释波动率。"
+        )
 
 
 def _render_tabs(outcome: RunOutcome) -> None:
@@ -384,6 +392,30 @@ def _render_checks_tab(outcome: RunOutcome) -> None:
 
     st.dataframe(checks_table(outcome.checks), hide_index=True)
 
+    manifest = outcome.result.manifest
+    if manifest is None:
+        return
+
+    st.markdown("#### 运行凭证")
+    st.caption("运行编号由配置、实际行情内容和策略/引擎源码共同生成。相同输入会得到相同编号。")
+    cols = st.columns(3)
+    cols[0].metric("运行编号", manifest.run_id)
+    cols[1].metric("行情指纹", manifest.data_sha256[:12])
+    cols[2].metric("价格口径", manifest.price_basis)
+
+    sources = [row for row in manifest.source if row.get("last_source") or row.get("last_transport")]
+    if sources:
+        selected = sources[0]
+        label = selected.get("last_transport") or selected.get("last_source")
+        st.caption(f"本次实际取数通道：{label}")
+
+    st.dataframe(list(manifest.data_coverage), hide_index=True)
+    with st.expander("查看完整运行清单"):
+        st.caption(f"生成时间（UTC）：{manifest.created_at_utc}")
+        st.caption(f"交易日历指纹：`{manifest.calendar_sha256}`")
+        st.caption(f"源码指纹：`{manifest.code_sha256}` · 配置指纹：`{manifest.config_sha256}`")
+        st.json(manifest.to_dict(), expanded=False)
+
 
 # ------------------------------------------------------------------ 参数扫描
 
@@ -399,22 +431,15 @@ def render_sweep_blocked(messages: Sequence[str]) -> None:
 
 
 def render_sweep_empty(axes: Sequence["sweep.SweepAxis"]) -> None:
-    """设置好了但还没跑。"""
-    st.info(
-        "在上面那张「扫描设置」卡里选好两个轴和各自的取值，点「▶ 开始扫描」。"
-        "\n\n"
-        f"当前网格：**{axes[0].label}** × **{axes[1].label}**"
-        f" = {len(axes[0].values) * len(axes[1].values)} 格。"
-    )
-    st.markdown(
-        """
-        这个页面**不是**用来"调出最优参数"的。它回答的是另一个问题：
-        **换一组参数，结论还成不成立？**
-
-        一片平坦的网格（隔壁格子数字差不多）说明参数不敏感；
-        一根孤立的尖峰说明那多半是拟合了这段历史的噪声。
-        """
-    )
+    """扫描配置就绪、等待执行时说明网格规模与阅读方式。"""
+    n_cells = len(axes[0].values) * len(axes[1].values)
+    with st.container(border=True):
+        st.markdown("#### 参数网格已就绪")
+        st.caption(
+            f"{axes[0].label} × {axes[1].label} · {n_cells} 组参数。"
+            "点击「开始扫描」后比较网格中的稳定区域。"
+        )
+        st.info("网格最高点是样本内结果，不代表未来表现；优先观察相邻参数是否给出相近结论。")
 
 
 def render_sweep(
@@ -501,12 +526,7 @@ def _heatmap_figure(result: "sweep.SweepResult", column, best):
 
 def _render_sweep_table(result: "sweep.SweepResult", on_load: LoadCell) -> None:
     st.subheader("逐格明细")
-    st.caption(
-        "**点某一行就把那一格的参数载回单次回测**（模式会自动切过去），"
-        "然后可以直接点运行看它的净值、成交和自检。\n\n"
-        "行序就是网格序，和上面热力图的行列一一对应；**没有按任何指标"
-        "排序**——按收益排好序再展示第一名，是变相鼓励过拟合。"
-    )
+    st.caption("选择一行可将该组参数载入单次回测；表格顺序与上方热力图一致。")
 
     table = sweep_table(
         sweep.table_rows(result),
@@ -545,15 +565,11 @@ _BROWSE_CALIBER = (
 
 
 def render_browse_empty() -> None:
-    """还没选标的（或所选都被取消了）时的右半屏。"""
+    """还没选标的（或所选都被取消了）时的空状态。"""
     st.title("数据浏览")
-    st.info(
-        "在左边「1 · 标的」里选至少一个标的，这一页就会画出它的行情。\n\n"
-        "它给的不是「这只票能不能买」，而是**回测用的那份数据长什么样**："
-        "哪里停牌、哪里是一字板、哪天的成交量是 0。"
-        "这些事在结果页里只以「拒单原因」的形式出现，而日频轮动的拒单里"
-        "有一半以上是「不足一手」——真正的停牌和一字板全被淹在里面。"
-    )
+    with st.container(border=True):
+        st.markdown("#### 选择标的查看数据质量")
+        st.caption("图表会标出数据缺口、一字板、开盘贴板和零成交日期。")
 
 
 def render_browse_blocked(message: str) -> None:
@@ -570,30 +586,42 @@ def render_browse(data: "browse.BrowseData") -> None:
     """一只标的的 K 线 + 成交量 + 标记。"""
     st.title("数据浏览")
 
-    # ★ 计数行**永远**打印，含 0。没有它的话，"一个标记都没有"和
-    # "标记逻辑坏了"在屏幕上是同一个样子（`docs/semantics.md` §2.5）。
-    st.caption(data.counts_text())
-
-    for note in data.notes:
-        st.caption(f"ℹ️ {note}")
+    # 摘要卡片始终显示计数（包括 0），将"没有事件"和"没有展示"区分开。
+    st.caption(
+        f"{_titled(data.code)} · {data.start:%Y-%m-%d} 至 {data.end:%Y-%m-%d} · "
+        f"{data.n_sessions} 个交易日"
+    )
+    coverage = data.n_bars / data.n_sessions if data.n_sessions else None
+    summary = st.columns(5)
+    summary[0].metric(
+        "行情覆盖", f"{data.n_bars:,} / {data.n_sessions:,}",
+        delta="—" if coverage is None else f"{coverage:.1%}", delta_color="off",
+    )
+    summary[1].metric(
+        GAP_LABEL, f"{len(data.suspended):,} 天",
+        delta=f"{len(data.suspension_runs())} 段", delta_color="off",
+    )
+    summary[2].metric(
+        "一字板", f"{len(data.one_word):,} 天",
+        delta=f"回测拒单 {len(data.locked):,} 天", delta_color="off",
+    )
+    summary[3].metric("开盘贴板", f"{len(data.at_limit):,} 天")
+    summary[4].metric("零成交", f"{len(data.zero_volume):,} 天")
 
     st.pyplot(_kline_figure(data), clear_figure=True)
-    st.caption(_BROWSE_CALIBER)
+    with st.expander("统计与标记口径"):
+        st.caption(data.counts_text())
+        st.caption(_BROWSE_CALIBER)
+        for note in data.notes:
+            st.caption(note)
 
     gap = GAP_LABEL
-    with st.expander(f"标记明细 · {gap}按段、其余按天", expanded=False):
-        st.caption(
-            f"**{gap}合并成一段一行**（`区间` 是起→止，`交易日` 是段长），"
-            "其余按天一行。逐行数出来的条数应该和上面那行计数对得上。"
-        )
+    with st.expander("标记明细", expanded=False):
+        st.caption(f"{gap}按连续区间合并，其余标记按交易日列出。")
         st.dataframe(
             marks_table(data.mark_rows()), hide_index=True, width="stretch"
         )
 
-    st.caption(
-        "数据是**现场抓取的真实行情**（前复权）。这一页只是让数据的样子"
-        "变得看得见，不是投资依据。"
-    )
 
 
 def _titled(code: str) -> str:
@@ -648,9 +676,10 @@ MARKET_CALIBER = (
 
 
 def render_market_header() -> None:
-    """行情页抬头；数据口径放进折叠说明，给行情图留出空间。"""
+    """行情工作区抬头；数据口径放进折叠说明，给行情图留出空间。"""
+    st.markdown('<div class="q-page-eyebrow">MARKET DESK / 01</div>', unsafe_allow_html=True)
     st.title("行情")
-    st.caption("指数与 ETF 行情 · 日 / 周 / 月 / 年 K 线 · 滚轮缩放、拖动查看")
+    st.caption("指数与 ETF 行情 · 选择市场与周期，缩放并拖动查看历史走势")
     with st.expander("数据口径与限制"):
         st.caption(MARKET_CALIBER)
 
@@ -959,7 +988,9 @@ def _market_chart(view: "market.PanelView"):
         #   （`render_market_readout`）。
         showlegend=False,
         # ★ 刻度采用紧凑字号，避免干扰蜡烛形态。
-        font={"size": 12},
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#ffffff",
+        font={"family": "Arial, Microsoft YaHei, sans-serif", "size": 11, "color": "#62716f"},
         # ★ 两条轴都**显式**写 `type="category"`，不把推断交给 plotly：不写的话
         #   轴的种类由前端看着数据决定（`%Y-%m-%d` 这种字符串在它眼里是日期），
         #   而那是**我们这边看不见、也测不出来**的一件事——图上只会悄悄地
@@ -986,16 +1017,20 @@ def _market_chart(view: "market.PanelView"):
         #   `tickmode="array"` + 自己按视野算 4 个 `tickvals`，但那就得跟着
         #   缩放重算，所以先留着 `nticks`。
         xaxis={"range": view_range, "type": "category", "title": None,
-               "rangeslider": {"visible": False}},
+               "rangeslider": {"visible": False}, "showgrid": False,
+               "linecolor": "#e4ebe9", "tickfont": {"color": "#82908e", "size": 10}},
         xaxis2={"range": view_range, "type": "category", "title": None,
-                "rangeslider": {"visible": False}, "nticks": 4},
+                "rangeslider": {"visible": False}, "nticks": 4, "showgrid": False,
+                "linecolor": "#e4ebe9", "tickfont": {"color": "#82908e", "size": 10}},
         # ★ 价格刻度画在**图里面**（`ticklabelposition="inside"`），避免扩大
         #   两侧留白。
         #   代价是刻度字会**压在蜡烛上**（最左边那几根），这是明知的选择。
         #   ★ K 线那格的 y 不设固定区间（`autorange`），理由见上面的 docstring。
         yaxis={"title": None, "autorange": True, "fixedrange": False,
-               "ticklabelposition": "inside"},
+               "ticklabelposition": "inside", "gridcolor": "#edf2f0",
+               "zerolinecolor": "#e5ecea", "tickfont": {"color": "#82908e", "size": 10}},
         yaxis2={"title": None, "fixedrange": True, "tickformat": ".2s",
-                "ticklabelposition": "inside"},
+                "ticklabelposition": "inside", "gridcolor": "#f1f4f3",
+                "zerolinecolor": "#e5ecea", "tickfont": {"color": "#82908e", "size": 10}},
     )
     return fig

@@ -32,9 +32,20 @@ import pandas as pd
 from ..exceptions import DataError, NoDataError
 from ..utils import normalize_date
 
-__all__ = ["DataSource", "standardize_bars", "raise_all_channels_failed", "REQUIRED_COLUMNS"]
+__all__ = [
+    "DataSource", "standardize_bars", "raise_all_channels_failed",
+    "empty_bars", "REQUIRED_COLUMNS",
+]
 
 REQUIRED_COLUMNS = ("open", "high", "low", "close", "volume")
+
+
+def empty_bars() -> pd.DataFrame:
+    """没有行情的标准空表，用于批量取数中的未上市/无数据标的。"""
+    return pd.DataFrame(
+        {column: pd.Series(dtype="float64") for column in REQUIRED_COLUMNS},
+        index=pd.DatetimeIndex([]),
+    )
 
 # qstock 的部分接口返回中文列名，统一映射成英文。
 _COLUMN_ALIASES = {
@@ -164,11 +175,19 @@ class DataSource(ABC):
         freq: str = "d",
         fqt: int = 1,
     ) -> dict[str, pd.DataFrame]:
-        """批量取多个标的。默认逐个调用 `get_bars`；数据源支持批量接口时应覆写。"""
-        return {
-            code: self.get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
-            for code in codes
-        }
+        """批量取多个标的；无数据的代码映射为空表，不影响同批其他代码。
+
+        默认逐个调用 `get_bars`，支持批量接口的数据源（如 qstock）可以覆写。
+        """
+        panel = {}
+        for code in codes:
+            try:
+                panel[code] = self.get_bars(
+                    code, start=start, end=end, freq=freq, fqt=fqt,
+                )
+            except NoDataError:
+                panel[code] = empty_bars()
+        return panel
 
     def list_symbols(self, market: str = "沪深A") -> pd.DataFrame:
         """列出某市场的全部标的（代码 + 名称）。"""
@@ -192,13 +211,22 @@ class DataSource(ABC):
         也不可能因表过期而出错。缺数据的标的（例如尚未上市的跨境 ETF）
         自然会被并集吸收掉，与旧代码"纳指科技ETF 要从某日才有数据"的现象一致。
         """
+        codes = list(codes)
         collected: list[pd.DatetimeIndex] = []
+        try:
+            panel = self.get_panel(codes, start=start, end=end)
+        except NoDataError:
+            # 兼容仍以整批 `NoDataError` 表示部分缺失的旧适配器。
+            panel = {}
+            for code in codes:
+                try:
+                    panel[code] = self.get_bars(code, start=start, end=end)
+                except NoDataError:
+                    continue
         for code in codes:
-            try:
-                bars = self.get_bars(code, start=start, end=end)
-            except NoDataError:
-                continue
-            collected.append(bars.index)
+            bars = panel.get(code)
+            if bars is not None and not bars.empty:
+                collected.append(pd.DatetimeIndex(bars.index))
         if not collected:
             raise NoDataError(f"标的 {list(codes)} 在给定区间内都没有行情数据")
         union = collected[0]

@@ -37,6 +37,7 @@ __all__ = [
     "NAV_BUTTON", "nav_key",
     # 控件键 · 真实行情
     "REAL_CODES", "REAL_BENCHMARK", "CACHE_CLEAR",
+    "ASSET_CATEGORY", "ASSET_LIST_REFRESH", "asset_codes_key",
     "REAL_SEARCH", "REAL_SEARCH_RUN", "real_search_hit_key",
     "NAMES_REFRESH", "NAME_HIT", "name_hit_key",
     # 控件键 · 数据浏览
@@ -129,6 +130,16 @@ def nav_key(section: str) -> str:
 
 #: 代码文本框与基准文本框。
 REAL_CODES = global_key("real_codes")
+ASSET_CATEGORY = global_key("asset_category")
+ASSET_LIST_REFRESH = global_key("asset_list_refresh")
+
+
+def asset_codes_key(category: str) -> str:
+    """某种资产类别下拉选中项的独立 key，切类别时保留各自选择。"""
+    suffix = {"个股": "stocks", "ETF": "etfs"}.get(category, "other")
+    return global_key(f"asset_codes_{suffix}")
+
+
 REAL_BENCHMARK = global_key("real_benchmark")
 #: 「清空行情缓存」按钮。
 CACHE_CLEAR = global_key("cache_clear")

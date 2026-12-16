@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from .broker import Broker, TradingRules
+from .manifest import BacktestSpec, RunManifest
 from .order import ExecutionReport, Fill, Order, OrderKind, Rejection, Side
 from .recorder import BacktestResult, Recorder
 from .sizer import resolve_orders, shares_for_weight
@@ -54,5 +55,7 @@ __all__ = [
     "shares_for_weight",
     "BacktestResult",
     "Recorder",
+    "BacktestSpec",
+    "RunManifest",
     *_LAZY_EXPORTS,
 ]

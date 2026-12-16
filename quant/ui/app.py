@@ -1,30 +1,20 @@
-"""入口。主区导航与各分区接线在这里，控件和结果渲染分别放在 widgets/views。
+"""量化研究工作台入口。
 
 ```bash
 streamlit run quant/ui/app.py
 ```
 
-## 这个文件只做三件事
+## 这个文件负责
 
-1. 画一级导航，拿回当前分区；
-2. 按那一格渲染行情、模拟交易、数据工具或量化工作台；
-3. 把各分区需要的接线摆好。
+1. 渲染量化工作台外壳；
+2. 连接回测配置、参数扫描和结果展示。
 
-回测、行情与扫描逻辑分别在 `runner.py` / `market.py` / `sweep.py` / `browse.py`；
-模拟账户逻辑在 `quant/paper.py`。页面接线由本文件负责，策略参数与结果渲染分别
-由 `schema.py` / `views.py` 负责。
+回测和扫描逻辑在 `runner.py` / `sweep.py`；策略参数与结果渲染分别由
+`schema.py` / `views.py` 负责。
 
-## 四个分区一个接一个地建
-
-行情、数据浏览、模拟交易、工具与量化工作台均已接入。真实券商下单仍需要
-单独的券商适配器与凭据管理。
-
-`量化` 这一格挂回来的东西：`widgets.render_config_panel(presets.BACKTEST_MODES)`
+量化工作台提供 `widgets.render_config_panel(presets.BACKTEST_MODES)`
 （模式 segmented control 只有"单次回测 / 参数扫描"两项）+ `_quant_page` 那段接线
 （`_current_spec` → 指纹 → `_run_and_store` → `render_results`）。
-
-数据浏览归「行情」分区，通过 `_market_page` 的功能选择器进入；配置由
-`render_config_panel((MODE_BROWSE,))` 提供。
 
 ## 量化配置区不使用 `st.form`
 
@@ -132,14 +122,50 @@ st.set_page_config(
 #:   streamlit 自己的测试锚点，比 class 稳。
 _CSS = """
 <style>
-  /* Light shell refinements only; cards, controls, and layout use Streamlit primitives. */
+  /* Research-terminal shell: a dark masthead over quiet, paper-like work surfaces. */
   [data-testid="stMain"] .block-container {
-    max-width: 1760px;
-    padding-top: 1.35rem;
-    padding-bottom: 2.5rem;
+    max-width: 1640px;
+    padding-top: 1rem;
+    padding-bottom: 2.75rem;
   }
-  [data-testid="stMain"] [data-testid="stVerticalBlock"] { gap: 0.9rem; }
-  [data-testid="stDataFrame"] { border-radius: 0.65rem; }
+  [data-testid="stMain"] [data-testid="stVerticalBlock"] { gap: 0.72rem; }
+  .q-terminal-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+    box-sizing: border-box; width: 100%; padding: 15px 20px; margin: 0 0 14px;
+    color: #edf7f5; border: 1px solid #244047; border-radius: 15px;
+    background: linear-gradient(112deg, #10232a 0%, #17343b 55%, #1b4145 100%);
+    box-shadow: 0 10px 26px rgba(18, 41, 46, .11);
+  }
+  .q-brand-lockup, .q-terminal-meta { display: flex; align-items: center; }
+  .q-brand-lockup { gap: 12px; min-width: 0; }
+  .q-brand-mark {
+    display: grid; place-items: center; width: 38px; height: 38px; flex: 0 0 38px;
+    color: #102b2e; border-radius: 11px; background: #80d9c4;
+    font-size: 19px; font-weight: 850; letter-spacing: -.06em;
+  }
+  .q-brand-name { font-size: 16px; font-weight: 780; letter-spacing: .13em; line-height: 1.2; }
+  .q-brand-subtitle { margin-top: 3px; color: #9db9b8; font-size: 9px; font-weight: 650; letter-spacing: .19em; }
+  .q-terminal-meta { gap: 10px; color: #c6d7d5; font-size: 11px; font-weight: 550; }
+  .q-live-dot { width: 7px; height: 7px; border-radius: 50%; background: #80d9c4; box-shadow: 0 0 0 4px rgba(128, 217, 196, .13); }
+  .q-meta-divider { width: 1px; height: 17px; background: rgba(222, 241, 237, .2); }
+  .q-page-eyebrow { margin: 0 0 -.48rem; color: #438b7c; font-size: 10px; font-weight: 750; letter-spacing: .15em; }
+  [data-testid="stTitle"] h1 { color: #14292c; font-size: 2rem; font-weight: 720; letter-spacing: -.035em; }
+  [data-testid="stCaptionContainer"] { color: #6e7e7e; }
+  [data-testid="stVerticalBlockBorderWrapper"] {
+    border-color: #dce6e3; border-radius: 14px; background: #fff;
+    box-shadow: 0 4px 16px rgba(24, 52, 55, .035);
+  }
+  [data-testid="stSegmentedControl"] { padding: 4px; border: 1px solid #dce6e3; border-radius: 11px; background: #eaf0ee; }
+  [data-testid="stSegmentedControl"] button { border-radius: 8px; }
+  [data-testid="stMetric"] { padding: 13px 15px; border: 1px solid #e0e9e6; border-radius: 12px; background: #fbfdfc; }
+  [data-testid="stPlotlyChart"] { overflow: hidden; border: 1px solid #e2eae7; border-radius: 12px; background: #fff; }
+  [data-testid="stDataFrame"] { overflow: hidden; border: 1px solid #e0e9e6; border-radius: 11px; }
+  [data-testid="stTabs"] button[role="tab"] { font-weight: 620; }
+  @media (max-width: 640px) {
+    .q-terminal-bar { padding: 12px 14px; }
+    .q-terminal-meta { gap: 7px; font-size: 10px; }
+    .q-terminal-meta .q-meta-secondary { display: none; }
+  }
 </style>
 """
 
@@ -175,16 +201,8 @@ def main() -> None:
     #   见 `_apply_pending_load` 的 ★。
     _apply_pending_load()
 
-    # ★ 一级导航决定主区画什么。
-    section = widgets.render_navigation()
-    if section == "行情":
-        _market_page()
-    elif section == "交易":
-        _trade_page()
-    elif section == "工具":
-        widgets.render_tools()
-    elif section == "量化":
-        _quant_page()
+    widgets.render_workspace_header()
+    _quant_page()
 
 
 # ------------------------------------------------------------------ 量化
@@ -249,7 +267,9 @@ def _market_page() -> None:
     )
     st.session_state[keys.MARKET_LAST_VIEW] = market_view
     if market_view == "数据浏览":
-        ui, _errors = widgets.render_config_panel((presets.MODE_BROWSE,))
+        ui, errors = widgets.render_config_panel((presets.MODE_BROWSE,))
+        if errors:
+            return
         _browse_page(ui)
         return
 
@@ -271,8 +291,7 @@ def _market_page() -> None:
     panel = next(item for item in MARKET_PANELS if item.title == selected_title)
 
     with st.container(border=True):
-        st.subheader(panel.title)
-        st.caption(f"行情基准日：{as_of:%Y-%m-%d} · 支持滚轮缩放与拖动查看历史")
+        st.caption(f"行情基准日 {as_of:%Y-%m-%d} · 滚轮缩放 · 拖动浏览")
         code, period = widgets.market_controls(panel)
         overlay, readout_slot = widgets.market_overlay_row(panel)
         start, end = market.window(as_of, period)
@@ -306,8 +325,9 @@ def _run_and_store(cache_key: str) -> None:
 
 def _trade_page() -> None:
     """Render the local paper account overview, order ticket, positions, and history."""
+    st.markdown('<div class="q-page-eyebrow">PAPER DESK / 02</div>', unsafe_allow_html=True)
     st.title("交易")
-    st.caption("本地模拟盘 · 按已收盘日线撮合 · 不会向券商发送订单")
+    st.caption("本地账户 · 按已收盘行情撮合 · 不连接券商")
 
     try:
         account = PaperAccount()
@@ -317,7 +337,8 @@ def _trade_page() -> None:
 
     if not account.initialized:
         with st.container(border=True):
-            st.info("先创建本地模拟账户。资金和后续订单只保存在本机 data/paper/account.json。")
+            st.markdown("#### 创建本地账户")
+            st.caption("账户资金和订单记录保存在本机。")
             initial_cash = st.number_input(
                 "初始资金（元）", min_value=10_000.0, max_value=1_000_000_000.0,
                 value=1_000_000.0, step=100_000.0, format="%.0f",
@@ -335,13 +356,20 @@ def _trade_page() -> None:
     as_of = latest_closed_session()
     source = runner.real_cache()
     table = names.default_table()
-    overview_slot = st.container()
-    st.caption(f"行情基准日：{as_of:%Y-%m-%d} · 使用不复权收盘价模拟成交")
-    code = st.text_input(
-        "标的代码", placeholder="510300 或 sh000300",
-        key="paper_order_code",
-        help="输入行情代码；中文名称可先在量化页解析为代码。",
-    ).strip()
+    st.caption(f"账户行情日：{as_of:%Y-%m-%d}")
+    order_column, account_column = st.columns([1.15, 1])
+    with order_column:
+        with st.container(border=True):
+            st.markdown("#### 新建模拟订单")
+            code = st.text_input(
+                "证券代码", placeholder="例如 510300",
+                key="paper_order_code",
+                help="支持股票和 ETF 代码；指数不可下单。",
+            ).strip()
+            quote_slot = st.container()
+            form_slot = st.container()
+    with account_column:
+        overview_slot = st.container(border=True)
 
     frames: dict[str, pd.DataFrame] = {}
     prices: dict[str, float] = {}
@@ -360,22 +388,23 @@ def _trade_page() -> None:
     account.mark(as_of, prices)
 
     quote_frame = frames.get(code)
-    if quote_frame is not None and len(quote_frame):
-        quote_date = quote_frame.index[-1]
-        st.metric(
-            f"{table.label(code)} · 收盘价（{quote_date:%Y-%m-%d}）",
-            f"¥{float(quote_frame['close'].iloc[-1]):,.3f}",
-        )
-        if quote_date.normalize() != as_of.normalize():
-            st.warning("所选证券没有账户基准日的行情；该价格仅供查看，不能用陈旧收盘价模拟下单。")
-    elif code and code in errors:
-        st.warning(f"取不到 {code} 的行情：{errors[code]}")
-    elif code and not is_quote_code(code):
-        st.warning("代码格式无效；请输入 6 位代码，指数可带 sh/sz 前缀。")
+    with quote_slot:
+        if quote_frame is not None and len(quote_frame):
+            quote_date = quote_frame.index[-1]
+            st.metric(
+                f"{table.label(code)} · 收盘价 · {quote_date:%Y-%m-%d}",
+                f"¥{float(quote_frame['close'].iloc[-1]):,.3f}",
+            )
+            if quote_date.normalize() != as_of.normalize():
+                st.warning("行情日期早于账户基准日，当前价格不可用于提交订单。")
+        elif code and code in errors:
+            st.warning(f"行情读取失败：{errors[code]}")
+        elif code and not is_quote_code(code):
+            st.warning("请输入有效的 6 位证券代码。")
+        else:
+            st.caption("输入代码后显示最近收盘价。")
 
-    result_message = None
-    with st.container(border=True):
-        st.subheader("下单")
+    with form_slot:
         with st.form("paper_order_form"):
             side_col, shares_col = st.columns([1, 1.4])
             with side_col:
@@ -387,6 +416,7 @@ def _trade_page() -> None:
                 )
             submitted = st.form_submit_button("提交模拟订单", type="primary")
 
+    result_message = None
     if submitted:
         if not code or not is_quote_code(code):
             st.error("请输入有效的行情代码。")
@@ -428,10 +458,15 @@ def _trade_page() -> None:
         else:
             st.warning(result_message)
 
-    portfolio = account.portfolio
     with overview_slot:
-        st.subheader("账户概况")
-        equity_col, cash_col, pnl_col, fee_col = st.columns(4, border=True)
+        portfolio = account.portfolio
+        st.markdown("#### 账户摘要")
+        st.caption(
+            f"初始资金 ¥{portfolio.initial_cash:,.0f} · "
+            f"持仓 {len(portfolio.positions)} 只"
+        )
+        equity_col, cash_col = st.columns(2)
+        pnl_col, fee_col = st.columns(2)
         equity_col.metric("账户净值", f"¥{portfolio.equity:,.2f}")
         cash_col.metric("可用现金", f"¥{portfolio.available_cash:,.2f}")
         pnl_col.metric("累计盈亏", f"¥{portfolio.equity - portfolio.initial_cash:,.2f}")
@@ -444,7 +479,6 @@ def _trade_page() -> None:
 
     positions_tab, history_tab = st.tabs(["持仓", "订单与成交记录"])
     with positions_tab:
-        st.subheader("持仓")
         if portfolio.positions:
             rows = []
             for ticker, position in sorted(portfolio.positions.items()):
@@ -453,7 +487,7 @@ def _trade_page() -> None:
                     if ticker in frames and len(frames[ticker]) else "缓存估值"
                 )
                 rows.append({
-                    "代码 / 名称": table.label(ticker),
+                    "证券": table.label(ticker),
                     "行情日期": quote_date,
                     "持仓": position.shares,
                     "可卖": position.available_shares,
@@ -464,7 +498,7 @@ def _trade_page() -> None:
                     "收益率": position.return_pct / 100,
                 })
             st.dataframe(
-                pd.DataFrame(rows).set_index("代码 / 名称"), width="stretch",
+                pd.DataFrame(rows).set_index("证券"), width="stretch",
                 column_config={
                     "成本价": st.column_config.NumberColumn(format="¥%.3f"),
                     "最新价": st.column_config.NumberColumn(format="¥%.3f"),
@@ -474,11 +508,11 @@ def _trade_page() -> None:
                 },
             )
         else:
-            st.caption("当前空仓。")
+            st.info("当前没有持仓。")
 
     with history_tab:
-        st.subheader("订单与成交记录")
         if account.history:
+            st.caption("按时间倒序展示最近 100 条记录。")
             history = pd.DataFrame(account.history[-100:]).rename(columns={
                 "date": "日期", "code": "代码", "side": "方向", "shares": "股数",
                 "price": "成交价", "gross": "成交额", "fees": "显性费用",
@@ -486,7 +520,7 @@ def _trade_page() -> None:
             })
             st.dataframe(history.iloc[::-1], hide_index=True, width="stretch")
         else:
-            st.caption("暂无订单记录。")
+            st.info("尚无订单或成交记录。")
 
 
 # =========================================================== 数据浏览接线

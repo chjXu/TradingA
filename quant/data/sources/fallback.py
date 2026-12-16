@@ -30,12 +30,12 @@ qstock 是另一族：它是个 SDK，自己封装了接口与列名（见 `qsto
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import pandas as pd
 
 from ...exceptions import DataError, DataSourceUnavailable, NoDataError
-from ..base import DataSource, raise_all_channels_failed
+from ..base import DataSource, empty_bars, raise_all_channels_failed, standardize_bars
 
 __all__ = ["FallbackSource"]
 
@@ -103,15 +103,78 @@ class FallbackSource(DataSource):
         raise_all_channels_failed(code, failures)
 
     def get_panel(self, codes, start=None, end=None, freq="d", fqt=1):
-        """逐只走 `self.get_bars`——**不**直接转发给第一个内层源。
+        """优先批量取数，再只为缺失代码尝试下一个通道。
 
-        转发的话，一只标的失败就整批失败，回退那一层就白写了；逐只走才能
-        "qstock 这只没有、换腾讯再问一次"。
+        qstock 支持 `get_data(code_list=...)`，多标的回测因此可以一次请求；
+        某个代码无数据时仍会单独回退，不会拖掉同批其他标的。
         """
-        return {
-            str(c): self.get_bars(c, start=start, end=end, freq=freq, fqt=fqt)
-            for c in codes
+        requested = list(dict.fromkeys(str(code) for code in codes))
+        self.last_source = None
+        self.last_transport = None
+        self.notes = []
+        if not requested:
+            return {}
+
+        panel: dict[str, pd.DataFrame] = {}
+        failures: dict[str, list[tuple[str, Exception]]] = {
+            code: [] for code in requested
         }
+        sources_used: dict[str, str] = {}
+        transports_used: dict[str, str] = {}
+        remaining = list(requested)
+
+        for inner in self.sources:
+            if not remaining:
+                break
+            label = getattr(inner, "name", type(inner).__name__)
+            try:
+                batch = inner.get_panel(
+                    remaining, start=start, end=end, freq=freq, fqt=fqt,
+                )
+            except _SKIP_ON as exc:
+                for code in remaining:
+                    failures[code].append((label, exc))
+                if not isinstance(exc, NoDataError):
+                    self.notes.append(f"{label} 通道不可用，已跳过：{exc}")
+                continue
+
+            if not isinstance(batch, Mapping):
+                raise TypeError(
+                    f"{label}.get_panel() 应返回代码到行情表的映射，"
+                    f"实际是 {type(batch).__name__}"
+                )
+
+            transport = getattr(inner, "last_transport", None) or label
+            for code in remaining:
+                frame = batch.get(code)
+                try:
+                    if frame is None or frame.empty:
+                        raise NoDataError(f"{code} 在 {start} ~ {end} 没有行情")
+                    panel[code] = standardize_bars(frame, code)
+                except _SKIP_ON as exc:
+                    failures[code].append((label, exc))
+                    if not isinstance(exc, NoDataError):
+                        self.notes.append(f"{label} 通道的 {code} 数据不可用，已跳过：{exc}")
+                    continue
+                sources_used[code] = label
+                transports_used[code] = transport
+
+            remaining = [code for code in remaining if code not in panel]
+            self.notes.extend(getattr(inner, "notes", None) or ())
+
+        for code in remaining:
+            code_failures = failures[code]
+            if any(not isinstance(exc, NoDataError) for _, exc in code_failures):
+                raise_all_channels_failed(code, code_failures)
+            panel[code] = empty_bars()
+
+        used_sources = list(dict.fromkeys(sources_used.values()))
+        used_transports = list(dict.fromkeys(transports_used.values()))
+        self.last_source = used_sources[0] if len(used_sources) == 1 else (
+            "mixed" if used_sources else None
+        )
+        self.last_transport = " + ".join(used_transports) if used_transports else None
+        return panel
 
     def list_symbols(self, market: str = "沪深A") -> pd.DataFrame:
         """名字搜索：用**第一条支持它**的源——这类请求与行情是两回事，

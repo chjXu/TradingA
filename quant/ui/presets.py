@@ -16,6 +16,10 @@ __all__ = [
     "DEFAULT_BENCHMARK",
     "DEFAULT_END",
     "DEFAULT_START",
+    "ASSET_CATEGORIES",
+    "ASSET_DEFAULT_CODES",
+    "ASSET_DEFAULT_NAMES",
+    "ASSET_DEFAULT_WEIGHTS",
     "REAL_CODE_PRESETS",
     "FILL_MODES",
     "MARKET_FQTS",
@@ -80,6 +84,30 @@ NAV_DEFAULT = "量化"
 #: 标的输入框的初值。刻意挑三种不同类型的标的（沪市股票 / 深市股票 /
 #: 沪市 ETF），让用户第一次点开就能看见「标的类型决定成本与 T+1/T+0」这件事。
 REAL_CODE_PRESETS: tuple[str, ...] = ("600519", "000001", "510300")
+
+#: 回测标的类别和离线初始池。完整选项从名称表读取，刷新后可下拉选择更多标的。
+ASSET_CATEGORIES: tuple[str, ...] = ("个股", "ETF")
+ASSET_DEFAULT_CODES: dict[str, tuple[str, ...]] = {
+    "个股": ("600519", "000001"),
+    "ETF": ("159655", "159659", "159509", "159687", "159545"),
+}
+ASSET_DEFAULT_NAMES: dict[str, str] = {
+    "600519": "贵州茅台",
+    "000001": "平安银行",
+    "510300": "沪深300ETF",
+    "159655": "标普500ETF华夏",
+    "159659": "纳斯达克100ETF招商",
+    "159509": "纳指科技ETF景顺",
+    "159687": "亚太精选ETF南方",
+    "159545": "港股通红利低波ETF易方达",
+}
+ASSET_DEFAULT_WEIGHTS: dict[str, float] = {
+    "159655": 0.35,
+    "159659": 0.15,
+    "159509": 0.05,
+    "159687": 0.20,
+    "159545": 0.25,
+}
 
 #: 成本预设。`CostModel()` 本身就是"真实成本"——没有另一个叫 DEFAULT 的常量。
 COST_PRESETS: dict[str, str] = {

@@ -25,8 +25,9 @@ import pandas as pd
 
 from ..exceptions import LookaheadError, NoDataError
 from ..utils import normalize_date
-from .base import DataSource
+from .base import DataSource, empty_bars, standardize_bars
 from .calendar import TradingCalendar
+from .fingerprint import fingerprint_frames
 
 __all__ = ["HistoryView", "DataPortal"]
 
@@ -147,18 +148,37 @@ class DataPortal:
         self.data_start = self._resolve_data_start(warmup)
 
         # 一次性预取全量数据。区间外的部分也留着，方便算指标时用预热窗口。
+        try:
+            panel = source.get_panel(
+                self.codes, start=self.data_start, end=self.end,
+            )
+        except NoDataError:
+            # 兼容旧的批量适配器：某个代码无数据时可能让整批抛
+            # `NoDataError`。重新逐只取，保留其他标的的有效行情。
+            panel = {}
+            for code in self.codes:
+                try:
+                    panel[code] = source.get_bars(
+                        code, start=self.data_start, end=self.end,
+                    )
+                except NoDataError:
+                    panel[code] = empty_bars()
+
         self._frames: dict[str, pd.DataFrame] = {}
         for code in self.codes:
+            frame = panel.get(code)
+            if frame is None or frame.empty:
+                self._frames[code] = empty_bars()
+                continue
             try:
-                self._frames[code] = source.get_bars(code, start=self.data_start, end=self.end)
+                self._frames[code] = standardize_bars(frame, code)
             except NoDataError:
                 # 尚未上市的标的（例如跨境 ETF）允许缺席——旧代码里
                 # "纳指科技ETF 要从 2023-09-18 才有数据"就是这种情况。
-                self._frames[code] = pd.DataFrame(
-                    columns=["open", "high", "low", "close", "volume"],
-                    index=pd.DatetimeIndex([]),
-                )
+                self._frames[code] = empty_bars()
 
+        # 在策略首次读到历史前保存输入指纹，确保凭证描述的是引擎实际载入的快照。
+        self._data_fingerprint: str | None = fingerprint_frames(self._frames)
         self._cursor: pd.Timestamp | None = None
         self._view: HistoryView | None = None
 
@@ -255,6 +275,38 @@ class DataPortal:
     def available_codes(self) -> list[str]:
         """至少有一天数据的标的。"""
         return [c for c in self.codes if len(self._frames.get(c, ())) > 0]
+
+    def data_fingerprint(self) -> str:
+        """已标准化行情快照的 SHA-256；不含路径、缓存状态或网络响应顺序。"""
+        if self._data_fingerprint is None:
+            self._data_fingerprint = fingerprint_frames(self._frames)
+        return self._data_fingerprint
+
+    def data_coverage(self) -> list[dict[str, object]]:
+        """按标的汇总实际读入的数据范围，供运行凭证和审计页面使用。"""
+        coverage = []
+        for code in self.codes:
+            frame = self._frames.get(code)
+            if frame is None or frame.empty:
+                coverage.append({
+                    "code": code,
+                    "bars": 0,
+                    "test_period_bars": 0,
+                    "first_bar": None,
+                    "last_bar": None,
+                    "zero_volume_bars": 0,
+                })
+                continue
+            tested = frame.loc[(frame.index >= self.start) & (frame.index <= self.end)]
+            coverage.append({
+                "code": code,
+                "bars": len(frame),
+                "test_period_bars": len(tested),
+                "first_bar": frame.index[0].date().isoformat(),
+                "last_bar": frame.index[-1].date().isoformat(),
+                "zero_volume_bars": int((frame["volume"] <= 0).sum()),
+            })
+        return coverage
 
     def __repr__(self) -> str:
         cursor = self._cursor.date() if self._cursor is not None else "未开始"

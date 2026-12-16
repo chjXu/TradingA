@@ -201,6 +201,13 @@ class NameTable:
     def __len__(self) -> int:
         return len(self._by_code)
 
+    def symbols(self) -> tuple[NameRow, ...]:
+        """返回名称表中稳定排序的标的，用于构造分类下拉选项。"""
+        return tuple(sorted(
+            self._by_code.values(),
+            key=lambda row: (row.name, row.market, row.code),
+        ))
+
     def __contains__(self, code: object) -> bool:
         return str(code) in self._by_code
 

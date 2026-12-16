@@ -48,6 +48,8 @@ _LAZY_EXPORTS = {
     "make_calendar": "quant.data.calendar",
     "SyntheticSource": "quant.data.synthetic",
     "BacktestEngine": "quant.backtest.engine",
+    "BacktestSpec": "quant.backtest.manifest",
+    "RunManifest": "quant.backtest.manifest",
     # `BacktestResult` 与 `Recorder` 同住 `recorder` 模块——**没有**
     # `quant.backtest.result` 这个模块。惰性导出会把写错的路径藏到
     # 第一次真正取用该属性的时候，所以这类错误能一直活到线上。

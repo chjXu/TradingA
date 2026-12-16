@@ -5,12 +5,10 @@
 
 为什么需要
 ----------
-真实行情每次取都要几秒钟的网络往返，而且腾讯那边是**分页**拉的（见
-`sources/web_source.py`），一只标的走完整个历史要好几页。真实行情只要一次，
-但一次回测里同一只标的会被问好几遍（算交易日历一次、取面板一次、算 warmup
-再一次），不缓存就是纯浪费。所以：
+真实行情需要网络往返。历史日线默认由 qstock 批量取数；不可用时回退到本地
+HTTP 通道。缓存按代码保存结果，让重复运行只请求未命中的标的。所以：
 
-    真实行情 = HttpQuoteSource（谁去取） + DiskBarCache（取到过就别再取）
+    真实行情 = FallbackSource（qstock → 腾讯 / 新浪） + DiskBarCache
 
 两个设计要点
 ------------
@@ -47,7 +45,7 @@ import pandas as pd
 
 from ..exceptions import NoDataError
 from ..utils import normalize_date
-from .base import DataSource
+from .base import DataSource, empty_bars, standardize_bars
 from .calendar import latest_closed_session
 from .sources.csv_source import CsvSource
 
@@ -247,18 +245,57 @@ class DiskBarCache(DataSource):
 
     def get_panel(self, codes: Sequence[str], start=None, end=None,
                   freq: str = "d", fqt: int = 1) -> dict[str, pd.DataFrame]:
-        """不覆写成上游的批量接口，而是**逐只走缓存**。
+        """先逐只查缓存，再把未命中的标的一次交给上游批量取数。
 
-        ★ 这是刻意的：上游的 `get_panel` 会一趟把所有标的都取回来，
-        缓存就完全插不进去了；逐只走虽然请求数多，但第二次起全部命中。
+        qstock 的 `get_data` 支持一次请求多个代码；保留逐标的缓存后，重复运行
+        仍然只会请求真正缺失的代码。无数据标的返回标准空表，不写入缓存。
         """
-        return {
-            code: self.get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
-            for code in codes
-        }
+        codes = list(dict.fromkeys(str(code) for code in codes))
+        if not codes:
+            return {}
+        if not self.enabled or start is None or end is None:
+            return self.upstream.get_panel(
+                codes, start=start, end=end, freq=freq, fqt=fqt,
+            )
 
-    # `sessions()` 也**不要**覆写：基类实现（`base.py:162-186`）是逐只调
-    # `self.get_bars`，而 `self` 就是这里——它自动走缓存。转发给上游反而会绕开缓存。
+        lo, hi = normalize_date(start), normalize_date(end)
+        directory = self._dir(freq, fqt)
+        panel: dict[str, pd.DataFrame] = {}
+        missing: list[str] = []
+        for code in codes:
+            cached = self._read_cached(directory, code, lo, hi)
+            if cached is None:
+                missing.append(code)
+            else:
+                panel[code] = cached
+                self.hits += 1
+
+        if not missing:
+            return panel
+
+        self.misses += len(missing)
+        fetched = self.upstream.get_panel(
+            missing, start=start, end=end, freq=freq, fqt=fqt,
+        )
+        for code in missing:
+            frame = fetched.get(code)
+            if frame is None or frame.empty:
+                panel[code] = empty_bars()
+                continue
+
+            bars = standardize_bars(frame, code).loc[lo:hi]
+            if bars.empty:
+                panel[code] = empty_bars()
+                continue
+            self._store(
+                directory, code, bars,
+                requested_start=lo, requested_end=hi,
+            )
+            panel[code] = bars
+        return panel
+
+    # `sessions()` 也**不要**覆写：基类实现通过 `self.get_panel` 取数，而 `self`
+    # 就是这里——缓存命中的标的不会再次访问上游，未命中的标的仍可批量取数。
 
     def list_symbols(self, market: str = "沪深A") -> pd.DataFrame:
         if hasattr(self.upstream, "list_symbols"):

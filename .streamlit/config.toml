@@ -3,20 +3,19 @@
 # 从别处启动（README 说工作目录不必是仓库根）时，配色回落到 streamlit
 # 出厂值，而 `app.py` 里注入的那段样式（间距 / 卡片 / 标题）照样生效。
 #
-# 调子参考聚宽 / 米筐那一类中文量化平台：**浅色页 + 白卡片 + 蓝色强调**，
-# 不用深色。深色会让 `report/` 画出来的 matplotlib 图（白底）在页面里
-# 变成一块块亮斑，而那一层刻意不依赖 streamlit、也不该为界面改配色。
+# 采用纸白工作区、墨绿强调色与深色终端页眉。`report/` 的 matplotlib 图
+# 保持白底，避免嵌入深色页面时出现刺眼的亮块。
 
 [theme]
 base = "light"
-primaryColor = "#2563eb"
-backgroundColor = "#f6f8fc"
+primaryColor = "#168a76"
+backgroundColor = "#f3f6f5"
 secondaryBackgroundColor = "#ffffff"
-textColor = "#172033"
-borderColor = "#e2e8f0"
-dataframeHeaderBackgroundColor = "#f1f5f9"
-greenColor = "#138a63"
-redColor = "#c43d4c"
+textColor = "#172b2d"
+borderColor = "#dce6e3"
+dataframeHeaderBackgroundColor = "#edf3f1"
+greenColor = "#13866f"
+redColor = "#cc5260"
 font = "sans serif"
 
 [client]

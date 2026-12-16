@@ -29,6 +29,9 @@ if TYPE_CHECKING:  # ★ 只给类型用：`from __future__ import annotations` 
 
 from . import keys, market, runner, sweep
 from .presets import (
+    ASSET_CATEGORIES,
+    ASSET_DEFAULT_CODES,
+    ASSET_DEFAULT_NAMES,
     COST_PRESETS,
     DEFAULT_BENCHMARK,
     DEFAULT_START,
@@ -42,7 +45,6 @@ from .presets import (
     NAV_SECTIONS,
     OVERLAYS,
     OVERLAY_DEFAULT,
-    REAL_CODE_PRESETS,
     MarketPanel,
     MarketPeriod,
     describe_instrument,
@@ -57,6 +59,7 @@ from .schema import (
 )
 from ..data import names
 from ..data.calendar import latest_closed_session
+from ..data.instrument import AssetClass, Instrument
 from ..data.sources.web_source import is_quote_code, search_instruments
 from ..exceptions import QuantError
 
@@ -69,6 +72,7 @@ __all__ = [
     "render_config_panel",
     "render_navigation",
     "render_tools",
+    "render_workspace_header",
 ]
 
 
@@ -87,73 +91,95 @@ def _parse_codes(text: str) -> list[str]:
 
 
 def _render_real_codes(errors: list[str]) -> list[str]:
-    """真实模式的标的选择：一个文本框，**代码或名字都行**。
-
-    ★ 名字不是"另一个框"，而是这同一个框里的一种写法。理由是用户手上那张
-    纸上写的是「贵州茅台」，而不是"先去别处搜一下、再回来填代码"。翻译在
-    这里当场完成，框里最后留下的**永远是代码**——取数只认代码，留下名字会
-    让"框里写的"和"实际跑的"分家，而屏幕上两串字符看着都挺正常。
-
-    ★ 翻译**先表后网**（`names.resolve`）：表是离线瞬时的；只有表里查不到、
-      且用户敲的确实是名字时，才会走一次联网的 suggest。
-    """
-    text = st.text_input(
-        "标的（代码或名字）",
-        key=keys.REAL_CODES,
-        **_initial(keys.REAL_CODES, ", ".join(REAL_CODE_PRESETS)),
-        placeholder="贵州茅台, 000001, 510300",
-        help="逗号或空格分隔，**代码或名字都行**：`贵州茅台`、`600519`、"
-             "`沪深300ETF` 都可以。名字会当场换成代码——重名的"
-             "（沪深300ETF 有 4 只）会让你挑一只；取数只认代码，"
-             "所以框里最后留的是代码。",
+    """按资产类别和名称选择标的；代码只作为回测内部值传递。"""
+    type_column, refresh_column = st.columns(
+        [1.6, 1], vertical_alignment="bottom",
     )
-
-    tokens = _parse_codes(text)
-    if not tokens:
-        errors.append("至少要填一个标的。")
-        return []
+    with type_column:
+        category = st.selectbox(
+            "资产类别",
+            options=list(ASSET_CATEGORIES),
+            key=keys.ASSET_CATEGORY,
+            **_initial_index(keys.ASSET_CATEGORY, ASSET_CATEGORIES.index("ETF")),
+        )
+    with refresh_column:
+        if st.button("刷新名单", key=keys.ASSET_LIST_REFRESH,
+                     help="从行情源更新本地下拉名单；不会显示证券代码。"):
+            _refresh_names_table()
 
     table = names.default_table()
-    results = _name_results(text, tokens, table)
+    options, labels = _asset_choices(category, table)
+    selected_key = keys.asset_codes_key(category)
+    defaults = [code for code in ASSET_DEFAULT_CODES[category] if code in options]
+    codes = st.multiselect(
+        "标的名称",
+        options=options,
+        format_func=lambda code: labels[code],
+        key=selected_key,
+        **_initial_default(selected_key, defaults),
+        help="可多选；选中的资产类别会分别保留。下拉项只显示名称。",
+    )
+    if not codes:
+        errors.append("至少要选择一个标的。")
+    st.caption(
+        f"{_names_line()} · {len(options)} 个{category}可选 · 已选 {len(codes)} 只"
+    )
+    return list(codes)
 
-    codes: list[str] = []
-    candidates: list[tuple[str, tuple]] = []
-    unknown: list[str] = []
-    for token in tokens:
-        found = results[token]
-        if found.kind == "code" and found.code:
-            codes.append(found.code)
-        elif found.kind == "candidates":
-            candidates.append((token, found.hits))
-        else:
-            unknown.append(f"{token}（{found.note}）" if found.note else token)
 
-    if unknown:
-        errors.append(
-            f"这几项既不是代码、也没查到名字：{'、'.join(unknown)}。"
-            "要 6 位数字（如 600519），指数请带 sh/sz 前缀（如 sh000300）。"
+def _asset_choices(category: str, table: names.NameTable) -> tuple[list[str], dict[str, str]]:
+    """从本地证券名称表构造个股/ETF池，并补齐离线默认项。"""
+    expected = AssetClass.STOCK if category == "个股" else AssetClass.ETF
+    rows = {
+        row.code: row for row in table.symbols()
+        if row.code.isdigit() and len(row.code) == 6
+        and Instrument.from_code(row.code, name=row.name).asset_class is expected
+    }
+    for code in ASSET_DEFAULT_CODES[category]:
+        rows.setdefault(code, names.NameRow(
+            code, ASSET_DEFAULT_NAMES.get(code, code),
+        ))
+
+    ordered = sorted(rows.values(), key=lambda row: (row.name, row.market, row.code))
+    counts: dict[str, int] = {}
+    for row in ordered:
+        counts[row.name] = counts.get(row.name, 0) + 1
+    labels = {
+        row.code: (
+            f"{row.name}（{_venue_name(row.code, row.market)}）"
+            if counts[row.name] > 1 else row.name
         )
+        for row in ordered
+    }
+    return [row.code for row in ordered], labels
 
-    if candidates:
-        token, hits = candidates[0]
-        st.caption(f"「{token}」对应好几只，点一只换进上面的框：")
-        for hit in hits:
-            if st.button(hit.label, key=keys.name_hit_key(hit.code)):
-                _replace_token(text, token, hit.code)
 
-    # 全部翻译成功、且框里确实变了 → 把它改写成代码，然后重跑，
-    # 让用户**看见**自己填的名字变成了什么。不写回去的话，框里留着名字，
-    # 而跑的是代码——两边不一致，且没有任何地方显示这件事。
-    if codes and not unknown and not candidates and codes != tokens:
-        st.session_state[keys.PENDING_LOAD] = {keys.REAL_CODES: ", ".join(codes)}
-        st.rerun()
+def _venue_name(code: str, market: str = "") -> str:
+    venue = {"SH": "沪市", "SZ": "深市", "BJ": "北交所"}.get(market.upper())
+    if venue:
+        return venue
+    if code.startswith(("4", "8", "92")):
+        return "北交所"
+    if code.startswith(("5", "6", "9")):
+        return "沪市"
+    if code.startswith(("0", "1", "2", "3")):
+        return "深市"
+    return "其他"
 
-    # 代码框旁边那行小字：**只查表、不联网**。表里没有就什么都不说——
-    # 这里编不出名字（也不该编），而这里也不是搜名字的地方。
-    known = [table.label(c) for c in codes if c in table]
-    if known:
-        st.caption("已识别：" + " · ".join(known))
-    return codes
+
+def _asset_labels(codes: Sequence[str], table: names.NameTable | None = None) -> dict[str, str]:
+    table = table or names.default_table()
+    base = {
+        code: table.name_of(code) or ASSET_DEFAULT_NAMES.get(code, "未命名标的")
+        for code in codes
+    }
+    counts: dict[str, int] = {}
+    for label in base.values():
+        counts[label] = counts.get(label, 0) + 1
+    return {
+        code: f"{label}（{_venue_name(code)}）" if counts[label] > 1 else label
+        for code, label in base.items()
+    }
 
 
 def _name_results(text: str, tokens: Sequence[str],
@@ -393,6 +419,7 @@ _NAV_STYLE: dict[str, tuple[str, str]] = {
 
 def render_tools() -> None:
     """本地数据维护入口：清理行情缓存、刷新名称表。"""
+    st.markdown('<div class="q-page-eyebrow">DATA TOOLS / 03</div>', unsafe_allow_html=True)
     st.title("工具")
     st.caption("维护本地行情缓存与标的名称数据。")
     cache_card, names_card = st.columns(2, border=True)
@@ -404,13 +431,33 @@ def render_tools() -> None:
         _render_names_table()
 
 
+def render_workspace_header() -> None:
+    """Render the masthead for the single quantitative research workspace."""
+    st.markdown(
+        """<div class="q-terminal-bar">
+          <div class="q-brand-lockup">
+            <span class="q-brand-mark">Q</span>
+            <div>
+              <div class="q-brand-name">QSTOCK</div>
+              <div class="q-brand-subtitle">QUANT RESEARCH TERMINAL</div>
+            </div>
+          </div>
+          <div class="q-terminal-meta">
+            <span class="q-live-dot"></span><span>本地研究</span>
+            <span class="q-meta-divider"></span>
+            <span class="q-meta-secondary">回测 · 参数稳健性</span>
+          </div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+
 def _render_nav() -> str:
-    """主区顶部的一级导航，使用原生分段控件保存当前页面。"""
-    st.markdown("### :material/query_stats: 量化研究")
-    st.caption("A 股策略研究 · 行情分析 · 本地模拟交易")
+    """保留旧导航调用兼容；应用入口只使用量化工作台页眉。"""
+    render_workspace_header()
     st.session_state.setdefault(keys.NAV, NAV_DEFAULT)
     return st.segmented_control(
-        "工作区",
+        "研究工作区",
         options=list(NAV_SECTIONS),
         format_func=lambda section: f"{_NAV_STYLE[section][0]} {section}",
         key=keys.NAV,
@@ -517,9 +564,16 @@ def render_navigation() -> str:
 #: 而 caption 说的是"你**现在**选的这个在干什么"。合成一句话的话，
 #: 用户选完还得自己去里面找哪半句说的是他选的那个。
 _MODE_BLURBS: dict[str, str] = {
-    MODE_SINGLE: "单次回测：配置 → 运行 → 看结果",
-    MODE_SWEEP: "参数扫描：每个格子跑一次完整回测",
-    MODE_BROWSE: "数据浏览：不跑策略，只看这份行情长什么样",
+    MODE_SINGLE: "固定策略参数，查看区间表现、风险与成交。",
+    MODE_SWEEP: "观察结论对参数变化是否敏感。",
+    MODE_BROWSE: "检查行情缺口、一字板与零成交。",
+}
+
+_COST_LABELS = {"realistic": "真实成本", "zero": "零成本（对账用）"}
+_FILL_LABELS = {
+    "next_open": "T+1 开盘成交 · 默认",
+    "same_close": "当日收盘成交 · 乐观",
+    "legacy": "旧版成交 · 存在前视偏差",
 }
 
 
@@ -565,13 +619,10 @@ def render_config_panel(
     errors: list[str] = []
 
     mode = _render_mode_bar(modes)
+    if mode == MODE_BROWSE:
+        return _render_browse_config_panel(strategies, errors)
 
-    # ------------------------------------------------- 回测才用得到的那几组
-    #
-    # ★ 数据浏览下这一段折进一个**折叠的 expander**，而不是
-    # `if mode != MODE_BROWSE` 干脆不渲染。理由见 `_backtest_container`：
-    # 不渲染的控件，它的 key 会被 Streamlit 清理，切回单次回测时策略与
-    # 参数**静默重置**——用户看见的是"我刚才调的那组参数没了"。
+    # -------------------------------------------------- 回测与扫描
     #
     # ★ 参数控件在**每一种模式下都渲染**（下面的 `_render_params` 是
     # 无条件调用的）。两个理由：一是它们同时就是扫描的**基准配置**
@@ -584,24 +635,22 @@ def render_config_panel(
     with _backtest_container(mode):
         real_target = latest_closed_session()
 
-        card_codes, card_strategy = _cards_row(("标的", "策略与参数"))
+        card_codes, card_strategy = _cards_row(("标的范围", "策略与参数"))
         with card_codes:
             codes = _render_real_codes(errors)
-            with st.expander("名称与行情数据工具", expanded=False):
-                _render_names_table()
-                _render_real_search(codes)
+            with st.expander("行情缓存", expanded=False):
                 _render_real_cache()
 
         with card_strategy:
             strategy = st.selectbox(
                 "策略", options=list(strategies),
-                format_func=lambda name: f"{name} — {strategies[name]}",
+                format_func=lambda name: strategies[name] or name,
                 key=keys.STRATEGY,
             )
 
             raw_params = _render_params(strategy, codes)
 
-        card_range, card_bench = _cards_row(("区间 · 资金", "基准 · 成本 · 成交"))
+        card_range, card_bench = _cards_row(("回测区间", "评估口径"))
         with card_range:
             col_a, col_b = st.columns(2)
             with col_a:
@@ -630,8 +679,7 @@ def render_config_panel(
             # 上限由**数据源**决定，不由用户决定：行情最远只有到最近已收盘
             # 交易日。这里只**报错**、不偷偷把它改小——悄悄改掉用户填的日期，
             # 他会以为自己回测到了 2026 年。
-            st.caption(f"行情的终点上限：**{real_target:%Y-%m-%d}**"
-                       "（最近一个已收盘的交易日）。")
+            st.caption(f"行情数据截至 {real_target:%Y-%m-%d}")
             if end > real_target.date():
                 errors.append(
                     f"行情最远只能到 {real_target:%Y-%m-%d}"
@@ -641,7 +689,7 @@ def render_config_panel(
         with card_bench:
             # ★ 基准也必须是代码：中文简称在行情通道里取不到。
             bench_text = st.text_input(
-                "基准（6 位代码，留空＝不设）",
+                "比较基准（6 位代码；留空则不对比）",
                 key=keys.REAL_BENCHMARK,
                 **_initial(keys.REAL_BENCHMARK, DEFAULT_BENCHMARK),
                 help=f"例如中证500ETF 是 {DEFAULT_BENCHMARK}。",
@@ -658,32 +706,17 @@ def render_config_panel(
                 # ——免得用户盯着 `510500` 反复确认是不是他要的那只。
                 st.caption(f"基准是 {names.default_table().label(benchmark)}")
 
-            # 成本与成交模式放在这张卡里：它们和基准一样，都是**不随策略变**
-            # 的全局口径（"这份结果是怎么算出来的"），而左边那张卡装的是
-            # 这只标的、这套策略的**参数**。两张卡的分工就是"参数 / 口径"。
-            #
-            # ★ 这两项是**下拉，不是 radio**（2026-09-19 从 radio 改过来）。
-            #   主区里所有 radio 共用行情页那排周期标签的样式（整格等分、
-            #   圆点藏掉、蓝色下划线），这两项做成 radio 就是两条整宽的大
-            #   标签。下拉也顺手省掉了原来那个「高级」折叠——两项各占一行，
-            #   不必再点一次。换控件类型不影响 `keys.COST` / `keys.FILL`
-            #   这个身份，所以「载入某一格」那套照旧。
-            #
-            # ★ 两个下拉都带 `help=`，而 `help` 要的是**当前那一项的全文**：
-            #   卡片只有半屏宽，`realistic` 那条说明六十来个字放不下——实测
-            #   1440 与 1680 下都截到「过户费 0.1bp」为止，而**展开的候选列表
-            #   和控件同宽，也一样截**，所以全文在页面上根本没有别处可看。
-            #   `presets.COST_PRESETS` 的文案**不许为了排版缩短**：那是界面上
-            #   唯一讲清"真实成本"扣了哪几项的地方，缩短等于把口径说明删掉。
+            # 成本与成交是这次回测的统一评估口径。下拉显示短标签，完整定义
+            # 保留在 help 中，避免长描述挤占配置面板。
             cost_preset = st.selectbox(
                 "成本模型", options=list(COST_PRESETS),
-                format_func=lambda key: COST_PRESETS[key],
+                format_func=lambda key: _COST_LABELS.get(key, key),
                 key=keys.COST,
                 help=COST_PRESETS[_current_choice(keys.COST, COST_PRESETS)],
             )
             fill = st.selectbox(
                 "成交模式", options=list(FILL_MODES),
-                format_func=lambda key: FILL_MODES[key],
+                format_func=lambda key: _FILL_LABELS.get(key, key),
                 key=keys.FILL,
                 help=FILL_MODES[_current_choice(keys.FILL, FILL_MODES)],
             )
@@ -693,11 +726,6 @@ def render_config_panel(
                     "**前视偏差**（用决策时刻还不存在的价格成交），"
                     "只用来看「修好了多少」，不要用它评估策略。"
                 )
-            st.caption(
-                "提示：把成本切成零成本，可以看见自检清单里那条"
-                "「成本拖累量级」检查从正常值掉出去——那是唯一能发现"
-                "「成本整个没接上」的东西。"
-            )
 
     # ------------------------------------------------------------ 浏览
     #
@@ -708,28 +736,12 @@ def render_config_panel(
     # ★ 排在「基准」那张卡**之后**：候选里要含基准（基准那份行情也值得
     # 看一眼），而基准的控件在上面。
     browse_code: str | None = None
-    if mode == MODE_BROWSE:
-        (card,) = _cards_row(("浏览哪一只",))
-        with card:
-            options = [*codes, *([benchmark] if benchmark else [])]
-            if options:
-                browse_code = st.selectbox(
-                    "标的", options=options,
-                    format_func=_browse_label,
-                    key=keys.BROWSE_CODE,
-                    **_initial_index(keys.BROWSE_CODE, _browse_index(options)),
-                )
-                # 写**非控件键**：切到别的模式再切回来时 `BROWSE_CODE` 会被
-                # Streamlit 清掉（不渲染的控件 key 不保留），只有它能记住。
-                st.session_state[keys.BROWSE_TARGET] = browse_code
-            else:
-                st.caption("先在上面「标的」那张卡里选至少一个标的。")
 
     # ------------------------------------------------------------ 扫描
     sweep_axes: tuple[sweep.SweepAxis, ...] | None = None
     sweep_metric = sweep.HEAT_METRICS[0].key
     if mode == MODE_SWEEP:
-        (card,) = _cards_row(("扫描设置",))
+        (card,) = _cards_row(("扫描维度",))
         with card:
             sweep_axes, sweep_metric, sweep_errors = _render_sweep(strategy)
         errors.extend(sweep_errors)
@@ -740,32 +752,19 @@ def render_config_panel(
     # 关系。挡住它只会让用户在一个与当前页面无关的地方看到红字。
     # 剩下的那条（至少选一个标的）对两个模式都成立，所以照样拦。
     all_errors = list(errors)
-    if mode != MODE_BROWSE:
-        all_errors += validate_params(strategy, raw_params, codes)
+    all_errors += validate_params(strategy, raw_params, codes)
     _render_errors(all_errors)
 
-    # 浏览模式没有运行按钮：这一页是**看**数据的，没有"运行"这个动作。
-    # 按钮没有状态，藏掉不丢任何东西（与控件不同）。
-    submitted = False
-    if mode != MODE_BROWSE:
-        # 按钮**右对齐**：它作用在这一整页的配置上，跟着某一张卡走会让人以为
-        # 只作用于那张卡。左格空着是刻意的——`st.columns` 只有比例，没有
-        # "靠右"这种参数，而按比例留白正好就是"贴着右边"。
-        _, right = st.columns((3, 1))
-        with right:
-            submitted = st.button(
-                "▶ 开始扫描" if mode == MODE_SWEEP else "▶ 运行回测",
-                type="primary", key=keys.RUN,
-                disabled=bool(all_errors),
-                # `st.button` 的宽度默认是 `content`（按钮只有文字那么宽），
-                # 这里要撑满右边那格。注意**不是** `use_container_width`：
-                # 那个参数过了 2025-12-31 的移除期限，每次渲染都会往 stderr
-                # 打一条废弃告警（今天是 2026-09）。`st.dataframe` 那边
-                # 反而不用写——它的 `width` 默认就是 `stretch`。
-                width="stretch",
-            )
-        if all_errors:
-            st.caption("配置有误，运行按钮已禁用。")
+    # 按钮**右对齐**：它作用在整组配置上，而不是某一张卡。
+    _, right = st.columns((3, 1))
+    with right:
+        submitted = st.button(
+            "▶ 开始扫描" if mode == MODE_SWEEP else "▶ 运行回测",
+            type="primary", key=keys.RUN,
+            disabled=bool(all_errors), width="stretch",
+        )
+    if all_errors:
+        st.caption("配置有误，运行按钮已禁用。")
 
     values: dict[str, Any] = {
         "mode": mode,
@@ -787,25 +786,134 @@ def render_config_panel(
     return values, all_errors
 
 
+def _render_browse_config_panel(
+    strategies: dict[str, str], errors: list[str],
+) -> tuple[dict[str, Any], list[str]]:
+    """浏览模式把数据筛选放在主面板，回测专用控件留在折叠区。"""
+    real_target = latest_closed_session()
+
+    asset_card, range_card = _cards_row(("标的池", "检查区间"))
+    with asset_card:
+        code_errors: list[str] = []
+        codes = _render_real_codes(code_errors)
+        errors.extend(
+            message for message in code_errors
+            if message != "至少要填一个标的。" or codes
+        )
+        with st.expander("名称与行情工具", expanded=False):
+            _render_names_table()
+            _render_real_search(codes)
+            _render_real_cache()
+
+    with range_card:
+        start_col, end_col = st.columns(2)
+        with start_col:
+            start = st.date_input(
+                "起始日期", key=keys.START,
+                **_initial(keys.START, _parse_date(DEFAULT_START)),
+            )
+        with end_col:
+            end = st.date_input(
+                "结束日期", key=keys.END,
+                **_initial(keys.END, real_target.date()),
+            )
+        st.caption(f"可用行情截至 {real_target:%Y-%m-%d}")
+        if end > real_target.date():
+            errors.append(
+                f"行情最远只能到 {real_target:%Y-%m-%d}，当前结束日 {end} 超出了。"
+            )
+
+    benchmark_card, target_card = _cards_row(("比较基准", "查看标的"))
+    with benchmark_card:
+        bench_text = st.text_input(
+            "基准代码（留空则不加入候选）",
+            key=keys.REAL_BENCHMARK,
+            **_initial(keys.REAL_BENCHMARK, DEFAULT_BENCHMARK),
+            help=f"例如中证500 ETF：{DEFAULT_BENCHMARK}。",
+        )
+        benchmark = bench_text.strip() or None
+        if benchmark is not None and not is_quote_code(benchmark):
+            errors.append(f"基准 {benchmark!r} 不是有效的行情代码。")
+        elif benchmark and benchmark in names.default_table():
+            st.caption(names.default_table().label(benchmark))
+
+    with target_card:
+        candidate_benchmark = benchmark if benchmark and is_quote_code(benchmark) else None
+        options = list(dict.fromkeys(
+            [*codes, *([candidate_benchmark] if candidate_benchmark else [])]
+        ))
+        if options:
+            browse_code = st.selectbox(
+                "要检查的标的", options=options,
+                format_func=_browse_label,
+                key=keys.BROWSE_CODE,
+                **_initial_index(keys.BROWSE_CODE, _browse_index(options)),
+            )
+            st.session_state[keys.BROWSE_TARGET] = browse_code
+        else:
+            browse_code = None
+            st.caption("先在标的池中填写一只股票或 ETF。")
+
+    # 保持回测配置控件挂载，避免切换模式时丢失用户参数。
+    with st.expander("回测设置 · 浏览模式不会使用", expanded=False):
+        strategy = st.selectbox(
+            "策略", options=list(strategies),
+            format_func=lambda name: strategies[name] or name,
+            key=keys.STRATEGY,
+        )
+        raw_params = _render_params(strategy, codes)
+
+        cash_col, warm_col = st.columns(2)
+        with cash_col:
+            initial_cash = st.number_input(
+                "初始资金（元）", min_value=10_000.0, max_value=1e9,
+                step=100_000.0, format="%.0f",
+                key=keys.CASH, **_initial(keys.CASH, 1_000_000.0),
+            )
+        with warm_col:
+            warmup = st.number_input(
+                "预热交易日", min_value=0, max_value=250, step=5,
+                key=keys.WARMUP, **_initial(keys.WARMUP, 0),
+                help="设为 0 时，动量策略从首个有效信号开始持仓。",
+            )
+        cost_preset = st.selectbox(
+            "成本模型", options=list(COST_PRESETS),
+            format_func=lambda key: _COST_LABELS.get(key, key),
+            key=keys.COST,
+            help=COST_PRESETS[_current_choice(keys.COST, COST_PRESETS)],
+        )
+        fill = st.selectbox(
+            "成交模式", options=list(FILL_MODES),
+            format_func=lambda key: _FILL_LABELS.get(key, key),
+            key=keys.FILL,
+            help=FILL_MODES[_current_choice(keys.FILL, FILL_MODES)],
+        )
+
+    _render_errors(errors)
+    values: dict[str, Any] = {
+        "mode": MODE_BROWSE,
+        "sweep_axes": None,
+        "sweep_metric": sweep.HEAT_METRICS[0].key,
+        "browse_code": browse_code,
+        "codes": tuple(codes),
+        "strategy": strategy,
+        "raw_params": raw_params,
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "initial_cash": float(initial_cash),
+        "benchmark": benchmark,
+        "cost_preset": cost_preset,
+        "fill": fill,
+        "warmup": int(warmup),
+        "submitted": False,
+    }
+    return values, errors
+
+
 # --------------------------------------------------------------------- 内部
 
 def _backtest_container(mode: str):
-    """装"只有回测才用得到"的那几组控件的容器。
-
-    ★ 数据浏览下折进一个**折叠的 expander**，而不是不渲染。Streamlit 会
-    **清理不渲染的控件所占的 key**（`keys.py` 的既有注释），于是切回单次
-    回测时 `q_strategy` 掉回第一项、每个权重回到默认值——用户看见的是
-    "我刚才调的那组参数没了"，而没有任何提示。
-
-    折叠的 expander **子控件照常执行**（本机实测；`widgets` 里「高级 ·
-    成本与成交模式」的控件一直是在 expander 外被读取的，既有的那十几条
-    测试就是这项事实的长期证据），所以状态不丢。
-
-    单次回测/参数扫描下用 `st.container()`：与改动前**完全一样**，不多出
-    一层需要展开的壳。
-    """
-    if mode == MODE_BROWSE:
-        return st.expander("策略与成本 · 数据浏览用不到", expanded=False)
+    """Wrap the shared configuration for backtests and parameter sweeps."""
     return st.container()
 
 
@@ -854,9 +962,10 @@ def _render_params(strategy: str, codes: Sequence[str]) -> dict[str, Any]:
             st.caption(spec.label)
             columns = st.columns(min(len(codes), 3))
             per_code = defaults.get(spec.key, {})
+            labels = _asset_labels(codes)
             ui[spec.key] = {
                 code: columns[i % len(columns)].number_input(
-                    code, min_value=0.0, step=0.01, format="%.4f",
+                    labels[code], min_value=0.0, step=0.01, format="%.4f",
                     key=wkey, **_initial(wkey, float(per_code.get(code, 0.0))),
                     help=spec.help,
                 )

@@ -59,6 +59,12 @@ DEFAULT_CACHE_ROOT = _REPO_ROOT / "data" / "cache" / "bars"
 
 _META_NAME = "_meta.json"
 
+#: 落盘 CSV 的格式版本。**改了上游数据的口径就 +1**，不然旧文件里的数字
+#: 会继续当命中——2026-12-19 把腾讯前复权从「减法复权」重建成了「标准乘法
+#: 复权」（`web_source._adjusted_qfq`），之前落盘的 `d_fqt1` 全是旧口径。
+#: 旧条目没有这个字段 → 一律当未命中、回头重取。
+_CACHE_FORMAT = 1
+
 
 class _Frozen(DataSource):
     """把已经取到手的 frame 伪装成一个数据源，供 `CsvSource.dump` 写盘用。
@@ -198,6 +204,8 @@ class DiskBarCache(DataSource):
         meta = self._meta(directory).get(code)
         if not isinstance(meta, dict):
             return None
+        if meta.get("format") != _CACHE_FORMAT:
+            return None
         try:
             if normalize_date(meta["requested_start"]) > lo:
                 return None
@@ -232,6 +240,7 @@ class DiskBarCache(DataSource):
         as_of = min(vendor_latest, requested_end)
         self._readers.pop(directory, None)      # 见 _readers 的注释
         self._write_meta(directory, code, {
+            "format": _CACHE_FORMAT,
             "requested_start": requested_start.strftime("%Y-%m-%d"),
             "requested_end": requested_end.strftime("%Y-%m-%d"),
             "as_of": as_of.strftime("%Y-%m-%d"),

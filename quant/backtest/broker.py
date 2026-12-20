@@ -69,6 +69,19 @@ def _default_instrument_of(code: str) -> Instrument:
     return Instrument.from_code(code)
 
 
+@dataclass(frozen=True)
+class _Ticket:
+    number: int
+    submitted: pd.Timestamp
+    order: Order
+
+    def record(self, date, status, filled=0, detail="") -> dict:
+        order = self.order
+        return dict(order_id=self.number, submitted=self.submitted, date=date,
+                    code=order.code, side=order.side.value, requested=order.shares,
+                    filled=filled, status=status, reason=order.reason, detail=detail)
+
+
 class Broker:
     """撮合器。
 
@@ -91,7 +104,9 @@ class Broker:
         self.rules = rules or TradingRules()
         self.fill_field = fill_field
         self.instrument_of = instrument_of
-        self._pending: list[Order] = []
+        self._pending: list[_Ticket] = []
+        self.order_log: list[dict] = []
+        self._next_id = 1
         #: 全部历史成交/拒单，供绩效与归因使用。
         self.fills: list[Fill] = []
         self.rejections: list[Rejection] = []
@@ -100,23 +115,26 @@ class Broker:
 
     @property
     def pending_orders(self) -> tuple[Order, ...]:
-        return tuple(self._pending)
+        return tuple(ticket.order for ticket in self._pending)
 
     def submit(
         self,
         orders: Sequence[Order],
         date: pd.Timestamp,
         prices: Mapping[str, float],
+        *, next_session: bool = False,
     ) -> list[Order]:
         """接单并定形为股数，挂到下一交易日成交。返回实际挂出的订单。"""
-        del date                                  # 定形只用 T 日价格
         if not orders:
             return []
 
         resolved = resolve_orders(
             orders, portfolio=self.portfolio, prices=prices, cost=self.cost,
+            next_session=next_session,
         )
-        self._pending.extend(resolved)
+        for order in resolved:
+            self._pending.append(_Ticket(self._next_id, date, order))
+            self._next_id += 1
 
         # 为买单预留现金，防止同一笔钱被后续订单重复使用。
         for order in resolved:
@@ -125,8 +143,10 @@ class Broker:
                 self.portfolio.reserve(estimate_buy_outlay(value, self.cost))
         return resolved
 
-    def cancel_all(self) -> None:
+    def cancel_all(self, date: pd.Timestamp | None = None) -> None:
         """撤掉全部挂单并释放预留资金。回测结束时调用。"""
+        for ticket in self._pending:
+            self.order_log.append(ticket.record(date, "已撤销", detail="取消未成交委托"))
         self._pending.clear()
         self.portfolio.clear_reservations()
 
@@ -158,13 +178,18 @@ class Broker:
         prev_closes = prev_closes or {}
         pending, self._pending = self._pending, []
 
-        ordered = sorted(pending, key=lambda o: (0 if o.side is Side.SELL else 1, o.code))
+        ordered = sorted(pending, key=lambda t: (t.order.side is Side.BUY, t.order.code))
 
-        for order in ordered:
+        for ticket in ordered:
+            order = ticket.order
             fill = self._try_fill(order, date, bars, prev_closes, report)
             if fill is not None:
                 report.fills.append(fill)
                 self.fills.append(fill)
+                status = "已成交" if fill.shares == order.shares else "部分成交，余量撤销"
+                self.order_log.append(ticket.record(date, status, fill.shares))
+            else:
+                self.order_log.append(ticket.record(date, "已拒绝", detail=report.rejections[-1].reason))
 
         self.rejections.extend(report.rejections)
         return report
@@ -212,7 +237,10 @@ class Broker:
             locked, why = self._limit_locked(
                 bar, prev_closes.get(order.code), instrument.limit_pct
             )
-            if locked:
+            # 一字涨停只拦买入，跌停只拦卖出。无前收盘价时沿用保守拒单。
+            previous = prev_closes.get(order.code)
+            if locked and (not previous or previous <= 0 or
+                           (ref_price > previous) == order.side.is_buy):
                 reject(why)
                 return None
 
@@ -256,7 +284,7 @@ class Broker:
             return None
 
         shares = min(order.shares, available)
-        if self.rules.enforce_lots:
+        if self.rules.enforce_lots and shares != held.shares:
             shares = self.cost.floor_sell_shares(shares)
         if shares <= 0:
             reject("可卖股数不足一手")

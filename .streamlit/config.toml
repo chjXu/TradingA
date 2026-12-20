@@ -1,22 +1,26 @@
-# Streamlit 的页级配置。**这个文件只在工作目录是仓库根时生效**——
-# streamlit 找的是 `$CWD/.streamlit/config.toml`，不往上层目录找。
-# 从别处启动（README 说工作目录不必是仓库根）时，配色回落到 streamlit
-# 出厂值，而 `app.py` 里注入的那段样式（间距 / 卡片 / 标题）照样生效。
-#
-# 采用纸白工作区、墨绿强调色与深色终端页眉。`report/` 的 matplotlib 图
-# 保持白底，避免嵌入深色页面时出现刺眼的亮块。
-
+# A 股研究工作台
 [theme]
-base = "light"
-primaryColor = "#168a76"
-backgroundColor = "#f3f6f5"
-secondaryBackgroundColor = "#ffffff"
-textColor = "#172b2d"
-borderColor = "#dce6e3"
-dataframeHeaderBackgroundColor = "#edf3f1"
-greenColor = "#13866f"
-redColor = "#cc5260"
+base = "dark"
+primaryColor = "#2DD4BF"
+backgroundColor = "#101923"
+secondaryBackgroundColor = "#1B2938"
+textColor = "#E5EDF7"
+borderColor = "#2B3B4D"
+dataframeBorderColor = "#293A4E"
+dataframeHeaderBackgroundColor = "#1C2B3C"
+greenColor = "#28CC8B"
+greenTextColor = "#38D299"
+redColor = "#FF606C"
+redTextColor = "#FF737C"
+baseRadius = "0.6rem"
+buttonRadius = "0.5rem"
+baseFontSize = 15
+showSidebarBorder = true
 font = "sans serif"
+
+[theme.sidebar]
+backgroundColor = "#0D1620"
+secondaryBackgroundColor = "#1B2938"
 
 [client]
 # 去掉右上角那排 streamlit 自己的按钮（Deploy / 开发者菜单）。

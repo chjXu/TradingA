@@ -10,11 +10,12 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
+from quant.data.base import DataSource
 from quant.data.calendar import TradingCalendar
 from quant.data.sources import MemorySource
 from quant.data.synthetic import SyntheticConfig, SyntheticSource
 from quant.exceptions import DataSourceUnavailable
-from quant.ui.presets import DEFAULT_BENCHMARK, REAL_CODE_PRESETS
+from quant.ui.presets import ASSET_DEFAULT_CODES, DEFAULT_BENCHMARK, REAL_CODE_PRESETS
 
 # --------------------------------------------------------------------- 日历
 
@@ -100,7 +101,7 @@ def clean_source() -> SyntheticSource:
 #: 离线行情默认覆盖的代码：`REAL_CODE_PRESETS` + 默认基准。
 #: 从 `presets` 里取而不是抄一份——侧栏改了默认值而这里没跟上时，
 #: 症状是"某个标的静默消失"，而屏幕上看不出来。
-_DEFAULT_CODES: tuple[str, ...] = (*REAL_CODE_PRESETS, DEFAULT_BENCHMARK)
+_DEFAULT_CODES: tuple[str, ...] = (*REAL_CODE_PRESETS, DEFAULT_BENCHMARK, *ASSET_DEFAULT_CODES["ETF"])
 
 #: 默认窗口：往前铺几年（`warmup` 与指标预热要取 `start` 之前的数），
 #: 往后铺到今天之后（结束日的初值是"最近一个已收盘交易日"）。
@@ -108,21 +109,19 @@ _DEFAULT_START = "2020-06-01"
 _DEFAULT_END = "2026-12-31"
 
 
-def _fake_channel(inner):
-    """顶替 `HttpQuoteSource`：构造不联网，`get_bars` 转给内存里的源。"""
+class _FakeChannel(DataSource):
+    """可随回测结果一同序列化的离线行情通道。"""
 
-    class _Fake:
-        name = "fake-quote"
+    name = "fake-quote"
 
-        def __init__(self, *args, **kwargs):
-            self.calls = 0
+    def __init__(self, inner):
+        self.inner = inner
+        self.calls = 0
 
-        def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
-            self.calls += 1
-            assert fqt == 1, "行情固定前复权——退到别的口径会让两次运行不可比"
-            return inner.get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
-
-    return _Fake
+    def get_bars(self, code, start=None, end=None, freq="d", fqt=1):
+        self.calls += 1
+        assert fqt == 1, "行情固定前复权——退到别的口径会让两次运行不可比"
+        return self.inner.get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
 
 
 def _drop_cached_results() -> None:
@@ -156,7 +155,7 @@ def make_offline_real(monkeypatch, tmp_path):
     开任何后门。
 
     ★ 默认的时间窗与标的（`_DEFAULT_WINDOW` / `_DEFAULT_CODES`）要能覆盖
-    **侧栏的默认配置**：默认三个代码 + 默认基准，以及 2022-01-01 →
+    **侧栏的默认配置**：股票、ETF 和默认基准，以及 2022-01-01 →
     "最近一个已收盘交易日"（今天 2026 年，所以窗口要一直铺到 2026 年底）。
     少铺一个代码的话 `DataPortal` 会（正确地）把那只标的当成"尚未上市"
     静默吞掉——回测照跑，但形态与真实使用完全不同，而屏幕上看不出区别。
@@ -183,7 +182,7 @@ def make_offline_real(monkeypatch, tmp_path):
             )
         root = tmp_path / f"bars{len(_installed)}"
         _installed.append(root)
-        cache = DiskBarCache(_fake_channel(inner)(), root=root)
+        cache = DiskBarCache(_FakeChannel(inner), root=root)
         monkeypatch.setattr(runner, "real_cache", lambda: cache)
         # ★ 名字搜索也得堵上。侧栏的代码框现在**没有表就联网查名字**
         #   （`names.resolve`——表里没有的非代码项会走一次 suggest），于是
@@ -228,7 +227,7 @@ def offline_quotes(tmp_path_factory):
     from quant.ui import runner
 
     source = SyntheticSource(list(_DEFAULT_CODES), _DEFAULT_START, _DEFAULT_END)
-    cache = DiskBarCache(_fake_channel(source)(), root=tmp_path_factory.mktemp("bars"))
+    cache = DiskBarCache(_FakeChannel(source), root=tmp_path_factory.mktemp("bars"))
     patch = pytest.MonkeyPatch()
     patch.setattr(runner, "real_cache", lambda: cache)
     yield cache

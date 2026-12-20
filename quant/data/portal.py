@@ -297,7 +297,7 @@ class DataPortal:
                     "zero_volume_bars": 0,
                 })
                 continue
-            tested = frame.loc[(frame.index >= self.start) & (frame.index <= self.end)]
+            tested = frame.loc[frame.index.intersection(self.sessions)]
             coverage.append({
                 "code": code,
                 "bars": len(frame),

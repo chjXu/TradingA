@@ -434,8 +434,7 @@ def last_quote(frame) -> Quote | None:
     ★ 涨跌幅的分母是**上一根**的收盘价，所以「只有一根」时它不存在（`None`）。
       不要退化成 `0.0`——那是把"没有"说成了"平盘"。
 
-    ★ 上一根的收盘价是 `0` 时也返回 `None`：除以 0 会得到 `inf`，而
-      `f"{inf:+.2%}"` 打印出来是 `+inf%`，一个看着像数字的东西。
+    前复权历史可能包含非正价格。任一相邻收盘非正时保留原值，省略涨跌幅。
     """
     if frame is None or len(frame) == 0:
         return None
@@ -444,7 +443,7 @@ def last_quote(frame) -> Quote | None:
     change = None
     if close is not None and len(frame) > 1:
         prev = _number(frame["close"].iloc[-2])
-        if prev:                       # 0 和 None 都落到这里
+        if prev is not None and prev > 0 and close > 0:
             change = close / prev - 1
     last = frame.iloc[-1]
     return Quote(close, change, _number(last["open"]), _number(last["high"]),

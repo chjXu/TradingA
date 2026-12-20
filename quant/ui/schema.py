@@ -37,7 +37,7 @@ from enum import Enum
 from typing import Any, Callable, Mapping, Sequence
 
 from ..strategy.periodic_rebalance import CYCLES
-from .presets import ASSET_DEFAULT_WEIGHTS
+from .presets import ASSET_DEFAULT_WEIGHTS, MOMENTUM_PROFILES
 
 __all__ = [
     "CYCLE_CHOICES",
@@ -193,8 +193,11 @@ def _by_order_validate(ui: Any, codes: Sequence[str]) -> str | None:
 # ----------------------------------------------------------------- 参数表
 
 def _sum_hint(codes: Sequence[str], ui: Any) -> str:
-    total = sum(_weight_values(ui, codes))
-    return f"合计 {total:.4g}"
+    weights = _weight_values(ui, codes)
+    total = sum(weights)
+    if total <= 0:
+        return "请设置至少一只标的的权重"
+    return f"相对权重合计 {total:.4g} · 归一化后最大仓位 {max(weights) / total:.1%}"
 
 
 def _cash_hint(codes: Sequence[str], ui: Any) -> str:
@@ -214,10 +217,7 @@ PARAM_SPECS: dict[str, list[ParamSpec]] = {
             help="每只标的的相对权重，会按比例归一化——填 1/1/1 与填 0.33×3 等价。",
             to_spec=_by_code_to_spec,
             validate=_by_code_validate,
-            hint=lambda codes, ui: (
-                f"{_sum_hint(codes, ui)}，归一化后每只 {1 / len(codes):.1%}"
-                if codes else ""
-            ),
+            hint=_sum_hint,
         ),
     ],
     "equal_weight": [
@@ -231,10 +231,7 @@ PARAM_SPECS: dict[str, list[ParamSpec]] = {
             help="等权买入持有。改动权重会让它退化成 buy_and_hold。",
             to_spec=_by_code_to_spec,
             validate=_by_code_validate,
-            hint=lambda codes, ui: (
-                f"{_sum_hint(codes, ui)}，归一化后每只 {1 / len(codes):.1%}"
-                if codes else ""
-            ),
+            hint=_sum_hint,
         ),
     ],
     "diversification": [
@@ -259,6 +256,28 @@ PARAM_SPECS: dict[str, list[ParamSpec]] = {
             default="monthly",
             help="在该周期的**首个交易日**再平衡（不是自然日，元旦之类的休市日会被跳过）。",
         ),
+    ],
+    "trend_rotation": [
+        ParamSpec(key="lookback", label="动量与波动回看期", kind=Kind.INT, default=60,
+                  minimum=21, maximum=119, step=1,
+                  help="按该区间的收益率除以日收益标准差排序。60 日收益使用 61 个收盘价。"),
+        ParamSpec(key="slots", label="持仓名额", kind=Kind.INT, default=2,
+                  minimum=1, maximum=10, step=1,
+                  help="每只入选标的分配一个名额，目标权重为 1 / 名额数，空缺保留现金。"),
+        ParamSpec(key="cycle", label="调仓周期", kind=Kind.CYCLE, default="monthly",
+                  help="回测首日及各周期首个交易日收盘决策。默认按下一交易日开盘撮合。"),
+    ],
+    "managed_momentum": [
+        ParamSpec(key="days", label="动量回看收盘价数量", kind=Kind.INT, default=61,
+                  minimum=2, maximum=250, step=1, help="61 个收盘价对应 60 日涨幅。"),
+        ParamSpec(key="target_vol_pct", label="年化目标波动率（%）", kind=Kind.INT, default=12,
+                  minimum=1, maximum=100, step=1, help="使用最近 20 个日收益率估计波动，不加杠杆。"),
+        ParamSpec(key="cycle", label="选股周期", kind=Kind.CYCLE, default="monthly",
+                  help="按周期选择动量第一名，每周首个交易日另行复核仓位。"),
+        ParamSpec(key="market_filter", label="市场环境过滤", kind=Kind.BOOL, default=True,
+                  help="站上 60 日均线的标的未过半时按弱市上限控制，过半但不足八成时上限为 75%。"),
+        ParamSpec(key="weak_cap_pct", label="弱市仓位上限（%）", kind=Kind.INT, default=0,
+                  minimum=0, maximum=75, step=5, help="仅开启市场环境过滤时有效。0 表示弱市空仓。"),
     ],
     "momentum": [
         # ★ 没有 weights。加进去会被 build() 包成 ConfigError——
@@ -291,6 +310,11 @@ PARAM_SPECS: dict[str, list[ParamSpec]] = {
 }
 
 
+# 命名方案只开放回看期和选股周期。扫描时也不能改写固定的风险参数。
+for _profile in MOMENTUM_PROFILES:
+    PARAM_SPECS[_profile] = [p for p in PARAM_SPECS["managed_momentum"] if p.key in ("days", "cycle")]
+
+
 # ----------------------------------------------------------------- 派生
 
 def default_ui(name: str, codes: Sequence[str]) -> dict:
@@ -301,6 +325,7 @@ def default_ui(name: str, codes: Sequence[str]) -> dict:
     * `default_ui` → 界面要的形状。weights **永远是 `dict[code, float]`**，
       两种 `Kind` 一样。
     * `default_params` → `build()` 要的形状。weights 是 dict **或** list。
+      收益型和稳健型还会补入各自固定的风险设置，供历史记录复现。
 
     界面上"恢复默认"按钮取前者，`RunSpec.params` 存后者。`validate_params`
     收的是前者。
@@ -325,7 +350,7 @@ def params_from_ui(name: str, raw_ui: Mapping[str, Any], codes: Sequence[str]) -
     界面上缺某个键时用 `spec.default` 兜底——用户刚加了标的还没填权重时
     状态里就是缺键。
     """
-    params: dict = {}
+    params: dict = MOMENTUM_PROFILES[name].risk_params() if name in MOMENTUM_PROFILES else {}
     for spec in PARAM_SPECS.get(name, []):
         value = raw_ui.get(spec.key, spec.default)
         params[spec.key] = spec.to_spec(value, codes) if spec.to_spec else value

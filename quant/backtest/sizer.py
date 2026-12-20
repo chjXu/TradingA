@@ -67,6 +67,7 @@ def _resolve_one(
     view: PortfolioView,
     prices: Mapping[str, float],
     cost: CostModel,
+    next_session: bool = False,
 ) -> tuple[Order, float] | None:
     """把单个订单定形为股数。
 
@@ -78,33 +79,31 @@ def _resolve_one(
     """
     price = float(prices.get(order.code, 0.0))
 
+    held = view.shares(order.code)
+    # 收盘提交给次日的委托会经过结算。成交时 broker 再核验实际可卖数量。
+    available = held if next_session else view.available_shares(order.code)
     if not order.is_target_weight:
         shares = int(order.shares)
         if order.side.is_sell:
-            shares = min(shares, view.available_shares(order.code))
+            shares = min(shares, available)
         return order.with_shares(order.side, shares), shares * price
 
+    if order.target_weight == 0:
+        # 清仓数量与当前价格无关。停牌日也能提交次日卖单，但不预支卖出款。
+        if not held:
+            return None
+        return order.with_shares(Side.SELL, available), available * price
     if price <= 0:
-        # 没有价格就没法定形。带着 0 股流下去，由 broker 记为"无行情"。
         return order.with_shares(Side.BUY, 0), 0.0
 
-    # 目标权重订单：先算出目标持仓，再和当前持仓作差得到**本次交易量**。
-    held = view.shares(order.code)
-    available = view.available_shares(order.code)
     delta_value = order.target_weight * view.equity - held * price
 
     if abs(delta_value) < max(1.0, view.equity * 1e-9):
         return None                       # 已经在对的位置上，不需要下单
 
     if delta_value < 0:
-        if order.target_weight <= 0.0:
-            # 清仓：把可卖的（含零股）一次性卖光。否则持有 150 股时按整手
-            # 只能卖 100 股，仓位要拖两天才能退干净，日频轮动会被卡死。
-            shares = available
-        else:
-            level = shares_for_weight(order.target_weight, view.equity, price,
-                                      cost, Side.SELL)
-            shares = min(cost.floor_sell_shares(max(0, held - level)), available)
+        level = shares_for_weight(order.target_weight, view.equity, price, cost, Side.SELL)
+        shares = min(cost.floor_sell_shares(max(0, held - level)), available)
         return order.with_shares(Side.SELL, shares), shares * price
 
     level = shares_for_weight(order.target_weight, view.equity, price, cost, Side.BUY)
@@ -120,6 +119,7 @@ def resolve_orders(
     cost: CostModel | None = None,
     instruments: Mapping[str, Instrument] | None = None,
     enforce_cash: bool = True,
+    next_session: bool = False,
 ) -> list[Order]:
     """把策略的意图换算成一串可直接撮合的股数订单。
 
@@ -132,7 +132,7 @@ def resolve_orders(
 
     resolved: list[tuple[Order, float]] = []
     for order in orders:
-        item = _resolve_one(order, view=view, prices=prices, cost=cost)
+        item = _resolve_one(order, view=view, prices=prices, cost=cost, next_session=next_session)
         if item is not None:
             resolved.append(item)
 

@@ -38,11 +38,16 @@ from __future__ import annotations
 
 from typing import Mapping, Sequence
 
+import numpy as np
+import pandas as pd
+
+from ..analytics.returns import PERIODS_PER_YEAR
 from ..backtest.order import Order
-from .base import MarketSlice, Strategy
+from .base import MarketSlice, RunContext, Strategy
 from .periodic_rebalance import RebalanceRule
 
-__all__ = ["MomentumStrategy"]
+__all__ = ["MomentumStrategy", "ManagedMomentum", "GrowthMomentum", "StableMomentum",
+           "MOMENTUM_PROFILES", "ScheduledMomentum", "ScheduledManagedMomentum"]
 
 
 class MomentumStrategy(Strategy):
@@ -67,7 +72,8 @@ class MomentumStrategy(Strategy):
     ) -> None:
         if days < 2:
             raise ValueError(f"days 至少要 2，否则算不出区间收益（收到 {days}）")
-        super().__init__(codes, days=days, cycle=cycle)
+        super().__init__(codes, days=days, cycle=cycle,
+                         hold_cash_when_negative=bool(hold_cash_when_negative))
         self.days = int(days)
         self.rule = RebalanceRule(cycle)
         self.hold_cash_when_negative = bool(hold_cash_when_negative)
@@ -97,7 +103,9 @@ class MomentumStrategy(Strategy):
         """
         scores: dict[str, float] = {}
         for code in ctx.codes:
-            series = ctx.close(code)
+            series = ctx.close(code, n=self.days)
+            if series.empty or series.index[-1] != ctx.date:
+                continue
             # 需要 days 个点才能取到 iloc[-days]。
             if len(series) < self.days:
                 continue
@@ -127,3 +135,141 @@ class MomentumStrategy(Strategy):
     def describe(self) -> str:
         return (f"{self.name}({len(self.codes)} 只标的, {self.days} 日动量, "
                 f"{self.rule.describe()})")
+
+
+class ManagedMomentum(MomentumStrategy):
+    """原动量排名，按持仓波动率和标的池趋势调整风险，剩余资金留现金。"""
+
+    name = "动态仓位动量轮动"
+    vol_days = 20
+    trend_days = 60
+
+    def __init__(self, codes: Sequence[str], days: int = 61, *, cycle: str | None = "monthly",
+                 target_vol_pct: int = 12, market_filter: bool = True,
+                 weak_cap_pct: int = 0) -> None:
+        if type(target_vol_pct) is not int or not 1 <= target_vol_pct <= 100:
+            raise ValueError("年化目标波动率须为 1 到 100 的整数百分比。")
+        if not isinstance(market_filter, bool):
+            raise ValueError("市场环境过滤须为布尔值。")
+        if type(weak_cap_pct) is not int or not 0 <= weak_cap_pct <= 75:
+            raise ValueError("弱市仓位上限须为 0 到 75 的整数百分比。")
+        super().__init__(codes, days, cycle=cycle)
+        self.params.pop("hold_cash_when_negative")
+        self.params.update(target_vol_pct=target_vol_pct, market_filter=market_filter,
+                           weak_cap_pct=weak_cap_pct)
+        self.target_vol = target_vol_pct / 100
+        self.weak_cap = weak_cap_pct / 100
+        self.market_filter = market_filter
+        self.review = RebalanceRule("weekly")
+        self.leader: str | None = None
+
+    def on_start(self, ctx: RunContext) -> None:
+        self.leader = None
+
+    def _exposure(self, ctx: MarketSlice, leader: str) -> tuple[float, str]:
+        # 历史报价并集包括预热段。缺口不能当成单日涨跌，停牌不计为强势。
+        panel = pd.DataFrame({c: ctx.close(c, n=self.trend_days) for c in ctx.codes})
+        panel = panel.sort_index()
+        if panel.empty or panel.index[-1] != ctx.date:
+            return 0., "缺少当日报价"
+        active = set()
+        for code in ctx.codes:
+            bar = ctx.bar(code)
+            if bar is not None and np.isfinite(bar["volume"]) and bar["volume"] > 0:
+                active.add(code)
+        prices = panel[leader].tail(self.vol_days + 1).to_numpy(dtype=float)
+        if (leader not in active or len(prices) != self.vol_days + 1 or
+                not np.isfinite(prices).all() or (prices <= 0).any()):
+            return 0., "波动率窗口缺少有效报价"
+        vol = (prices[1:] / prices[:-1] - 1).std(ddof=1) * np.sqrt(PERIODS_PER_YEAR)
+        if not np.isfinite(vol) or vol <= 1e-10:
+            return 0., "无法估计波动率"
+        cap = 1.
+        detail = ""
+        if self.market_filter:
+            if len(panel) < self.trend_days:
+                return 0., "市场趋势预热不足"
+            # 均线按各自最近 60 根有效收盘价计算，历史停牌不能抹掉复牌后的趋势。
+            # 波动率仍要求报价连续，两者不能共用同一缺失值判定。
+            valid = (np.isfinite(panel) & (panel > 0)).sum() == self.trend_days
+            strong = (panel.iloc[-1] > panel.mean()) & valid & panel.columns.isin(active)
+            count = int(strong.sum())
+            breadth = count / len(ctx.codes)
+            detail = f" · 站上均线 {count}/{len(ctx.codes)}"
+            if breadth <= .5:
+                cap = self.weak_cap
+                detail += f" · 弱市上限 {cap:.0%}"
+            elif breadth < .8:
+                cap = .75
+        weight = min(cap, self.target_vol / vol)
+        return float(weight), f"年化波动 {vol:.1%}{detail} · 目标仓位 {weight:.1%}"
+
+    def on_bar(self, ctx: MarketSlice) -> list[Order]:
+        # 月内只调整风险，不能把周度仓位复核变成重新选股。
+        if self.rule.due(ctx.date, ctx.prev_date, ctx.calendar):
+            self.leader = self._pick(self._score(ctx), ctx)
+        elif not self.review.due(ctx.date, ctx.prev_date, ctx.calendar):
+            return []
+        if self.leader is None:
+            return [Order.clear(c, reason="无正动量") for c in ctx.held]
+        weight, reason = self._exposure(ctx, self.leader)
+        if not weight:
+            return [Order.clear(c, reason=reason) for c in ctx.held]
+        return ([Order.target_weight(self.leader, weight, reason=reason)]
+                + [Order.clear(c, reason="动量换仓") for c in ctx.held if c != self.leader])
+
+
+class _ProfileMomentum(ManagedMomentum):
+    """命名方案固定波动目标、弱市上限和过滤开关，选股周期与回看期仍可研究。"""
+
+    target_pct: int
+
+    @classmethod
+    def risk_params(cls) -> dict:
+        return dict(target_vol_pct=cls.target_pct, weak_cap_pct=40, market_filter=True)
+
+    @classmethod
+    def check_params(cls, params: Mapping) -> None:
+        for key, fixed in cls.risk_params().items():
+            value = params.get(key, fixed)
+            if type(value) is not type(fixed) or value != fixed:
+                raise ValueError(f"{cls.name}的风险参数固定，如需修改请使用动态仓位动量轮动。")
+
+    def __init__(self, codes: Sequence[str], days: int = 61, *, cycle: str | None = "monthly",
+                 **params) -> None:
+        self.check_params(params)
+        super().__init__(codes, days, cycle=cycle, **{**self.risk_params(), **params})
+
+
+class GrowthMomentum(_ProfileMomentum):
+    name = "收益型"
+    target_pct = 20
+
+
+class StableMomentum(_ProfileMomentum):
+    name = "稳健型"
+    target_pct = 16
+
+
+MOMENTUM_PROFILES = {"momentum_growth": GrowthMomentum, "momentum_stable": StableMomentum}
+
+
+class _Schedule:
+    """在验证窗口的首个收盘更新回看期，持仓、挂单及风险状态连续。"""
+
+    def __init__(self, codes, *, schedule: dict[str, int], research: dict, **kwargs) -> None:
+        super().__init__(codes, days=next(iter(schedule.values())), **kwargs)
+        self.schedule = dict(schedule)
+        self.params.update(schedule=self.schedule, research=research)
+
+    def on_bar(self, ctx: MarketSlice) -> list[Order]:
+        self.days = self.schedule.get(ctx.date.date().isoformat(), self.days)
+        return super().on_bar(ctx)
+
+
+class ScheduledMomentum(_Schedule, MomentumStrategy):
+    """按训练窗口更新原版动量回看期。"""
+
+
+class ScheduledManagedMomentum(_Schedule, ManagedMomentum):
+    """按训练窗口更新动量周期，跨窗口保留月内选出的标的。"""

@@ -1,21 +1,4 @@
-"""界面控件与配置面板。**这是全项目唯一 import streamlit 的地方之一。**
-
-控件本身不含判断逻辑——每个控件生成**界面原始值**，翻译与校验都交给
-`schema`。所以这个模块里没有一处 `if strategy == ...`：策略之间的差异
-（`weights` 是 dict 还是 list、有没有 `cycle`）全部由 `PARAM_SPECS` 描述。
-
-## 每个控件都必须有显式 `key`
-
-不是风格问题。`streamlit.testing.v1.AppTest` 按下标取控件
-（`at.number_input[3]`）会随渲染分支变化，加了 `key` 才能稳定地
-`at.number_input(key=...)`。
-
-## 权重控件的 key 必须含策略名
-
-否则从 `buy_and_hold`（默认 1.0/只）切到 `diversification`（默认 1/N）时，
-Streamlit 会复用 `session_state` 里那个 1.0——而 DIV 不归一化，
-一渲染出来就是 `sum = N > 1`，用户还没动手就看见一片红。
-"""
+"""研究参数和工作区控件。控件按策略、资产类别和标的分别维护状态。"""
 
 from __future__ import annotations
 
@@ -35,12 +18,18 @@ from .presets import (
     COST_PRESETS,
     DEFAULT_BENCHMARK,
     DEFAULT_START,
+    DEFAULT_STRATEGY,
+    MOMENTUM_PROFILES,
+    VALIDATION_STRATEGIES,
     FILL_MODES,
     MARKET_PERIOD_DEFAULT,
     MARKET_PERIODS,
     MODE_BROWSE,
     MODE_SINGLE,
     MODE_SWEEP,
+    MODE_VALIDATE,
+    MODE_COMPARE,
+    STRATEGY_LABELS,
     NAV_DEFAULT,
     NAV_SECTIONS,
     OVERLAYS,
@@ -58,10 +47,12 @@ from .schema import (
     validate_params,
 )
 from ..data import names
+from ..backtest.risk import RiskLimits
+from ..backtest.validation import WalkForward
 from ..data.calendar import latest_closed_session
 from ..data.instrument import AssetClass, Instrument
 from ..data.sources.web_source import is_quote_code, search_instruments
-from ..exceptions import QuantError
+from ..exceptions import ConfigError, QuantError
 
 __all__ = [
     "market_controls",
@@ -100,12 +91,13 @@ def _render_real_codes(errors: list[str]) -> list[str]:
             "资产类别",
             options=list(ASSET_CATEGORIES),
             key=keys.ASSET_CATEGORY,
+            persist_state="session",
             **_initial_index(keys.ASSET_CATEGORY, ASSET_CATEGORIES.index("ETF")),
         )
     with refresh_column:
-        if st.button("刷新名单", key=keys.ASSET_LIST_REFRESH,
-                     help="从行情源更新本地下拉名单；不会显示证券代码。"):
-            _refresh_names_table()
+        if st.button("更新", icon=":material/refresh:", key=keys.ASSET_LIST_REFRESH,
+                     help="按当前类别更新名称列表。"):
+            _refresh_names_table("ETF" if category == "ETF" else "沪深A")
 
     table = names.default_table()
     options, labels = _asset_choices(category, table)
@@ -116,14 +108,14 @@ def _render_real_codes(errors: list[str]) -> list[str]:
         options=options,
         format_func=lambda code: labels[code],
         key=selected_key,
+        persist_state="session",
         **_initial_default(selected_key, defaults),
-        help="可多选；选中的资产类别会分别保留。下拉项只显示名称。",
+        help="可多选。个股和 ETF 分别保留上次选择。",
     )
     if not codes:
         errors.append("至少要选择一个标的。")
-    st.caption(
-        f"{_names_line()} · {len(options)} 个{category}可选 · 已选 {len(codes)} 只"
-    )
+    if status := st.session_state.pop(keys.NAMES_STATUS, None):
+        st.caption(status)
     return list(codes)
 
 
@@ -135,10 +127,9 @@ def _asset_choices(category: str, table: names.NameTable) -> tuple[list[str], di
         if row.code.isdigit() and len(row.code) == 6
         and Instrument.from_code(row.code, name=row.name).asset_class is expected
     }
-    for code in ASSET_DEFAULT_CODES[category]:
-        rows.setdefault(code, names.NameRow(
-            code, ASSET_DEFAULT_NAMES.get(code, code),
-        ))
+    for code, name in ASSET_DEFAULT_NAMES.items():
+        if Instrument.from_code(code).asset_class is expected:
+            rows.setdefault(code, names.NameRow(code, name))
 
     ordered = sorted(rows.values(), key=lambda row: (row.name, row.market, row.code))
     counts: dict[str, int] = {}
@@ -151,7 +142,17 @@ def _asset_choices(category: str, table: names.NameTable) -> tuple[list[str], di
         )
         for row in ordered
     }
-    return [row.code for row in ordered], labels
+    return [row.code for row in ordered], _unique_labels(labels)
+
+
+def _unique_labels(labels: dict[str, str]) -> dict[str, str]:
+    """同名且同市场时追加序号，避免两项显示相同导致下拉选错。"""
+    seen = {}
+    result = {}
+    for code, label in sorted(labels.items()):
+        count = seen[label] = seen.get(label, 0) + 1
+        result[code] = label if count == 1 else f"{label} · {count}"
+    return {code: result[code] for code in labels}
 
 
 def _venue_name(code: str, market: str = "") -> str:
@@ -176,10 +177,10 @@ def _asset_labels(codes: Sequence[str], table: names.NameTable | None = None) ->
     counts: dict[str, int] = {}
     for label in base.values():
         counts[label] = counts.get(label, 0) + 1
-    return {
+    return _unique_labels({
         code: f"{label}（{_venue_name(code)}）" if counts[label] > 1 else label
         for code, label in base.items()
-    }
+    })
 
 
 def _name_results(text: str, tokens: Sequence[str],
@@ -247,12 +248,12 @@ def _names_line() -> str:
     return "名称表未建 · 刷新一次就能离线认名字"
 
 
-def _refresh_names_table() -> None:
+def _refresh_names_table(market: str = "沪深A") -> None:
     """拉全市场名单并进表。**失败只给一句话**——名称表是加速用的，
     它挂了不影响回测，用户要做的只是继续填代码。"""
     try:
         with st.spinner("正在拉全市场名单…"):
-            frame = runner.real_cache().list_symbols()
+            frame = runner.real_cache().list_symbols(market)
     except (QuantError, NotImplementedError) as exc:
         st.session_state[keys.NAMES_STATUS] = f"刷新失败：{exc}"
         return
@@ -340,20 +341,14 @@ def _add_code(code: str, codes: Sequence[str]) -> None:
 
 
 def _render_real_cache() -> None:
-    """缓存状态 + 一个清空按钮。
-
-    ★ 把状态显示出来是有意的：这块是**真实行情与网络之间唯一的中间层**，
-    用户得能看见"这次是读的缓存还是重新联网了"，否则一个陈旧的价格
-    与一个刚取回来的价格在界面上长得一模一样。
-    """
     cache = runner.real_cache()
     st.caption(f"行情缓存 · {cache.describe()}")
-    if st.button("清空行情缓存", key=keys.CACHE_CLEAR,
-                 help="下次取数会重新联网。前复权价在除权时会追溯改写，"
-                      "所以跨天时缓存本来就会自动失效。"):
-        cache.clear()
-        st.cache_data.clear()
-        st.caption("已清空。")
+    with st.popover("清空行情缓存", icon=":material/delete_outline:"):
+        st.caption("会移除本地行情 CSV，下次回测需要联网。实验档案仍保留。")
+        if st.button("确认清空", key=keys.CACHE_CLEAR):
+            cache.clear()
+            st.cache_data.clear()
+            st.rerun()
 
 
 def _parse_date(text: str) -> _dt.date:
@@ -410,10 +405,12 @@ def _current_choice(key: str, options: dict[str, str]) -> str:
 #: ★ 图标名写错**不报错**：前端在字体里找不到这个名字就什么都不画，页面上只是
 #: 空一块——看不出是 bug。所以只挑 Material 那一套里标准的名字，别用品牌图标。
 _NAV_STYLE: dict[str, tuple[str, str]] = {
-    "行情": (":material/candlestick_chart:", "看行情本身：K 线、缺口、涨跌停一字板、零成交。"),
-    "交易": (":material/swap_horiz:", "模拟账户、订单、持仓与成交记录。"),
-    "工具": (":material/build:", "本地行情缓存与标的名称表维护。"),
-    "量化": (":material/functions:", "策略回测与参数扫描。"),
+    "总览": (":material/grid_view:", "账户表现、持仓和风控摘要。"),
+    "行情": (":material/candlestick_chart:", "本地行情与技术指标。"),
+    "策略": (":material/account_tree:", "策略库与运行状态。"),
+    "回测": (":material/query_stats:", "策略回测、参数扫描与滚动验证。"),
+    "交易": (":material/swap_horiz:", "模拟账户、订单和成交记录。"),
+    "风控": (":material/shield:", "风险敞口、回撤与风控事件。"),
 }
 
 
@@ -432,39 +429,19 @@ def render_tools() -> None:
 
 
 def render_workspace_header() -> None:
-    """Render the masthead for the single quantitative research workspace."""
-    st.markdown(
-        """<div class="q-terminal-bar">
-          <div class="q-brand-lockup">
-            <span class="q-brand-mark">Q</span>
-            <div>
-              <div class="q-brand-name">QSTOCK</div>
-              <div class="q-brand-subtitle">QUANT RESEARCH TERMINAL</div>
-            </div>
-          </div>
-          <div class="q-terminal-meta">
-            <span class="q-live-dot"></span><span>本地研究</span>
-            <span class="q-meta-divider"></span>
-            <span class="q-meta-secondary">回测 · 参数稳健性</span>
-          </div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
+    st.header("量化研究", anchor=False, icon=":material/query_stats:")
 
 
 def _render_nav() -> str:
-    """保留旧导航调用兼容；应用入口只使用量化工作台页眉。"""
-    render_workspace_header()
-    st.session_state.setdefault(keys.NAV, NAV_DEFAULT)
-    return st.segmented_control(
-        "研究工作区",
-        options=list(NAV_SECTIONS),
-        format_func=lambda section: f"{_NAV_STYLE[section][0]} {section}",
-        key=keys.NAV,
-        required=True,
-        width="stretch",
-        help=" · ".join(f"{section}：{_NAV_STYLE[section][1]}" for section in NAV_SECTIONS),
-    )
+    if st.session_state.get(keys.NAV) not in NAV_SECTIONS:
+        st.session_state[keys.NAV] = NAV_DEFAULT
+    active = st.session_state[keys.NAV]
+    with st.sidebar.container(key="desk_nav", gap="xxsmall"):
+        for section in NAV_SECTIONS:
+            st.button(section, key=keys.nav_key(section), width="stretch",
+                      icon=_NAV_STYLE[section][0], type="primary" if active == section else "tertiary",
+                      on_click=st.session_state.update, args=({keys.NAV: section},))
+    return active
 
 
 def nav_blurb(section: str) -> str:
@@ -554,7 +531,7 @@ _OVERLAY_ROW_WIDTHS = (1, 5)
 
 
 def render_navigation() -> str:
-    """绘制主区导航；侧栏不再占用页面空间。"""
+    """绘制工作台侧栏。"""
     return _render_nav()
 
 
@@ -566,6 +543,8 @@ def render_navigation() -> str:
 _MODE_BLURBS: dict[str, str] = {
     MODE_SINGLE: "固定策略参数，查看区间表现、风险与成交。",
     MODE_SWEEP: "观察结论对参数变化是否敏感。",
+    MODE_VALIDATE: "用过去的窗口选择动量参数，在下一段交易日验证。",
+    MODE_COMPARE: "对齐历史实验的交易日，比较相同区间的表现。",
     MODE_BROWSE: "检查行情缺口、一字板与零成交。",
 }
 
@@ -587,203 +566,227 @@ def _cards_row(labels: Sequence[str]) -> list[DeltaGenerator]:
 
 
 def _render_mode_bar(modes: Sequence[str]) -> str:
-    """主区顶上那排模式标签（「单次回测 / 参数扫描」），返回选中的那个。
-
-    用原生 `segmented_control` 显示模式，避免整行 radio 按钮把内容区切成大块。
-    """
+    """同一工作区中的研究步骤。"""
     if len(modes) == 1:
         mode = modes[0]
         st.caption(_MODE_BLURBS[mode])
         return mode
     with st.container(key=keys.MODE_BAR):
         mode = st.segmented_control(
-            "模式",
+            "研究模式", label_visibility="collapsed",
             options=list(modes),
-            key=keys.MODE,
+            key=keys.MODE, persist_state="session",
             **({"default": modes[0]} if keys.MODE not in st.session_state else {}),
             required=True,
             width="content",
-            help="；".join(_MODE_BLURBS[m] for m in modes) + "。",
+            help="  ".join(_MODE_BLURBS[m] for m in modes),
         )
-    st.caption(_MODE_BLURBS[mode])
     return mode
 
 
-def render_config_panel(
-    modes: Sequence[str],
-) -> tuple[dict[str, Any], list[str]]:
-    """Render the main research configuration and return raw values with validation errors."""
+def _sync_strategy(source: str, destination: str) -> None:
+    selected = st.session_state[source]
+    if selected in VALIDATION_STRATEGIES:
+        st.session_state[destination] = selected
+
+
+def _profile_caption(strategy: str) -> None:
+    risk = MOMENTUM_PROFILES[strategy].risk_params()
+    st.caption(f"年化波动目标 {risk['target_vol_pct']}% · 弱市仓位上限 {risk['weak_cap_pct']}%　"
+               "市场过滤已开启，每周复核仓位。可在「动态仓位动量轮动」自定义风险参数。")
+
+
+def _validation_controls(strategy: str, errors: list[str]) -> tuple[dict, WalkForward | None]:
+    managed = strategy != "momentum"
+    cycle = st.selectbox("调仓周期", ["daily", "weekly", "monthly"],
+                         format_func=cycle_label, key=keys.VALIDATION_CYCLE, persist_state="session",
+                         **_initial_index(keys.VALIDATION_CYCLE, 2 if managed else 0))
+    params = {"cycle": cycle}
+    if strategy in MOMENTUM_PROFILES:
+        params.update(MOMENTUM_PROFILES[strategy].risk_params())
+        _profile_caption(strategy)
+    elif managed:
+        params["target_vol_pct"] = st.number_input(
+            "年化目标波动率（%）", 1, 100, step=1, key=keys.VALIDATION_VOL,
+            persist_state="session", **_initial(keys.VALIDATION_VOL, 12))
+        params["market_filter"] = st.checkbox(
+            "市场环境过滤", key=keys.VALIDATION_FILTER, persist_state="session",
+            **_initial(keys.VALIDATION_FILTER, True))
+        params["weak_cap_pct"] = st.number_input(
+            "弱市仓位上限（%）", 0, 75, step=5, key=keys.VALIDATION_WEAK_CAP,
+            disabled=not params["market_filter"], persist_state="session",
+            help="站上 60 日均线的标的未过半时，仓位取此上限与波动目标推算仓位中的较小值。0 表示空仓。",
+            **_initial(keys.VALIDATION_WEAK_CAP, 0))
+        st.caption("无正动量时留现金。每周和选股日复核仓位，同时测算相同回看期的原版表现。")
+    else:
+        params["hold_cash_when_negative"] = st.checkbox(
+            "无正动量时持有现金", key=keys.VALIDATION_CASH,
+            persist_state="session", **_initial(keys.VALIDATION_CASH, True))
+    candidates = "21, 41, 61, 81" if strategy in MOMENTUM_PROFILES else "5, 10, 20, 40, 60"
+    raw = st.text_input("候选回看期（收盘价数量）", key=keys.CANDIDATES, persist_state="session",
+                        help="21 个收盘价对应 20 日涨幅，各轮仅按训练期评分选择。",
+                        **_initial(keys.CANDIDATES, candidates))
+    left, right = st.columns(2)
+    train = left.number_input("训练天数", 20, 2500, step=1, key=keys.TRAIN,
+                              persist_state="session", **_initial(keys.TRAIN, 252))
+    test = right.number_input("验证天数", 5, 500, step=1, key=keys.TEST,
+                              persist_state="session", **_initial(keys.TEST, 63))
+    labels = {"sharpe": "夏普比率", "total_return": "累计收益", "calmar": "卡玛比率"}
+    objective = st.selectbox("训练目标", list(labels), format_func=labels.get,
+                             key=keys.OBJECTIVE, persist_state="session")
+    plan = None
+    try:
+        plan = WalkForward(tuple(int(x) for x in _parse_codes(raw)), train, test, objective)
+    except ValueError:
+        errors.append("回看期请填写用逗号分隔的整数。")
+    except ConfigError as exc:
+        errors.append(str(exc))
+    return params, plan
+
+
+def _benchmark(errors: list[str], codes: Sequence[str]) -> str | None:
+    table = names.default_table()
+    choices, labels = _asset_choices("ETF", table)
+    remembered = st.session_state.get(keys.REAL_BENCHMARK)
+    if remembered and remembered not in ("custom", "none") and remembered not in labels:
+        choices.append(remembered)
+        labels[remembered] = table.name_of(remembered) or "自定义基准"
+    options = [DEFAULT_BENCHMARK, "none", *[c for c in choices if c != DEFAULT_BENCHMARK], "custom"]
+    labels.update({"none": "不设基准", "custom": "自定义基准…"})
+    benchmark = st.selectbox("比较基准", options, key=keys.REAL_BENCHMARK,
+                             persist_state="session", format_func=labels.get)
+    if benchmark == "none":
+        return None
+    if benchmark == "custom":
+        benchmark = st.text_input("自定义基准代码", key=keys.global_key("custom_benchmark"),
+                                  persist_state="session").strip()
+        if not is_quote_code(benchmark):
+            errors.append("请填写有效的基准代码。")
+    if benchmark in codes:
+        errors.append("比较基准已在组合内，请更换基准或选择不设基准。")
+    return benchmark
+
+
+def _risk_inputs() -> RiskLimits:
+    with st.expander("组合风控", icon=":material/shield:"):
+        cap = st.number_input("单标的目标上限（%）", 1, 100, key=keys.MAX_WEIGHT,
+                              persist_state="session", **_initial(keys.MAX_WEIGHT, 100))
+        exposure = st.number_input("组合目标上限（%）", 1, 100, key=keys.MAX_EXPOSURE,
+                                   persist_state="session", **_initial(keys.MAX_EXPOSURE, 100))
+        stop = st.number_input("回撤熔断（%，0 关闭）", 0, 100, key=keys.STOP,
+                               persist_state="session", **_initial(keys.STOP, 0))
+        st.caption("上限作用于调仓目标，实际仓位随价格波动。收盘触发熔断后持续申请清仓，期间停止开仓。")
+    return RiskLimits(cap / 100, exposure / 100, stop / 100)
+
+
+def render_config_panel(modes: Sequence[str]) -> tuple[dict[str, Any], list[str]]:
+    """始终展示研究模式与运行按钮，侧栏仅放本次研究的配置。"""
     from ..strategy.registry import available
 
-    strategies = available()
     errors: list[str] = []
-
-    mode = _render_mode_bar(modes)
+    bar, action = st.columns([3, 1], vertical_alignment="center")
+    with bar:
+        mode = _render_mode_bar(modes)
+    if mode == MODE_COMPARE:
+        return {"mode": mode}, []
+    strategies = available()
     if mode == MODE_BROWSE:
         return _render_browse_config_panel(strategies, errors)
 
-    # -------------------------------------------------- 回测与扫描
-    #
-    # ★ 参数控件在**每一种模式下都渲染**（下面的 `_render_params` 是
-    # 无条件调用的）。两个理由：一是它们同时就是扫描的**基准配置**
-    # （扫描是在这份配置上逐维改值），二是「载入」要把某一格的参数写回
-    # 这些控件的 key——控件不渲染，key 就不存在，载入会静默失效。
-    #
-    # ★ 两张卡的**先后是依赖，不是排版**：「策略与参数」里 `_render_params`
-    # 要拿「标的」那份 `codes`（权重类参数按代码展开），所以左边那张必须先
-    # 算完。列是容器，语句按源码顺序执行。
-    with _backtest_container(mode):
-        real_target = latest_closed_session()
-
-        card_codes, card_strategy = _cards_row(("标的范围", "策略与参数"))
-        with card_codes:
-            codes = _render_real_codes(errors)
-            with st.expander("行情缓存", expanded=False):
-                _render_real_cache()
-
-        with card_strategy:
+    validation = mode == MODE_VALIDATE
+    plan = None
+    with st.sidebar:
+        st.subheader("研究参数", icon=":material/tune:")
+        codes = _render_real_codes(errors)
+        if validation:
+            strategy = st.selectbox("验证策略", VALIDATION_STRATEGIES,
+                                    format_func=STRATEGY_LABELS.get, key=keys.VALIDATION_STRATEGY,
+                                    persist_state="session", on_change=_sync_strategy,
+                                    args=(keys.VALIDATION_STRATEGY, keys.STRATEGY),
+                                    **_initial_index(keys.VALIDATION_STRATEGY, VALIDATION_STRATEGIES.index(DEFAULT_STRATEGY)))
+            raw_params, plan = _validation_controls(strategy, errors)
+        else:
+            options = [*MOMENTUM_PROFILES, *(s for s in strategies if s not in MOMENTUM_PROFILES)]
             strategy = st.selectbox(
-                "策略", options=list(strategies),
-                format_func=lambda name: strategies[name] or name,
-                key=keys.STRATEGY,
+                "策略", options, key=keys.STRATEGY, persist_state="session",
+                format_func=lambda s: STRATEGY_LABELS.get(s, strategies[s]),
+                on_change=_sync_strategy, args=(keys.STRATEGY, keys.VALIDATION_STRATEGY),
+                **_initial_index(keys.STRATEGY, options.index(DEFAULT_STRATEGY)),
             )
+            with st.expander("策略参数", expanded=strategy in (*VALIDATION_STRATEGIES, "trend_rotation"),
+                             icon=":material/tune:"):
+                if strategy in MOMENTUM_PROFILES:
+                    _profile_caption(strategy)
+                raw_params = _render_params(strategy, codes)
+                if strategy == "trend_rotation":
+                    st.caption("需 120 根有效日线。收盘高于 120 日均线、20 日和回看期涨幅均为正才参与。相关系数达到 0.85 时跳过后选标的。")
 
-            raw_params = _render_params(strategy, codes)
+        latest = latest_closed_session().date()
+        left, right = st.columns(2)
+        start = left.date_input("起始日期", key=keys.START, persist_state="session",
+                                **_initial(keys.START, _parse_date(DEFAULT_START)))
+        end = right.date_input("截止日期", key=keys.END, persist_state="session",
+                               **_initial(keys.END, latest))
+        if start is None or end is None:
+            errors.append("请补全回测起止日期。")
+            start, end = start or _parse_date(DEFAULT_START), end or latest
+        if start >= end:
+            errors.append("起始日期必须早于截止日期。")
+        if end > latest:
+            errors.append(f"请选择 {latest} 或更早的截止日期。")
+        common = st.checkbox("从首个共同报价日开始", key=keys.COMMON_START,
+                             persist_state="session", **_initial(keys.COMMON_START, True),
+                             help="之后使用标的交易日并集，保留中间的行情缺口。")
+        benchmark = _benchmark(errors, codes)
+        initial_cash = st.number_input("初始资金（元）", min_value=10_000.0, max_value=1e9,
+                                       step=100_000.0, format="%.0f", key=keys.CASH,
+                                       persist_state="session", **_initial(keys.CASH, 1_000_000.0))
+        risk = _risk_inputs()
+        with st.expander("成交与绩效", icon=":material/receipt_long:"):
+            cost_preset = st.selectbox("成本模型", list(COST_PRESETS),
+                                       format_func=_COST_LABELS.get, key=keys.COST,
+                                       help=COST_PRESETS[_current_choice(keys.COST, COST_PRESETS)],
+                                       persist_state="session")
+            st.caption(COST_PRESETS[cost_preset])
+            if validation:
+                fill = "next_open"
+                warmup = st.number_input("首轮训练前预热交易日", 0, 250, step=5,
+                                         key=keys.VALIDATION_WARMUP, persist_state="session",
+                                         **_initial(keys.VALIDATION_WARMUP, 0))
+                st.caption("预热不计入训练收益。验证期沿用训练历史，按次日开盘撮合。")
+            else:
+                fill = st.selectbox("成交模式", list(FILL_MODES), format_func=_FILL_LABELS.get,
+                                    key=keys.FILL, persist_state="session",
+                                    help=FILL_MODES[_current_choice(keys.FILL, FILL_MODES)])
+                warmup = st.number_input("预热交易日", 0, 250, step=5, key=keys.WARMUP,
+                                         persist_state="session", **_initial(keys.WARMUP, 0))
+            rf = st.number_input("年化无风险利率（%）", -10.0, 50.0, step=0.1, key=keys.RF,
+                                 persist_state="session", **_initial(keys.RF, 2.0))
+        with st.expander("行情来源", icon=":material/database:"):
+            offline = st.toggle("仅使用本地快照", key=keys.OFFLINE, persist_state="session",
+                                help="读取已缓存的前复权日线，可能早于请求截止日。")
+            _render_real_cache()
 
-        card_range, card_bench = _cards_row(("回测区间", "评估口径"))
-        with card_range:
-            col_a, col_b = st.columns(2)
-            with col_a:
-                start = st.date_input(
-                    "起始", key=keys.START,
-                    **_initial(keys.START, _parse_date(DEFAULT_START)))
-            with col_b:
-                # 结束日初值 = 最近一个**已收盘**交易日（当天盘中那根没走完的
-                # K 线不算）。★ 只当**初值**用：用户手动改过之后 `_initial`
-                # 看到 session_state 里已有值就不传初值了，不会天天覆盖他填的。
-                end = st.date_input(
-                    "结束", key=keys.END,
-                    **_initial(keys.END, real_target.date()))
-            cash_col, warm_col = st.columns(2)
-            with cash_col:
-                initial_cash = st.number_input(
-                    "初始资金（元）", min_value=10_000.0, max_value=1e9,
-                    step=100_000.0, format="%.0f",
-                    key=keys.CASH, **_initial(keys.CASH, 1_000_000.0))
-            with warm_col:
-                warmup = st.number_input(
-                    "预热交易日", min_value=0, max_value=250, step=5,
-                    key=keys.WARMUP, **_initial(keys.WARMUP, 0),
-                    help="设成 0 时，动量策略在前 N 个交易日空仓（净值平坦）"
-                         "——这是「不回补历史」的诚实结果。")
-            # 上限由**数据源**决定，不由用户决定：行情最远只有到最近已收盘
-            # 交易日。这里只**报错**、不偷偷把它改小——悄悄改掉用户填的日期，
-            # 他会以为自己回测到了 2026 年。
-            st.caption(f"行情数据截至 {real_target:%Y-%m-%d}")
-            if end > real_target.date():
-                errors.append(
-                    f"行情最远只能到 {real_target:%Y-%m-%d}"
-                    f"（最近已收盘交易日），当前结束日 {end} 超出了。"
-                )
-
-        with card_bench:
-            # ★ 基准也必须是代码：中文简称在行情通道里取不到。
-            bench_text = st.text_input(
-                "比较基准（6 位代码；留空则不对比）",
-                key=keys.REAL_BENCHMARK,
-                **_initial(keys.REAL_BENCHMARK, DEFAULT_BENCHMARK),
-                help=f"例如中证500ETF 是 {DEFAULT_BENCHMARK}。",
-            )
-            benchmark = bench_text.strip() or None
-            if benchmark is not None and not is_quote_code(benchmark):
-                errors.append(
-                    f"基准 {benchmark!r} 不是可取的 6 位代码。"
-                    f"中证500ETF 请填 {DEFAULT_BENCHMARK}。"
-                )
-            elif benchmark and benchmark in names.default_table():
-                # 基准**不接受名字**（它只有一格，还要参与报表里的相对指标
-                # 计算，换名字＝换一整列数），所以这里只把代码翻成名字给人看
-                # ——免得用户盯着 `510500` 反复确认是不是他要的那只。
-                st.caption(f"基准是 {names.default_table().label(benchmark)}")
-
-            # 成本与成交是这次回测的统一评估口径。下拉显示短标签，完整定义
-            # 保留在 help 中，避免长描述挤占配置面板。
-            cost_preset = st.selectbox(
-                "成本模型", options=list(COST_PRESETS),
-                format_func=lambda key: _COST_LABELS.get(key, key),
-                key=keys.COST,
-                help=COST_PRESETS[_current_choice(keys.COST, COST_PRESETS)],
-            )
-            fill = st.selectbox(
-                "成交模式", options=list(FILL_MODES),
-                format_func=lambda key: _FILL_LABELS.get(key, key),
-                key=keys.FILL,
-                help=FILL_MODES[_current_choice(keys.FILL, FILL_MODES)],
-            )
-            if fill != "next_open":
-                st.warning(
-                    "当前不是默认的 `next_open`。`legacy` 复刻的是旧代码的"
-                    "**前视偏差**（用决策时刻还不存在的价格成交），"
-                    "只用来看「修好了多少」，不要用它评估策略。"
-                )
-
-    # ------------------------------------------------------------ 浏览
-    #
-    # ★ 在 `_backtest_container` **外面**：浏览模式下那个容器是折叠的
-    #   expander，而这张卡正是浏览**唯一**要看的东西，折进去就成了"要用
-    #   的东西收在'数据浏览用不到'里"。
-    #
-    # ★ 排在「基准」那张卡**之后**：候选里要含基准（基准那份行情也值得
-    # 看一眼），而基准的控件在上面。
-    browse_code: str | None = None
-
-    # ------------------------------------------------------------ 扫描
-    sweep_axes: tuple[sweep.SweepAxis, ...] | None = None
-    sweep_metric = sweep.HEAT_METRICS[0].key
+    axes = None
+    metric = sweep.HEAT_METRICS[0].key
     if mode == MODE_SWEEP:
-        (card,) = _cards_row(("扫描维度",))
-        with card:
-            sweep_axes, sweep_metric, sweep_errors = _render_sweep(strategy)
-        errors.extend(sweep_errors)
-
-    # ------------------------------------------------------------ 校验
-    #
-    # ★ 数据浏览**跳过参数校验**：这一页不跑策略，权重和为 1.5 与它毫无
-    # 关系。挡住它只会让用户在一个与当前页面无关的地方看到红字。
-    # 剩下的那条（至少选一个标的）对两个模式都成立，所以照样拦。
-    all_errors = list(errors)
-    all_errors += validate_params(strategy, raw_params, codes)
-    _render_errors(all_errors)
-
-    # 按钮**右对齐**：它作用在整组配置上，而不是某一张卡。
-    _, right = st.columns((3, 1))
-    with right:
-        submitted = st.button(
-            "▶ 开始扫描" if mode == MODE_SWEEP else "▶ 运行回测",
-            type="primary", key=keys.RUN,
-            disabled=bool(all_errors), width="stretch",
-        )
-    if all_errors:
-        st.caption("配置有误，运行按钮已禁用。")
-
-    values: dict[str, Any] = {
-        "mode": mode,
-        "sweep_axes": sweep_axes,
-        "sweep_metric": sweep_metric,
-        "browse_code": browse_code,
-        "codes": tuple(codes),
-        "strategy": strategy,
-        "raw_params": raw_params,
-        "start": start.isoformat(),
-        "end": end.isoformat(),
-        "initial_cash": float(initial_cash),
-        "benchmark": benchmark,
-        "cost_preset": cost_preset,
-        "fill": fill,
-        "warmup": int(warmup),
-        "submitted": submitted,
-    }
-    return values, all_errors
+        with st.container(border=True):
+            axes, metric, problems = _render_sweep(strategy)
+            errors.extend(problems)
+    if not validation:
+        errors.extend(validate_params(strategy, raw_params, codes))
+    if fill != "next_open":
+        st.warning(FILL_MODES[fill])
+    _render_errors(list(dict.fromkeys(errors)))
+    label = {MODE_SWEEP: "开始扫描", MODE_VALIDATE: "运行验证"}.get(mode, "运行回测")
+    submitted = action.button(label, icon=":material/play_arrow:", key=keys.RUN,
+                              type="primary", width="stretch", disabled=bool(errors))
+    return dict(mode=mode, sweep_axes=axes, sweep_metric=metric, codes=tuple(codes),
+                strategy=strategy, raw_params=raw_params, start=start.isoformat(),
+                end=end.isoformat(), initial_cash=float(initial_cash), benchmark=benchmark,
+                cost_preset=cost_preset, fill=fill, warmup=warmup, risk=risk,
+                rf=rf / 100, common_start=common, offline=offline,
+                plan=plan, submitted=submitted), errors
 
 
 def _render_browse_config_panel(
@@ -960,14 +963,22 @@ def _render_params(strategy: str, codes: Sequence[str]) -> dict[str, Any]:
                 ui[spec.key] = {}
                 continue
             st.caption(spec.label)
-            columns = st.columns(min(len(codes), 3))
+            columns = st.columns(min(len(codes), 2))
             per_code = defaults.get(spec.key, {})
             labels = _asset_labels(codes)
+            with st.container(horizontal=True):
+                reset = st.button("恢复默认", key=f"{key}_reset")
+                equal = st.button("等权分配", key=f"{key}_equal")
+            if reset or equal:
+                for code in codes:
+                    st.session_state[keys.weight_key(strategy, spec.key, code)] = (
+                        1.0 / len(codes) if equal else float(per_code[code])
+                    )
             ui[spec.key] = {
                 code: columns[i % len(columns)].number_input(
                     labels[code], min_value=0.0, step=0.01, format="%.4f",
                     key=wkey, **_initial(wkey, float(per_code.get(code, 0.0))),
-                    help=spec.help,
+                    help=spec.help, persist_state="session",
                 )
                 for i, code in enumerate(codes)
                 for wkey in (keys.weight_key(strategy, spec.key, code),)
@@ -980,7 +991,7 @@ def _render_params(strategy: str, codes: Sequence[str]) -> dict[str, Any]:
                 spec.label,
                 min_value=int(spec.minimum if spec.minimum is not None else 0),
                 max_value=int(spec.maximum if spec.maximum is not None else 10**9),
-                step=int(spec.step or 1), key=key,
+                step=int(spec.step or 1), key=key, persist_state="session",
                 **_initial(key, int(spec.default if spec.default is not None else 0)),
                 help=spec.help,
             )
@@ -1002,12 +1013,12 @@ def _render_params(strategy: str, codes: Sequence[str]) -> dict[str, Any]:
             index = choices.index(spec.default)
             ui[spec.key] = st.selectbox(
                 spec.label, options=choices, format_func=cycle_label,
-                key=key, **_initial_index(key, index), help=spec.help)
+                key=key, **_initial_index(key, index), help=spec.help, persist_state="session")
 
         elif spec.kind is Kind.BOOL:
             ui[spec.key] = st.checkbox(
                 spec.label, key=key, **_initial(key, bool(spec.default)),
-                help=spec.help)
+                help=spec.help, persist_state="session")
 
     return ui
 
@@ -1036,15 +1047,14 @@ def _render_sweep(
     options = list(by_key)
     errors: list[str] = []
 
-    st.caption(
-        "每个格子跑一次完整回测。**纵轴是行、横轴是列**"
-        "（第 0 轴变化最慢）——热力图的行列与下面明细表的行按同一个规则排，"
-        "所以两边不会错位。"
-    )
+    for axis_key in (keys.SWEEP_AXIS_Y, keys.SWEEP_AXIS_X):
+        if st.session_state.get(axis_key) not in options:
+            st.session_state.pop(axis_key, None)
 
     def _label(axis_key: str) -> str:
         spec = by_key[axis_key]
-        return f"{spec.label}（{'策略参数' if spec.target == 'param' else '全局开关'}）"
+        group = {"param": "策略", "field": "成交", "risk": "风控"}[spec.target]
+        return f"{group} · {spec.label}"
 
     # 一行三个：两个轴 + 看哪个指标。指标排在**同一行**是有意的——它和两个
     # 轴一样是"这一张网格怎么看"，不是下面那张明细表的属性。
@@ -1052,15 +1062,13 @@ def _render_sweep(
     with col_y:
         y_key = st.selectbox(
             "纵轴（行）", options=options, format_func=_label,
-            key=keys.SWEEP_AXIS_Y,
-            # 第 0 个轴 = 该策略第一个可扫的策略参数；`buy_and_hold` 这类
-            # 没有策略参数的会落到 `cost_preset`，一样能扫。
+            key=keys.SWEEP_AXIS_Y, persist_state="session",
             **_initial_index(keys.SWEEP_AXIS_Y, 0),
         )
     with col_x:
         x_key = st.selectbox(
             "横轴（列）", options=options, format_func=_label,
-            key=keys.SWEEP_AXIS_X,
+            key=keys.SWEEP_AXIS_X, persist_state="session",
             **_initial_index(keys.SWEEP_AXIS_X, 1 if len(options) > 1 else 0),
         )
 
@@ -1069,7 +1077,7 @@ def _render_sweep(
     metric_labels = [column.label for column in sweep.HEAT_METRICS]
     with col_metric:
         metric_choice = st.selectbox(
-            "热力图指标", options=metric_labels, key=keys.SWEEP_METRIC,
+            "热力图指标", options=metric_labels, key=keys.SWEEP_METRIC, persist_state="session",
             **_initial_index(keys.SWEEP_METRIC, 0),
             help="颜色方向随指标变：「年化波动」是越小越好，其余都是越大越好。"
                  "colorbar 上会写明方向。",
@@ -1093,7 +1101,7 @@ def _render_sweep(
         with column:
             if spec.numeric:
                 raws[axis_key] = st.text_input(
-                    f"「{spec.label}」的取值（逗号分隔）", key=widget,
+                    f"「{spec.label}」的取值（逗号分隔）", key=widget, persist_state="session",
                     **_initial(widget, _join_values(spec.default)),
                     help=spec.help or "用逗号分隔，会自动去重并升序排列。",
                 )
@@ -1102,7 +1110,7 @@ def _render_sweep(
                     f"「{spec.label}」的取值",
                     options=list(spec.choices),
                     format_func=spec.label_for,
-                    key=widget,
+                    key=widget, persist_state="session",
                     **_initial_default(widget, list(spec.default)),
                     help=spec.help,
                 )
@@ -1123,6 +1131,7 @@ def _render_sweep(
     grid_error = sweep.check_axes(axes)
     if grid_error is not None:
         return None, metric, [grid_error]
+    st.caption(f"共 {len(axes[0].values) * len(axes[1].values)} 组。扫描轴的取值将覆盖侧栏同名参数。")
     return tuple(axes), metric, []
 
 

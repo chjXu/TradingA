@@ -36,6 +36,7 @@ from ..utils import normalize_date
 from .broker import Broker, TradingRules
 from .manifest import BacktestSpec, RunManifest
 from .recorder import BacktestResult, Recorder
+from .risk import RiskLimits, RiskManager
 
 __all__ = ["BacktestEngine", "FillMode"]
 
@@ -82,6 +83,7 @@ class BacktestEngine:
         fill: FillMode = "next_open",
         warmup: int | object = 0,
         verbose: bool = False,
+        risk: RiskLimits | None = None,
     ) -> None:
         if fill not in _FILL_MODES:
             raise ConfigError(
@@ -104,6 +106,7 @@ class BacktestEngine:
         self.fill = fill
         self.warmup = warmup
         self.verbose = verbose
+        self.risk = risk or RiskLimits()
 
         #: 每日全市场收盘价的最新值（停牌日沿用上一个有效价），
         #: 供涨跌停判定使用——`prev_close` 必须是真正的"前收盘"。
@@ -125,6 +128,14 @@ class BacktestEngine:
                         fill_field=_FILL_MODES[self.fill][1],
                         instrument_of=self._instrument_of)
         recorder = Recorder(self.initial_cash)
+        risk = RiskManager(self.risk, self.initial_cash)
+        self._last_closes.clear()
+        for code in self.strategy.codes:
+            prior = portal.raw(code)
+            if not prior.empty:
+                prior = prior.loc[prior.index < sessions[0]]
+                if not prior.empty:
+                    self._last_closes[code] = float(prior["close"].iloc[-1])
 
         run_ctx = RunContext(
             codes=self.strategy.codes, start=sessions[0], end=sessions[-1],
@@ -146,14 +157,16 @@ class BacktestEngine:
 
             portfolio.mark(closes)
 
+            account = portfolio.view()
             orders = self.strategy.on_bar(MarketSlice(
                 date=dt, prev_date=prev_date, history=view,
-                portfolio=portfolio.view(), codes=self.strategy.codes,
+                portfolio=account, codes=self.strategy.codes,
                 calendar=calendar,
             ))
+            orders = risk.apply(dt, account, orders or ())
 
             if orders:
-                broker.submit(orders, dt, closes)
+                broker.submit(orders, dt, closes, next_session=execute_first)
 
             if not execute_first:
                 # same_close / legacy：当日决策当日成交。legacy 用的是当日
@@ -177,7 +190,7 @@ class BacktestEngine:
         dangling = broker.pending_orders
         if dangling:
             self._log(f"回测结束，撤销 {len(dangling)} 笔无法成交的挂单")
-        broker.cancel_all()
+        broker.cancel_all(sessions[-1])
 
         # 预留金泄漏是**静默**的：它不会让任何一次计算出错，只会让此后每一天的
         # 可用现金都少一截，策略于是系统性地买不足，而回测照常跑完。
@@ -203,6 +216,7 @@ class BacktestEngine:
             calendar_mode=(type(calendar).__qualname__ if self.calendar else self.calendar_mode),
             cost_model=self.cost,
             trading_rules=self.rules,
+            risk_limits=self.risk,
         )
         manifest = RunManifest.create(
             spec=manifest_spec,
@@ -216,6 +230,16 @@ class BacktestEngine:
             start=sessions[0], end=sessions[-1],
             diagnostics=self._diagnostics(portfolio, broker, dangling),
             manifest=manifest,
+        )
+        result = replace(
+            result,
+            orders=pd.DataFrame(broker.order_log, columns=[
+                "order_id", "submitted", "date", "code", "side", "requested",
+                "filled", "status", "reason", "detail",
+            ]),
+            risk_events=pd.DataFrame(risk.events, columns=[
+                "date", "code", "action", "before", "after",
+            ]),
         )
         return self._attach_benchmark(result, portal, sessions)
 
@@ -319,9 +343,12 @@ class BacktestEngine:
             self._log(f"基准 {self.benchmark} 没有数据，跳过对齐")
             return result
 
-        series = frame["close"]
         grid = result.equity_natural.index
+        series = frame["close"].loc[sessions[0]:sessions[-1]].dropna()
         aligned = series.reindex(grid.union(series.index)).ffill().reindex(grid)
+        # 预热行情不能补齐开头，已中断的基准也不能无限延长。
+        if not series.empty:
+            aligned.loc[aligned.index > series.index[-1]] = float("nan")
 
         first_valid = aligned.first_valid_index()
         if first_valid is None:

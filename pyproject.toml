@@ -23,7 +23,7 @@ dev = ["pytest>=8"]
 #   本仓库跑在 Python 3.14 上，3.14 太新，很多包没有 cp314 轮子。
 #   1.63.0 实测整条依赖树（30 个包）全有 wheel、不需要编译器；
 #   放宽范围会放进一个在 cp314 上装不动的版本。换版本前先确认这一点。
-ui = ["streamlit==1.63.0"]
+ui = ["streamlit==1.63.0", "plotly==7.0.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

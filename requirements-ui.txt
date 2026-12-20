@@ -12,11 +12,5 @@
 # 含 pyarrow、rpds-py）全部有轮子，不需要编译器。换版本前先确认这一点。
 streamlit==1.63.0
 
-# 行情页那四张 K 线用 plotly 画（`ui/views._market_chart`），因为它要**可缩放、
-# 可拖动**，而 `report/figures.kline_figure` 出的是静态 PNG。
-#
-# ★ 这不是 streamlit 的必需依赖：`st.plotly_chart` 只在装了 plotly 时才可用
-#   （streamlit 把它放在 `[charts]` 那个 extra 里，altair 才是必装的那个）。
-#   所以**必须**在这里显式写出来——不写的话，按本文件装的机器上，
-#   行情页会在一进页面时 `ImportError`。
+# 研究图表与参数热力图。
 plotly==7.0.0

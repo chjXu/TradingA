@@ -67,6 +67,8 @@ class BacktestResult:
     diagnostics: dict = field(default_factory=dict)
     #: 配置、行情和代码的可复现凭证。
     manifest: RunManifest | None = None
+    orders: pd.DataFrame = field(default_factory=pd.DataFrame)
+    risk_events: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     # ------------------------------------------------------------ 便捷访问
 

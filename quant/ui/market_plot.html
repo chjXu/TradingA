@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#15212e;color:#b6c7d9;font:13px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow:hidden;user-select:none}
+#toolbar,#read,#averages,#volume{display:flex;align-items:center;gap:16px}
+#toolbar{justify-content:space-between;border-bottom:1px solid #27394b;height:35px}
+#extent{color:#95abc1;font-size:12px}
+#tools{display:flex;gap:4px}
+button{border-radius:4px;border:1px solid transparent;color:#b3c6dd;font:inherit;background:none;cursor:pointer;padding:3px 10px}
+button:hover,button:focus-visible{background:#213747;color:white}
+button.active{color:#55e1cc;background:#133a3d}
+#reset{border-color:#31465d}
+#read,#averages,#volume{min-height:25px;flex-wrap:wrap;gap:2px 17px}
+#read{margin-top:6px}
+#read strong,#volume strong{color:#e3edf9}
+#read span,#volume span,#averages span{white-space:nowrap}
+#read i,#volume i{color:#91a7bf;font-style:normal;margin-right:5px}
+#averages,#volume{font-size:12px}
+#board{position:relative;min-height:240px}
+#plot{width:100%;height:100%}
+#volume{position:absolute;left:8px;pointer-events:none;transform:translateY(-50%)}
+#cursor,#level{pointer-events:none;position:absolute;display:none;border-color:#8ba3b9}
+#cursor{border-left:1px dashed}
+#level{border-top:1px dashed}
+#level b,#cursor b{position:absolute;font-weight:500;font-size:12px;color:white;background:#385268;padding:2px 6px;border-radius:3px;white-space:nowrap}
+#level b{left:100%;transform:translateY(-50%)}
+#cursor b{top:100%;margin-top:2px;transform:translateX(-50%)}
+@media(max-width:680px){body{font-size:12px}#toolbar{gap:2px;height:auto;flex-wrap:wrap}button{padding:2px 5px}#read,#averages,#volume{gap:2px 9px}#volume{font-size:11px}}
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <span id="extent"></span>
+  <div id="tools">
+    <button data-count="30">30 根</button><button data-count="60">60 根</button>
+    <button data-count="120">120 根</button><button data-count="250">250 根</button>
+    <button data-count="all">全部</button><button id="reset" title="重置轴，回到默认区间">重置轴</button>
+  </div>
+</div>
+<div id="read" aria-label="当前 K 线"></div>
+<div id="averages" aria-label="价格指标"></div>
+<div id="board">
+  <div id="plot" role="img" aria-label="价格与成交量"></div>
+  <div id="volume" aria-label="成交量与量均线"></div>
+  <div id="cursor"><b></b></div><div id="level"><b></b></div>
+</div>
+<script type="application/json" id="figure">FIGURE_JSON</script>
+<script type="application/json" id="config">CONFIG_JSON</script>
+<script>/* PLOTLY */</script>
+<script>/* CHART */</script>
+</body>
+</html>

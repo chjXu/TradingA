@@ -8,10 +8,7 @@
 
 ## 现在测什么
 
-一级导航（行情 / 交易 / 工具 / 量化）都已接入：行情页每次显示一个全宽 K 线图，
-也能打开数据浏览；交易和工具入口可用；量化页覆盖回测与参数扫描。
-
-数据浏览的计算逻辑仍由 `tests/test_ui_browse.py` 覆盖；本文件另检查它能从行情页打开。
+工作台默认显示总览。回测相关测试直接从侧栏的回测页开始，独立工作台检查见 test_ui_workspace.py。
 
 ## 两个坑
 
@@ -42,23 +39,21 @@ from streamlit.testing.v1 import AppTest   # noqa: E402
 import quant.ui.runner as runner            # noqa: E402
 from quant.analytics import summary as _summary     # noqa: E402
 from quant.data import names                # noqa: E402
-from quant.data.calendar import TradingCalendar  # noqa: E402
 from quant.ui import app                    # noqa: E402
 from quant.exceptions import NoDataError    # noqa: E402
-from quant.report.figures import (      # noqa: E402
-    BOLL_COLORS,
+from quant.ui.views import (      # noqa: E402
     DOWN_COLOR,
     MA_COLORS,
     UP_COLOR,
 )
-from quant.ui import keys, market, views, widgets   # noqa: E402
+from quant.ui import archive, keys, market, views, widgets, workspace_data   # noqa: E402
 from quant.ui.market import MA_WINDOWS, VOLUME_MA_WINDOWS   # noqa: E402
 from quant.ui.presets import (              # noqa: E402
     BACKTEST_MODES,
     COST_PRESETS,
     FILL_MODES,
-    MARKET_FQTS,
-    MARKET_PANELS,
+    ASSET_DEFAULT_CODES,
+    ASSET_DEFAULT_NAMES,
     MARKET_PERIOD_DEFAULT,
     MARKET_PERIODS,
     MODE_SINGLE,
@@ -68,7 +63,6 @@ from quant.ui.presets import (              # noqa: E402
     OVERLAY_BOLL,
     OVERLAY_DEFAULT,
     OVERLAYS,
-    REAL_CODE_PRESETS,
 )
 
 APP = str(Path(__file__).resolve().parent.parent / "quant" / "ui" / "app.py")
@@ -79,6 +73,13 @@ TIMEOUT = 180
 
 def _app() -> AppTest:
     return AppTest.from_file(APP, default_timeout=TIMEOUT)
+
+
+def _backtest_app() -> AppTest:
+    """从回测模式开始测参数控件，不依赖首次打开时的默认分区。"""
+    at = _app()
+    at.session_state[keys.NAV] = "回测"
+    return at
 
 
 def _plain_array(payload):
@@ -96,10 +97,7 @@ def _plain_array(payload):
 
 
 def _nav_button(at: AppTest, section: str):
-    """返回主区导航分段控件，并确认目标分区存在。"""
-    control = at.segmented_control(key=keys.NAV)
-    assert section in control.options
-    return control
+    return at.sidebar.button(key=keys.nav_key(section))
 
 
 def _run_button(at: AppTest):
@@ -185,7 +183,7 @@ class _FakeSource:
 
 
 @pytest.fixture(autouse=True)
-def offline(monkeypatch):
+def offline(monkeypatch, tmp_path):
     """把行情页的取数换成假的。
 
     ★ **autouse**：一个"点开行情"的用例没写这个参数就发得出网，而联网测试在
@@ -195,6 +193,7 @@ def offline(monkeypatch):
     ★ 注入点是 `runner.real_cache()`——它本来就是全仓库**唯一**构造数据源的
     函数（`build_source` 也走它），所以这里不需要为测试开任何后门。
     """
+    monkeypatch.setattr(archive, "ROOT", tmp_path / "research")
     source = _FakeSource()
     monkeypatch.setattr(runner, "real_cache", lambda: source)
     return source
@@ -206,80 +205,71 @@ class TestStartup:
         at = _app().run()
         assert not at.exception, [str(e) for e in at.exception]
 
-    def test_navigation_is_a_main_area_control(self):
+    def test_navigation_is_a_sidebar_control(self):
         at = _app().run()
-        nav = at.segmented_control(key=keys.NAV)
-        assert list(nav.options) == list(NAV_SECTIONS)
-        assert nav.value == NAV_DEFAULT
-        assert keys.NAV in _widget_keys(at.main)
-        assert not at.sidebar.button
+        assert [b.label for b in at.sidebar.button[:6]] == list(NAV_SECTIONS)
+        assert at.session_state[keys.NAV] == NAV_DEFAULT
+        for page in NAV_SECTIONS:
+            assert keys.nav_key(page) in _widget_keys(at.sidebar)
+            assert keys.nav_key(page) not in _widget_keys(at.main)
 
-    def test_quant_configuration_stays_in_the_main_area(self):
-        at = _app().run()
-        main_keys = _widget_keys(at.main)
-        for wanted in (keys.MODE, keys.STRATEGY, keys.REAL_CODES, keys.CASH,
-                       keys.RUN, keys.START, keys.END):
-            assert wanted in main_keys
-        assert keys.MODE not in _widget_keys(at.sidebar)
-
-        at.segmented_control(key=keys.NAV).set_value(NAV_SECTIONS[0]).run()
-        panel_keys = {keys.MODE, keys.STRATEGY, keys.REAL_CODES, keys.CASH,
-                      keys.RUN, keys.START, keys.END, keys.REAL_BENCHMARK,
-                      keys.COST, keys.FILL, keys.WARMUP}
-        assert not (_widget_keys(at.main) & panel_keys)
+    def test_quant_configuration_stays_on_backtest_page(self):
+        at = _backtest_app().run()
+        controls = {keys.STRATEGY, keys.asset_codes_key("ETF"), keys.CASH,
+                    keys.START, keys.END, keys.REAL_BENCHMARK, keys.COST, keys.FILL, keys.WARMUP}
+        assert controls <= _widget_keys(at.sidebar)
+        assert {keys.MODE, keys.RUN} <= _widget_keys(at.main)
+        _nav_button(at, "行情").click().run()
+        assert not (controls & _widget_keys(at.sidebar))
+        assert not ({keys.RUN, keys.MODE} & _widget_keys(at.main))
 
     def test_mode_selector_offers_only_backtest_modes(self):
-        at = _app().run()
+        at = _backtest_app().run()
         mode = at.segmented_control(key=keys.MODE)
         assert list(mode.options) == list(BACKTEST_MODES)
         assert mode.value == MODE_SINGLE
         assert keys.MODE_BAR in _widget_keys(at.main)
 
     def test_browse_controls_are_not_in_the_quant_panel(self):
-        at = _app().run()
+        at = _backtest_app().run()
         assert keys.BROWSE_CODE not in _widget_keys(at.main)
         assert keys.BROWSE_TARGET not in at.session_state
 
     def test_the_main_area_names_the_current_section(self):
         at = _app().run()
-        assert [title.value for title in at.main.title] == [NAV_DEFAULT]
+        assert any("<h1>交易总览</h1>" in h.proto.body for h in at.main.get("html"))
 
     def test_cost_and_fill_dropdowns_keep_their_full_help_text(self):
-        at = _app().run()
+        at = _backtest_app().run()
         assert at.selectbox(key=keys.COST).help == COST_PRESETS["realistic"]
         assert at.selectbox(key=keys.FILL).help == FILL_MODES["next_open"]
         at.session_state[keys.COST] = "zero"
         at.run()
         assert at.selectbox(key=keys.COST).help == COST_PRESETS["zero"]
 
-    def test_quant_and_market_views_use_segmented_controls(self):
-        at = _app().run()
+    def test_quant_and_overview_use_segmented_controls(self):
+        at = _backtest_app().run()
         assert at.segmented_control(key=keys.MODE)
-        assert not at.radio
-        at.segmented_control(key=keys.NAV).set_value(NAV_SECTIONS[0]).run()
-        assert at.segmented_control(key="market_view")
-        assert at.segmented_control(key="market_panel")
-        assert not at.radio
+        _nav_button(at, "总览").click().run()
+        assert at.segmented_control(key=keys.HORIZON)
+        assert at.segmented_control(key=keys.LEDGER)
 
     def test_navigation_switches_pages_and_persists(self):
         at = _app().run()
-        at.segmented_control(key=keys.NAV).set_value(NAV_SECTIONS[2]).run()
-        assert at.session_state[keys.NAV] == NAV_SECTIONS[2]
-        assert [title.value for title in at.main.title] == [NAV_SECTIONS[2]]
+        _nav_button(at, "策略").click().run()
+        assert at.session_state[keys.NAV] == "策略"
+        assert any("<h1>策略库</h1>" in h.proto.body for h in at.main.get("html"))
         at.run()
-        assert at.segmented_control(key=keys.NAV).value == NAV_SECTIONS[2]
+        assert at.session_state[keys.NAV] == "策略"
 
-    def test_tools_and_trade_sections_are_live(self):
-        for section in NAV_SECTIONS[1:3]:
-            at = _app().run()
-            at.segmented_control(key=keys.NAV).set_value(section).run()
-            assert not at.exception, [str(e) for e in at.exception]
-            assert [title.value for title in at.main.title] == [section]
-            assert not at.get("plotly_chart")
-        tools_app = _app().run()
-        tools_app.segmented_control(key=keys.NAV).set_value(NAV_SECTIONS[2]).run()
-        assert tools_app.button(key=keys.CACHE_CLEAR)
-        assert tools_app.button(key=keys.NAMES_REFRESH)
+    def test_data_controls_and_trade_section_are_live(self):
+        at = _backtest_app().run()
+        assert at.button(key=keys.CACHE_CLEAR)
+        assert at.button(key=keys.ASSET_LIST_REFRESH)
+        _nav_button(at, "交易").click().run()
+        assert not at.exception
+        assert at.segmented_control(key="paper_ledger")
+        assert not at.get("plotly_chart")
 
     def test_navigation_metadata_covers_each_section(self):
         assert set(widgets._NAV_STYLE) == set(NAV_SECTIONS)
@@ -304,7 +294,7 @@ class TestNoDeprecationNoise:
 
     def test_a_market_render_writes_no_deprecation_warning(self, capsys):
         at = _app().run()
-        _nav_button(at, "行情").set_value("行情").run()
+        _nav_button(at, "行情").click().run()
         assert not at.exception
 
         stderr = capsys.readouterr().err
@@ -322,7 +312,7 @@ class TestNoDeprecationNoise:
           而**跑不起来这条测试照样是绿的**（没有渲染就没有告警）。所以那个
           参数不是装饰，它同时保证下面那句 stderr 断言是**在渲染过之后**做的。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         _run_button(at).click().run()
         assert not at.exception
         assert at.metric, "回测压根没跑起来——那样这条测的就不是渲染噪声"
@@ -337,78 +327,95 @@ class TestNoDeprecationNoise:
         assert not noise, f"渲染时打出了废弃告警：{noise[:3]}"
 
 
+def _market_payload(at, key="figure"):
+    """核对浏览器实际收到的价量图数据与交互配置。"""
+    doc = at.get("iframe")[0].proto.srcdoc
+    marker = f'<script type="application/json" id="{key}">'
+    return json.loads(doc.split(marker, 1)[1].split("</script>", 1)[0])
+
+
 class TestTheMarketPage:
     """The market workspace focuses on one full-width chart at a time."""
 
+    @pytest.fixture(autouse=True)
+    def local_market(self, offline, tmp_path, monkeypatch):
+        # 只建临时的文件索引，K 线沿用固定样本。真实 CSV 读写在工作台测试覆盖。
+        monkeypatch.setattr(workspace_data, "DEFAULT_CACHE_ROOT", tmp_path)
+        monkeypatch.setattr(names, "_TABLE", names.NameTable())
+        for fqt, codes in [(1, ASSET_DEFAULT_CODES["个股"] + ASSET_DEFAULT_CODES["ETF"]),
+                           (0, ("sh000001", "000001"))]:
+            folder = tmp_path / f"d_fqt{fqt}"
+            folder.mkdir()
+            for code in codes:
+                (folder / f"{code}.csv").touch()
+        monkeypatch.setattr(workspace_data, "local_bars", lambda path: offline.get_bars(
+            path.stem, fqt=int(path.parent.name[-1])))
+
     def _open(self, at):
-        at.segmented_control(key=keys.NAV).set_value(NAV_SECTIONS[0]).run()
+        _nav_button(at, "行情").click().run()
+        assert not at.exception
         return at
 
-    def test_one_active_chart_and_four_market_groups(self, offline):
+    def test_one_active_chart_and_cached_market_groups(self, offline):
         at = self._open(_app().run())
-        groups = at.segmented_control(key="market_panel")
-        assert list(groups.options) == [panel.title for panel in MARKET_PANELS]
-        assert groups.value == MARKET_PANELS[0].title
-        assert len(at.get("plotly_chart")) == 1
-        assert not at.main.image
+        groups = at.selectbox(key="desk_market_kind")
+        assert list(groups.options) == ["个股", "ETF", "指数"]
+        assert groups.value == "个股"
+        assert len(at.get("iframe")) == 1
 
     def test_market_controls_are_segmented_and_scoped_to_the_active_group(self, offline):
         at = self._open(_app().run())
-        panel = MARKET_PANELS[0]
-        period = at.segmented_control(key=keys.period_key(panel.title))
+        period = at.segmented_control(key="desk_period")
         assert list(period.options) == [item.label for item in MARKET_PERIODS]
         assert period.value == MARKET_PERIOD_DEFAULT
-        assert at.selectbox(key=keys.market_key(panel.title)).value == panel.choices[0][0]
-        overlay = at.selectbox(key=keys.overlay_key(panel.title))
+        selector = at.selectbox(key="desk_market_个股")
+        assert selector.value == "000001"
+        assert list(selector.options) == ["平安银行", "贵州茅台"]
+        overlay = at.selectbox(key="desk_overlay")
         assert list(overlay.options) == list(OVERLAYS)
         assert overlay.value == OVERLAY_DEFAULT
-        assert keys.period_key(MARKET_PANELS[1].title) not in _widget_keys(at.main)
+        assert "desk_market_ETF" not in _widget_keys(at.main)
 
     def test_switching_market_group_updates_the_symbol_list(self, offline):
         at = self._open(_app().run())
-        panel = MARKET_PANELS[-1]
-        at.segmented_control(key="market_panel").set_value(panel.title).run()
-        assert len(at.get("plotly_chart")) == 1
-        selector = at.selectbox(key=keys.market_key(panel.title))
-        assert selector.value == panel.choices[0][0]
-        assert len(selector.options) == len(panel.choices)
-        assert offline.calls[-1] == (panel.choices[0][0], MARKET_FQTS[0])
+        at.selectbox(key="desk_market_kind").select("ETF").run()
+        assert len(at.get("iframe")) == 1
+        selector = at.selectbox(key="desk_market_ETF")
+        assert selector.value in ASSET_DEFAULT_CODES["ETF"]
+        assert set(selector.options) == {ASSET_DEFAULT_NAMES[c] for c in ASSET_DEFAULT_CODES["ETF"]}
+        assert offline.calls[-1] == (selector.value, 1)
 
     def test_group_choices_survive_switching_groups_and_pages(self, offline):
         at = self._open(_app().run())
-        panel = MARKET_PANELS[-1]
-        at.segmented_control(key=keys.MARKET_PANEL).set_value(panel.title).run()
-
-        code = panel.choices[1][0]
-        at.selectbox(key=keys.market_key(panel.title)).select(code).run()
+        at.selectbox(key="desk_market_kind").select("ETF").run()
+        code = "159655"
+        at.selectbox(key="desk_market_ETF").select(code).run()
         period = MARKET_PERIODS[1].label
-        at.segmented_control(key=keys.period_key(panel.title)).set_value(period).run()
-        at.selectbox(key=keys.overlay_key(panel.title)).set_value(OVERLAY_BOLL).run()
-
-        at.segmented_control(key=keys.MARKET_PANEL).set_value(MARKET_PANELS[0].title).run()
-        at.segmented_control(key=keys.MARKET_PANEL).set_value(panel.title).run()
-        assert at.selectbox(key=keys.market_key(panel.title)).value == code
-        assert at.segmented_control(key=keys.period_key(panel.title)).value == period
-        assert at.selectbox(key=keys.overlay_key(panel.title)).value == OVERLAY_BOLL
-
-        at.segmented_control(key=keys.NAV).set_value(NAV_SECTIONS[2]).run()
-        at.segmented_control(key=keys.NAV).set_value(NAV_SECTIONS[0]).run()
-        assert at.segmented_control(key=keys.MARKET_PANEL).value == panel.title
-        assert at.selectbox(key=keys.market_key(panel.title)).value == code
+        at.segmented_control(key="desk_period").set_value(period).run()
+        at.selectbox(key="desk_overlay").set_value(OVERLAY_BOLL).run()
+        at.selectbox(key="desk_market_kind").select("个股").run()
+        at.selectbox(key="desk_market_kind").select("ETF").run()
+        assert at.selectbox(key="desk_market_ETF").value == code
+        assert at.segmented_control(key="desk_period").value == period
+        assert at.selectbox(key="desk_overlay").value == OVERLAY_BOLL
+        _nav_button(at, "策略").click().run()
+        self._open(at)
+        assert at.selectbox(key="desk_market_kind").value == "ETF"
+        assert at.selectbox(key="desk_market_ETF").value == code
 
     def test_the_chart_is_a_candlestick_that_can_zoom_and_move(self, offline):
         at = self._open(_app().run())
-        spec = json.loads(at.get("plotly_chart")[0].proto.spec)
+        spec = _market_payload(at)
         candle = spec["data"][0]
         assert candle["type"] == "candlestick"
         assert candle["increasing"]["line"]["color"] == UP_COLOR
         assert candle["decreasing"]["line"]["color"] == DOWN_COLOR
         assert spec["layout"]["dragmode"] == "pan"
-        assert json.loads(at.get("plotly_chart")[0].proto.config)["scrollZoom"] is True
+        assert _market_payload(at, "config")["scrollZoom"] is True
 
     def test_chart_axes_and_legend_keep_the_focused_layout_readable(self, offline):
         at = self._open(_app().run())
-        spec = json.loads(at.get("plotly_chart")[0].proto.spec)
+        spec = _market_payload(at)
         layout = spec["layout"]
         assert layout["showlegend"] is False
         assert all(trace.get("showlegend") is False for trace in spec["data"])
@@ -420,7 +427,7 @@ class TestTheMarketPage:
 
     def test_the_volume_and_price_lines_share_the_candle_timeline(self, offline):
         at = self._open(_app().run())
-        spec = json.loads(at.get("plotly_chart")[0].proto.spec)
+        spec = _market_payload(at)
         traces = spec["data"]
         assert traces[1 + len(MA_WINDOWS)]["type"] == "bar"
         assert spec["layout"]["xaxis"]["rangeslider"]["visible"] is False
@@ -432,9 +439,8 @@ class TestTheMarketPage:
 
     def test_switching_overlay_replaces_moving_averages_with_bollinger(self, offline):
         at = self._open(_app().run())
-        panel = MARKET_PANELS[0]
-        at.selectbox(key=keys.overlay_key(panel.title)).set_value(OVERLAY_BOLL).run()
-        spec = json.loads(at.get("plotly_chart")[0].proto.spec)
+        at.selectbox(key="desk_overlay").set_value(OVERLAY_BOLL).run()
+        spec = _market_payload(at)
         names = [trace.get("name") for trace in spec["data"]]
         assert names[1:4] == ["BOLL-upper", "BOLL-mid", "BOLL-lower"]
         assert not any(str(name).startswith("MA") for name in names)
@@ -443,74 +449,74 @@ class TestTheMarketPage:
 
     def test_switching_period_resamples_the_chart(self, offline):
         at = self._open(_app().run())
-        panel = MARKET_PANELS[0]
-        daily = json.loads(at.get("plotly_chart")[0].proto.spec)["data"][0]
+        daily = _market_payload(at)["data"][0]
         daily_count = len(_plain_array(daily["close"]))
         weekly_label = MARKET_PERIODS[1].label
-        at.segmented_control(key=keys.period_key(panel.title)).set_value(weekly_label).run()
-        weekly = json.loads(at.get("plotly_chart")[0].proto.spec)["data"][0]
+        at.segmented_control(key="desk_period").set_value(weekly_label).run()
+        weekly = _market_payload(at)["data"][0]
         assert len(_plain_array(weekly["close"])) < daily_count
         assert len(_plain_array(weekly["close"])) == len(weekly["x"])
 
     def test_switching_symbol_updates_the_active_chart(self, offline):
         at = self._open(_app().run())
-        panel = MARKET_PANELS[0]
-        code = panel.choices[1][0]
-        at.selectbox(key=keys.market_key(panel.title)).select(code).run()
-        assert offline.calls[-1] == (code, MARKET_FQTS[0])
-        candle = json.loads(at.get("plotly_chart")[0].proto.spec)["data"][0]
+        code = "600519"
+        at.selectbox(key="desk_market_个股").select(code).run()
+        assert offline.calls[-1] == (code, 1)
+        candle = _market_payload(at)["data"][0]
         assert candle["name"].startswith(code)
 
     def test_a_failed_active_symbol_shows_an_error_without_crashing(self, offline):
-        offline.broken.add(MARKET_PANELS[0].choices[0][0])
+        offline.broken.add("000001")
         at = self._open(_app().run())
         assert not at.exception, [str(error) for error in at.exception]
-        assert not at.get("plotly_chart")
-        assert at.error and MARKET_PANELS[0].choices[0][0] in at.error[0].value
+        assert not at.get("iframe")
+        assert at.warning and "000001" in at.warning[0].value
+
+    def test_empty_bars_do_not_render_a_price_or_volume_chart(self, offline, monkeypatch):
+        monkeypatch.setattr(workspace_data, "local_bars", lambda path: pd.DataFrame())
+        at = self._open(_app().run())
+        assert not at.exception
+        assert not at.get("iframe")
+        assert any("没有可显示" in h.proto.body for h in at.get("html"))
 
     def test_the_ma_readout_uses_the_chart_colours_and_direction(self, offline):
         at = self._open(_app().run())
-        rows = [str(item.value) for item in at.get("markdown") if 'class="q-lines"' in str(item.value)]
-        assert len(rows) == 1
-        readout = market.ma_readout(offline.get_bars(MARKET_PANELS[0].choices[0][0]))
-        for point in readout:
-            assert f'color:{MA_COLORS[point.key]}"> {point.label}' not in rows[0]
-            assert (f'color:{MA_COLORS[point.key]}">{point.label} '
-                    f"{point.text}{point.arrow}") in rows[0]
+        traces = {t["name"]: t for t in _market_payload(at)["data"]}
+        frame = offline.get_bars("000001")
+        for point in market.ma_readout(frame):
+            trace = traces[point.label]
+            assert trace["line"]["color"] == MA_COLORS[point.key]
+            expected = frame.close.rolling(point.key).mean()
+            assert trace["y"][-2:] == pytest.approx(expected.iloc[-2:].tolist())
+            assert np.sign(trace["y"][-1] - trace["y"][-2]) == point.direction
 
     def test_market_data_caliber_is_available_in_the_page(self, offline):
         at = self._open(_app().run())
-        rendered = " ".join(str(item.value) for item in at.get("caption"))
-        assert "前复权" in rendered and "不复权" in rendered
+        assert offline.calls[-1] == ("000001", 1)
+        at.selectbox(key="desk_market_kind").select("指数").run()
+        assert offline.calls[-1] == ("sh000001", 0)
+        assert at.selectbox(key="desk_market_指数").options == ["上证指数"]
 
-    def test_trade_and_tool_sections_are_live(self, offline):
-        for section in NAV_SECTIONS[1:3]:
+    def test_trade_and_strategy_sections_are_live(self, offline):
+        for section in ("交易", "策略"):
             at = _app().run()
-            at.segmented_control(key=keys.NAV).set_value(section).run()
-            assert not at.exception, [str(error) for error in at.exception]
-            assert [title.value for title in at.main.title] == [section]
-            assert not at.get("plotly_chart")
+            _nav_button(at, section).click().run()
+            assert not at.exception
+            assert at.session_state[keys.NAV] == section
+            assert any("未连接" in c.value for c in at.caption)
+            assert not at.get("iframe")
 
-    def test_data_browse_opens_from_the_market_section(self, offline, monkeypatch):
-        get_bars = offline.get_bars
-        calendar = TradingCalendar()
-
-        def get_trading_bars(code, start=None, end=None, freq="d", fqt=1):
-            frame = get_bars(code, start=start, end=end, freq=freq, fqt=fqt)
-            return frame.loc[[calendar.is_session(day) for day in frame.index]]
-
-        monkeypatch.setattr(offline, "get_bars", get_trading_bars)
+    def test_no_local_files_shows_empty_market_without_fetching(self, offline, tmp_path, monkeypatch):
+        monkeypatch.setattr(workspace_data, "DEFAULT_CACHE_ROOT", tmp_path / "empty")
         at = self._open(_app().run())
-        browse_mode = at.segmented_control(key="market_view").options[1]
-        at.segmented_control(key="market_view").set_value(browse_mode).run()
-        assert not at.exception, [str(error) for error in at.exception]
-        assert at.segmented_control(key="market_view").value == browse_mode
-        assert not at.get("plotly_chart")
+        assert not at.get("iframe")
+        assert not offline.calls
+        assert "desk_market_kind" not in _widget_keys(at.main)
 
 
 def _two_cell_sweep() -> AppTest:
     """Create a small two-cell parameter scan for the load-path tests."""
-    at = _app().run()
+    at = _backtest_app().run()
     at.selectbox(key=keys.STRATEGY).select("momentum").run()
     at.segmented_control(key=keys.MODE).set_value(MODE_SWEEP).run()
     at.text_input(key=keys.sweep_values_key("days")).set_value("5, 10").run()
@@ -532,13 +538,13 @@ class TestRunning:
     """
 
     def test_pressing_run_produces_metrics_and_figures(self, offline_real):
-        at = _app().run()
+        at = _backtest_app().run()
         _run_button(at).click().run()
 
         assert not at.exception, [str(e) for e in at.exception]
         assert not at.error, [e.value for e in at.error]
         assert len(at.metric) >= 4, f"只渲染出 {len(at.metric)} 个指标卡"
-        assert at.session_state["q_outcome"].ok
+        assert at.session_state[keys.OUTCOME][0].ok
 
     def test_no_nan_reaches_a_metric_card(self, offline_real):
         """★ 指标卡上不能出现 `nan`。
@@ -546,7 +552,7 @@ class TestRunning:
         区间太短时 `sharpe` 是 NaN。直接 `f"{value}"` 的话卡片上会大大地
         写一个 **nan**，而它想说的是"算不出来"。`format_value` 把它变成「—」。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         _run_button(at).click().run()
 
         assert at.metric, "一张指标卡都没有——那样下面那句断言是空的"
@@ -559,13 +565,13 @@ class TestRunning:
         这条挡的是"控件画出来了、值也传下去了，但没接到 runner 上"
         ——那种情况下界面完全正常，只是不管怎么调都是同一个结果。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         _run_button(at).click().run()
-        first = at.session_state["q_outcome"].result.final_equity
+        first = at.session_state[keys.OUTCOME][0].result.final_equity
 
         at.selectbox(key=keys.STRATEGY).select("diversification").run()
         _run_button(at).click().run()
-        second = at.session_state["q_outcome"].result.final_equity
+        second = at.session_state[keys.OUTCOME][0].result.final_equity
 
         assert first != second, "换了策略，净值一模一样"
 
@@ -575,13 +581,13 @@ class TestRunning:
         这是最容易让用户误解的状态：改完参数看上面的旧数字，
         以为改动生效了（照着错数字调参），或者以为没生效（反复点运行）。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         _run_button(at).click().run()
-        assert not at.warning
+        assert at.metric and not any("配置已更改" in w.value for w in at.info)
 
         at.selectbox(key=keys.STRATEGY).select("diversification").run()
-        assert any("上一次运行" in w.value for w in at.warning), \
-            [w.value for w in at.warning]
+        assert any("配置已更改" in w.value for w in at.info)
+        assert "累计收益" not in [m.label for m in at.metric]
 
 
 class TestFailureRendering:
@@ -660,7 +666,7 @@ views.render_failure(outcome)
         at = self._render_failure(tmp_path, "__framework_bug__")
 
         assert not at.exception, [str(e) for e in at.exception]
-        assert any("不是你配错了" in e.value for e in at.error), \
+        assert any("程序内部错误" in e.value for e in at.error), \
             [e.value for e in at.error]
         # 用户错误不给调用栈，框架 bug 必须给。
         assert at.code, "框架 bug 应当展开调用栈供反馈"
@@ -685,7 +691,7 @@ class TestValidationGates:
         `validate_params` 那条校验仍在——它服务于绕过界面的调用方，
         由 `tests/test_ui_schema.py` 覆盖。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         at.selectbox(key="q_strategy").select("momentum").run()
 
         widget = at.number_input(key="q_momentum_days")
@@ -712,8 +718,8 @@ class TestValidationGates:
         assert errors and "至少 2" in errors[0]
 
     def test_empty_codes_disables_the_button(self):
-        at = _app().run()
-        at.text_input(key=keys.REAL_CODES).set_value("").run()
+        at = _backtest_app().run()
+        at.multiselect(key=keys.asset_codes_key("ETF")).set_value([]).run()
 
         assert _run_button(at).disabled
         assert any("标的" in w.value for w in at.warning)
@@ -721,11 +727,10 @@ class TestValidationGates:
 
     def test_oversized_diversification_weights_are_rejected_with_the_cash_hint(self):
         """DIV 的权重和 > 1 要拦下来，并说清楚"余额自动留现金"。"""
-        at = _app().run()
+        at = _backtest_app().run()
         at.selectbox(key="q_strategy").select("diversification").run()
 
-        # 三个标的的默认权重各 1/3，把第一个拉到 5.0 就超了。
-        first = REAL_CODE_PRESETS[0]
+        first = ASSET_DEFAULT_CODES["ETF"][0]
         widget = at.number_input(key=keys.weight_key("diversification", "weights", first))
         widget.set_value(5.0).run()
 
@@ -744,7 +749,7 @@ class TestValidationGates:
 
         这里断言：切过去之后按钮**没有**因为"超过 100%"而被禁用。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         at.selectbox(key="q_strategy").select("buy_and_hold").run()
         assert not _run_button(at).disabled
 
@@ -755,20 +760,12 @@ class TestValidationGates:
         assert not any("超过 100%" in w.value for w in at.warning)
 
     def test_a_benchmark_that_is_also_traded_is_refused_with_a_reason(self):
-        """★ 基准不能同时是策略交易的标的——引擎会抛 `ConfigError`。
-
-        侧栏**不**预先拦这一条：基准是个自由文本框，而"哪些是标的"由上面
-        那个代码框决定，两边同时改的时候预先拦会打架。所以这是**运行期**的
-        一堵墙——用户点下去，看到的必须是一句说得清的话，不是一个 traceback。
-        """
-        at = _app().run()
-        at.text_input(key=keys.REAL_BENCHMARK).set_value(REAL_CODE_PRESETS[0]).run()
-        _run_button(at).click().run()
-
-        assert not at.exception, [str(e) for e in at.exception]
-        body = " ".join(e.value for e in at.error) + " ".join(
-            m.value for m in at.markdown)
-        assert "基准" in body and "标的" in body, body[:300]
+        """标的与基准重合时在提交前阻止运行。"""
+        at = _backtest_app().run()
+        at.selectbox(key=keys.REAL_BENCHMARK).select(ASSET_DEFAULT_CODES["ETF"][0]).run()
+        assert not at.exception
+        assert _run_button(at).disabled
+        assert any("基准已在组合内" in w.value for w in at.warning)
 
 
 class TestSweepMode:
@@ -776,14 +773,10 @@ class TestSweepMode:
     def _sweep(self) -> AppTest:
         """开一个 `momentum` + 参数扫描模式的会话。
 
-        ★ **必须显式选策略。** 默认策略是 `buy_and_hold`（它是注册表里的
-        第一个），而它一个策略参数都没有——两轴只会落在三个全局开关上，
-        `days` 那类轴根本不存在。
-
-        选 `momentum` 是因为它的前两个轴是 `days`（文本框）与 `cycle`
+        显式选原版 `momentum`，保持用例独立于默认策略。它的前两个轴是 `days`（文本框）与 `cycle`
         （多选）：**控件类型不同**，这正是最容易出事的那种组合。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         at.selectbox(key="q_strategy").select("momentum").run()
         at.segmented_control(key="q_mode").set_value("参数扫描").run()
         return at
@@ -890,7 +883,7 @@ class TestSweepMode:
         `buy_and_hold` 的策略参数只有一个 N 维的 `weights`（不可扫），
         只扫策略参数的话这个策略在界面上是**空的**。它必须还剩全局轴。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         at.selectbox(key="q_strategy").select("buy_and_hold").run()
         at.segmented_control(key="q_mode").set_value("参数扫描").run()
 
@@ -901,8 +894,9 @@ class TestSweepMode:
         # 所以这里断言的是"每个可选轴都是全局开关"这个**性质**，
         # 而不是去匹配具体的中文标签——标签改了不该让这条测试红。
         options = at.selectbox(key="q_sweep_axis_y").options
-        assert len(options) == 2, options
-        assert all("全局开关" in label for label in options), options
+        assert len(options) == 5, options
+        assert sum(label.startswith("风控 · ") for label in options) == 3
+        assert sum(label.startswith("成交 · ") for label in options) == 2
         assert not any("权重" in label for label in options), options
         assert not _run_button(at).disabled, [w.value for w in at.warning]
 
@@ -917,6 +911,16 @@ class TestSweepMode:
 
         assert at.text_input(key="q_sweep_values_days").value == "7,3,3,11"
         assert not at.exception, [str(e) for e in at.exception]
+
+
+def _load_row(at, index):
+    at.session_state[keys.SWEEP_TABLE] = {"selection": {"rows": [index], "columns": []}}
+    at.run()
+    assert not at.exception
+    assert at.segmented_control(key=keys.MODE).value == MODE_SWEEP
+    next(b for b in at.button if b.label == "载入单次回测").click().run()
+    assert not at.exception
+    assert at.segmented_control(key=keys.MODE).value == MODE_SINGLE
 
 
 class TestSweepRunAndLoad:
@@ -961,7 +965,7 @@ class TestSweepRunAndLoad:
         captions = " ".join(c.value for c in at.caption)
         assert "样本内最优" not in captions, "警示被降级成了 caption"
 
-    def test_clicking_a_row_loads_that_cell_in_a_single_click(self, offline_real):
+    def test_confirming_a_row_loads_that_cell_in_a_single_click(self, offline_real):
         """★ 行选载入的端到端。这条测试覆盖的东西**没有别处覆盖**。
 
         四个要点，每一个都曾经是"不报错但功能坏掉"的候选：
@@ -976,8 +980,7 @@ class TestSweepRunAndLoad:
         assert at.segmented_control(key="q_mode").value == "参数扫描"
 
         # 第 1 行 = `days` 的第二个取值（10）那一格。
-        at.session_state["q_sweep_table"] = {"selection": {"rows": [1], "columns": []}}
-        at.run()
+        _load_row(at, 1)
 
         assert not at.exception, [str(e) for e in at.exception]
         assert at.segmented_control(key="q_mode").value == "单次回测", "载入后应当切回单次回测"
@@ -988,8 +991,7 @@ class TestSweepRunAndLoad:
         at = _two_cell_sweep()
         _run_button(at).click().run()
 
-        at.session_state["q_sweep_table"] = {"selection": {"rows": [0], "columns": []}}
-        at.run()
+        _load_row(at, 0)
 
         assert not at.exception, [str(e) for e in at.exception]
         assert at.number_input(key="q_momentum_days").value == 5
@@ -1009,8 +1011,7 @@ class TestSweepRunAndLoad:
         _run_button(at).click().run()
         cell = at.session_state["q_sweep_result"].cells[1]
 
-        at.session_state["q_sweep_table"] = {"selection": {"rows": [1], "columns": []}}
-        at.run()
+        _load_row(at, 1)
 
         assert not at.exception, [str(e) for e in at.exception]
         widgets = {
@@ -1030,7 +1031,7 @@ class TestSweepRunAndLoad:
         词汇不一致的故障在两边长得一样，所以两边都要真的读一次控件——
         "读代码看是一致的"正是 `daily` / 「每日」那次漏掉的地方。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         at.selectbox(key=keys.STRATEGY).select("momentum").run()
         at.segmented_control(key=keys.MODE).set_value("参数扫描").run()
         at.selectbox(key=keys.SWEEP_AXIS_Y).set_value("cost_preset").run()
@@ -1042,8 +1043,7 @@ class TestSweepRunAndLoad:
         assert not at.exception, [str(e) for e in at.exception]
         cell = at.session_state["q_sweep_result"].cells[1]
 
-        at.session_state["q_sweep_table"] = {"selection": {"rows": [1], "columns": []}}
-        at.run()
+        _load_row(at, 1)
 
         assert not at.exception, [str(e) for e in at.exception]
         # ★ **下拉**，不是 radio：成本那两项 2026-09-19 从 radio 改成了
@@ -1063,8 +1063,7 @@ class TestSweepRunAndLoad:
         """
         at = _two_cell_sweep()
         _run_button(at).click().run()
-        at.session_state["q_sweep_table"] = {"selection": {"rows": [0], "columns": []}}
-        at.run()
+        _load_row(at, 0)
 
         assert not at.exception, [str(e) for e in at.exception]
 
@@ -1078,12 +1077,11 @@ class TestSweepRunAndLoad:
         _run_button(at).click().run()
         cells = at.session_state["q_sweep_result"].cells
 
-        at.session_state["q_sweep_table"] = {"selection": {"rows": [1], "columns": []}}
-        at.run()
+        _load_row(at, 1)
         _run_button(at).click().run()
 
         # 载入那一格自己跑出来的完整结果，和扫描里那一格的标量指标必须一致。
-        scalar = at.session_state["q_outcome"].metrics
+        scalar = at.session_state[keys.OUTCOME][0].metrics
         assert scalar["total_return"] == pytest.approx(
             cells[1].outcome.metrics["total_return"], rel=1e-9
         )
@@ -1115,7 +1113,7 @@ def test_the_warning_is_emitted_before_the_numbers():
     source = inspect.getsource(views.render_sweep)
     warning_at = source.index("st.warning(")
     numbers_at = min(
-        source.index("_render_heatmap("), source.index("_render_sweep_table(")
+        source.index("a.metric("), source.index("charts.heatmap("), source.index("st.dataframe(")
     )
     assert warning_at < numbers_at, "「样本内最优」那句被挪到数字后面了"
 
@@ -1168,8 +1166,8 @@ class TestSweepModeNoNoise:
     的路径，然后检查 stderr。
     """
 
-    def test_the_sweep_path_writes_no_warning_to_stderr(self, capsys):
-        at = _app().run()
+    def test_the_sweep_path_writes_no_warning_to_stderr(self, offline_real, capsys):
+        at = _backtest_app().run()
         at.selectbox(key="q_strategy").select("momentum").run()
         at.segmented_control(key="q_mode").set_value("参数扫描").run()
         at.text_input(key=keys.sweep_values_key("days")).set_value("5, 10").run()
@@ -1190,8 +1188,7 @@ class TestSweepModeNoNoise:
         at = _two_cell_sweep()
         _run_button(at).click().run()
 
-        at.session_state["q_sweep_table"] = {"selection": {"rows": [1], "columns": []}}
-        at.run()
+        _load_row(at, 1)
         _run_button(at).click().run()
         assert not at.exception, [str(e) for e in at.exception]
 
@@ -1204,7 +1201,7 @@ class TestSweepModeNoNoise:
         载入的前提就是"参数控件的 key 在扫描模式下也存在"。如果它们在
         切模式时被销毁，用户扫完切回来会发现参数全变回默认值了。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         at.selectbox(key="q_strategy").select("momentum").run()
         at.number_input(key="q_momentum_days").set_value(7).run()
 
@@ -1216,18 +1213,14 @@ class TestSweepModeNoNoise:
 
 
 class TestTheQuoteSourcePath:
-    """侧栏「标的」那一块 + 一次真实口径的运行。**全程离线**：通道被换掉，
-    缓存落到 `tmp_path`（见 `conftest.make_offline_real`）。
+    """使用临时名称表，验证名称下拉、名单更新、行情缓存和基准口径。"""
 
-    ★ 这个类原来叫 `TestRealSourceMode`，测的是侧栏那个「数据源：合成/真实」
-    开关。**那个开关删掉了**——界面只剩真实行情一条路，所以"切过去会怎样"
-    不再是问题，剩下的是"这条路本身对不对"：代码框收不收中文简称、结束日
-    拨不拨到最近已收盘交易日、一次运行落不落盘、页面上说不说清楚数据口径。
-
-    ★ 这里测的**不是**取数（那是 `test_data_web_source.py`，联网、
-    `SOXA_LIVE=1` 才收集），而是**接线**。真实通道换成 `SyntheticSource`
-    之后，这条路径在离线环境下与联网时**走的是同一份代码**。
-    """
+    @pytest.fixture(autouse=True)
+    def name_table(self, tmp_path, monkeypatch):
+        table = names.NameTable(path=tmp_path / "names.csv")
+        monkeypatch.setattr(names, "_TABLE", table)
+        monkeypatch.setattr(names, "reload_table", lambda: table)
+        return table
 
     def test_the_end_date_is_pulled_to_the_last_closed_session(self, offline_real):
         """结束日的初值**自动**是最近已收盘交易日，不用天天手改。
@@ -1237,86 +1230,39 @@ class TestTheQuoteSourcePath:
         """
         from quant.data.calendar import latest_closed_session
 
-        at = _app().run()
+        at = _backtest_app().run()
         assert at.date_input(key=keys.END).value == latest_closed_session().date()
 
-    def test_a_name_in_the_code_box_becomes_its_code(self, offline_real, monkeypatch,
-                                                     tmp_path):
-        """★ 代码框里可以直接填名字，而框里最后留下的是**代码**。
-
-        取数只认代码，框里留着名字会让"写的"和"跑的"分家——而两边看着都挺
-        正常。所以翻译成功之后要把它**改写**成代码，并且把名字写在旁边，
-        让用户看见自己填的东西变成了什么。
-
-        表是注入的：名字 → 代码**先查表、查不到才联网**，这条用例验的是
-        "查表就够了"这一半。
-        """
-        from quant.data import names
-
-        monkeypatch.setattr(names, "_TABLE", names.NameTable(
-            [names.NameRow("600519", "贵州茅台"), names.NameRow("000001", "平安银行")],
-            path=tmp_path / "names.csv",
-        ))
-
-        at = _app().run()
-        at.text_input(key=keys.REAL_CODES).set_value("贵州茅台, 000001").run()
-
-        assert not at.exception, [str(e) for e in at.exception]
-        assert at.text_input(key=keys.REAL_CODES).value == "600519, 000001"
-        assert any("贵州茅台" in str(c.value) for c in at.caption), \
-            [str(c.value)[:40] for c in at.caption]
+    def test_stock_names_use_codes_only_as_internal_values(self, offline_real):
+        at = _backtest_app().run()
+        at.selectbox(key=keys.ASSET_CATEGORY).select("个股").run()
+        stocks = at.multiselect(key=keys.asset_codes_key("个股"))
+        assert set(stocks.options) == {"贵州茅台", "平安银行"}
+        assert stocks.value == list(ASSET_DEFAULT_CODES["个股"])
+        stocks.set_value(["600519"]).run()
+        assert at.multiselect(key=keys.asset_codes_key("个股")).value == ["600519"]
         assert not _run_button(at).disabled
 
-    def test_an_ambiguous_name_asks_which_one(self, offline_real, monkeypatch,
-                                              tmp_path):
-        """★ 重名的名字**绝不替他挑**：列出来让他点，点之前框里不动。
+    def test_ambiguous_names_have_distinct_options(self, name_table):
+        name_table.update([names.NameRow("510300", "沪深300ETF"),
+                           names.NameRow("510310", "沪深300ETF")])
+        at = _backtest_app().run()
+        selector = at.multiselect(key=keys.asset_codes_key("ETF"))
+        choices = [s for s in selector.options if s.startswith("沪深300ETF")]
+        assert len(set(choices)) == 2
+        assert all("5103" not in label for label in choices)
+        assert not set(selector.value) & {"510300", "510310"}
+        selector.set_value(["510310"]).run()
+        assert at.multiselect(key=keys.asset_codes_key("ETF")).value == ["510310"]
+        assert not _run_button(at).disabled
 
-        "沪深300ETF"实测对应四只（510300 / 510310 / 159919 / 510330），
-        静默挑一只的后果是屏幕上那串代码和他敲的名字对不上。这里断言的是
-        选中的那一只**替换**掉那个名字，而不是追加——否则跑的就成了两只。
-        """
-        from quant.data import names
-
-        monkeypatch.setattr(names, "_TABLE", names.NameTable(
-            [names.NameRow("510300", "沪深300ETF"),
-             names.NameRow("510310", "沪深300ETF")],
-            path=tmp_path / "names.csv",
-        ))
-
-        at = _app().run()
-        at.text_input(key=keys.REAL_CODES).set_value("沪深300ETF").run()
-
-        assert not at.exception, [str(e) for e in at.exception]
-        assert at.button(key=keys.name_hit_key("510300"))
-        assert at.button(key=keys.name_hit_key("510310"))
-        assert at.text_input(key=keys.REAL_CODES).value == "沪深300ETF", \
-            "点之前框里不该动"
-
-        at.button(key=keys.name_hit_key("510310")).click().run()
-
-        assert not at.exception, [str(e) for e in at.exception]
-        assert at.text_input(key=keys.REAL_CODES).value == "510310"
-
-    def test_a_name_that_resolves_to_nothing_is_refused(self, offline_real):
-        """★ 查不到的名字必须**当场**被拦下，而不是等几十秒网络往返。
-
-        `_preflight` 是最后一道防线，侧栏这一层给的是**更早、更近**的反馈：
-        按钮禁用 + 一行红字。两者都要在，因为 AppTest 里按钮禁用不代表
-        runner 会拒绝（用户可以直接改 `session_state`）。
-
-        ★ 这里的搜索通道是 `offline_real` 堵住的（`DataSourceUnavailable`），
-        所以这一条同时验了：表里没有、网又不通时，给的是一句话而不是
-        traceback。
-        """
-        at = _app().run()
-        at.text_input(key=keys.REAL_CODES).set_value("沪深300ETF").run()
-
-        assert not at.exception, [str(e) for e in at.exception]
-        # 侧栏的校验信息走 `st.warning`（`_render_errors`），不是 `st.error`
-        # ——后者留给"跑挂了"那种更硬的失败。
-        assert any("6 位" in w.value for w in at.warning), \
-            [w.value[:60] for w in at.warning]
-        assert _run_button(at).disabled
+    def test_unknown_instruments_cannot_be_entered(self, name_table):
+        name_table.update([names.NameRow("missing", "无效标的")])
+        at = _backtest_app().run()
+        selector = at.multiselect(key=keys.asset_codes_key("ETF"))
+        assert "无效标的" not in selector.options
+        assert not selector.proto.accept_new_options
+        assert not at.exception
 
     def test_a_run_produces_metrics_and_writes_the_cache(self, offline_real):
         """★ 点一次运行：跑得通，而且**真的落盘**了。
@@ -1327,12 +1273,12 @@ class TestTheQuoteSourcePath:
 
         通道是内存里的合成源，所以这一段与联网时走的是同一条代码路径。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         _run_button(at).click().run()
 
         assert not at.exception, [str(e) for e in at.exception]
         assert not at.error, [e.value for e in at.error]
-        outcome = at.session_state["q_outcome"]
+        outcome = at.session_state[keys.OUTCOME][0]
         assert outcome.ok, outcome.failure
         assert len(at.metric) >= 4
 
@@ -1350,24 +1296,25 @@ class TestTheQuoteSourcePath:
         行情的一份采样钉进测试，行情一变就得来改。这里要钉的是**口径**
         （减的是同名指标、格式是几位小数），不是那个数本身。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         _run_button(at).click().run()
 
-        outcome = at.session_state[keys.OUTCOME]
+        outcome = at.session_state[keys.OUTCOME][0]
         result = outcome.result
-        bm = _summary.benchmark_metrics(result)
+        bm = _summary.benchmark_metrics(result, rf=outcome.spec.rf)
         assert bm, "默认配置是带基准的——空字典说明这条用例什么也没验到"
 
         cards = {m.label: m for m in at.metric}
         assert "累计收益" in cards and "夏普比率" in cards
 
-        total = outcome.metrics["total_return"]
-        assert cards["累计收益"].delta == f"{total - bm['total_return']:+.1%} vs 基准"
-        assert cards["夏普比率"].delta.endswith("vs 基准")
-
-        # 没有对应基准项的两张卡：**整行不显示**，而不是显示 0 或 nan。
-        assert not cards["最大回撤"].delta
-        assert not cards["成交笔数"].delta
+        for label, key in [("累计收益", "total_return"), ("年化收益", "annual_return"),
+                           ("最大回撤", "max_drawdown"), ("夏普比率", "sharpe")]:
+            if pd.isna(bm.get(key)):
+                assert not cards[label].delta
+                continue
+            diff = outcome.metrics[key] - bm[key]
+            expected = f"{diff:+.2f}" if key == "sharpe" else f"{100 * diff:+.2f} 个百分点"
+            assert cards[label].delta == expected
 
     def test_the_run_says_where_the_data_came_from(self, offline_real):
         """★ 取数口径必须写在屏幕上。
@@ -1375,89 +1322,52 @@ class TestTheQuoteSourcePath:
         用户没法从一张净值曲线看出这是不是前复权价——而口径错了，
         除权日的跳空会被策略当成真实跌幅，图上完全看不出来。
         """
-        at = _app().run()
+        at = _backtest_app().run()
         _run_button(at).click().run()
 
         text = " ".join(str(m.value) for m in at.markdown) + " ".join(
             str(c.value) for c in at.caption)
 
-    def test_searching_by_name_lists_candidates_and_fills_the_code_box(
-            self, offline_real, monkeypatch):
-        """★ 中文名 → 代码这条线：**列出候选让用户点**，绝不自动取第一个。
+        assert "前复权" in text
 
-        「沪深300ETF」在沪市和深市各有一只（510300 / 159919）。静默替他挑一只
-        的后果是：屏幕上那串代码和他敲的名字对不上，而数字看着完全正常——
-        正是这个项目一路在防的那种失败。所以这里断言两件事：候选**都在**，
-        而且点之前代码框**没有**变。
+    def test_refresh_lists_new_candidates_without_selecting_them(self, offline_real, monkeypatch):
+        def symbols(market):
+            assert market == "ETF"
+            return pd.DataFrame([dict(code="159919", name="沪深300ETF嘉实", market="sz")])
 
-        搜索通道被换掉了，所以这一段离线也在跑。
-        """
-        from quant.data.sources.web_source import SearchHit
-        from quant.ui import widgets
-
-        monkeypatch.setattr(widgets, "search_instruments", lambda q, **kw: [
-            SearchHit(code="510300", name="沪深300ETF华泰柏瑞", kind="ETF", market="sh"),
-            SearchHit(code="159919", name="沪深300ETF嘉实", kind="ETF", market="sz"),
-        ])
-
-        at = _app().run()
-        before = at.text_input(key=keys.REAL_CODES).value
-        at.text_input(key=keys.REAL_SEARCH).set_value("沪深300ETF").run()
-        at.button(key=keys.REAL_SEARCH_RUN).click().run()
-
-        assert not at.exception, [str(e) for e in at.exception]
-        assert at.button(key=keys.real_search_hit_key("510300"))
-        assert at.button(key=keys.real_search_hit_key("159919"))
-        assert at.text_input(key=keys.REAL_CODES).value == before,             "光搜索不该动代码框——要等用户点某一个候选"
-
-        at.button(key=keys.real_search_hit_key("159919")).click().run()
-
-        assert not at.exception, [str(e) for e in at.exception]
-        value = at.text_input(key=keys.REAL_CODES).value
-        assert "159919" in value, value
-        assert "600519" in value, f"是**追加**，不是替换：{value}"
+        monkeypatch.setattr(offline_real, "list_symbols", symbols)
+        at = _backtest_app().run()
+        before = at.multiselect(key=keys.asset_codes_key("ETF")).value
+        at.button(key=keys.ASSET_LIST_REFRESH).click().run()
+        assert not at.exception
+        selector = at.multiselect(key=keys.asset_codes_key("ETF"))
+        assert "沪深300ETF嘉实" in selector.options
+        assert selector.value == before
+        selector.set_value([*before, "159919"]).run()
+        assert at.multiselect(key=keys.asset_codes_key("ETF")).value == [*before, "159919"]
         assert not _run_button(at).disabled
 
     def test_an_already_listed_code_is_not_added_twice(self, offline_real, monkeypatch):
-        """★ 重复追加会让 `_preflight` 报「标的不能重复」——而用户什么都没做错，
-        他只是点了自己刚才已经填过的那一只。"""
-        from quant.data.sources.web_source import SearchHit
-        from quant.ui import widgets
-
-        monkeypatch.setattr(widgets, "search_instruments", lambda q, **kw: [
-            SearchHit(code="510300", name="沪深300ETF华泰柏瑞", kind="ETF", market="sh"),
-        ])
-
-        at = _app().run()
-        at.text_input(key=keys.REAL_SEARCH).set_value("hs300").run()
-        at.button(key=keys.REAL_SEARCH_RUN).click().run()
-        before = at.text_input(key=keys.REAL_CODES).value
-        at.button(key=keys.real_search_hit_key("510300")).click().run()
-
-        assert not at.exception, [str(e) for e in at.exception]
-        assert at.text_input(key=keys.REAL_CODES).value == before
-        assert any("已经在" in str(c.value) for c in at.caption),             [str(c.value)[:40] for c in at.caption]
-
-    def test_a_dead_search_channel_does_not_break_the_page(self, offline_real, monkeypatch):
-        """★ 搜不动只是一句话，不是崩溃：代码框里已经填好的东西照常能跑。
-
-        把"通道不通"和"没搜到"混成同一句话，或者让它炸成 traceback，都会让
-        用户以为是自己填错了——而其实只是网络抖了一下。
-        """
-        from quant.exceptions import DataSourceUnavailable
-        from quant.ui import widgets
-
-        def dead(q, **kw):
-            raise DataSourceUnavailable("连不上")
-
-        monkeypatch.setattr(widgets, "search_instruments", dead)
-
-        at = _app().run()
-        at.text_input(key=keys.REAL_SEARCH).set_value("贵州茅台").run()
-        at.button(key=keys.REAL_SEARCH_RUN).click().run()
-
-        assert not at.exception, [str(e) for e in at.exception]
-        assert any("搜索失败" in str(c.value) for c in at.caption),             [str(c.value)[:40] for c in at.caption]
+        monkeypatch.setattr(offline_real, "list_symbols", lambda market: pd.DataFrame(
+            [dict(code="159655", name="标普500ETF华夏", market="sz")] * 2))
+        at = _backtest_app().run()
+        at.button(key=keys.ASSET_LIST_REFRESH).click().run()
+        assert not at.exception
+        selector = at.multiselect(key=keys.asset_codes_key("ETF"))
+        assert selector.options.count("标普500ETF华夏") == 1
+        assert selector.value.count("159655") == 1
         assert not _run_button(at).disabled
 
+    def test_a_dead_refresh_channel_does_not_break_the_page(self, offline_real, monkeypatch):
+        from quant.exceptions import DataSourceUnavailable
 
+        def dead(market):
+            raise DataSourceUnavailable("连不上")
+
+        monkeypatch.setattr(offline_real, "list_symbols", dead)
+        at = _backtest_app().run()
+        at.button(key=keys.ASSET_LIST_REFRESH).click().run()
+        assert not at.exception
+        assert at.multiselect(key=keys.asset_codes_key("ETF")).value == list(ASSET_DEFAULT_CODES["ETF"])
+        assert any("刷新失败" in str(c.value) for c in at.caption)
+        assert not _run_button(at).disabled

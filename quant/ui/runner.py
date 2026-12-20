@@ -1,47 +1,22 @@
-"""界面配置 → 引擎调用 → 结果。**这个模块不 import streamlit。**
-
-这是整个 UI 层里唯一有真实逻辑的地方，也是唯一值得单测的地方。Streamlit
-应用本身极难测试，但把"界面配置翻译成引擎调用"抽出来之后，它就是一组
-普通函数，可以在 pytest 里跑几百次。`tests/test_ui_runner.py` 里那十几条
-最有牙的断言全部落在这里，**不依赖 streamlit**——所以即使哪天 UI 依赖装不上，
-核心保证仍然成立。
-
-## 三件容易做错的事
-
-1. **基准必须真的取得到。** 真实源是**按需取数**的——引擎问哪只就取哪只，
-   基准也不例外。所以基准代码写错时没有一个"忘了 append"的硬错误可抓：
-   `DataPortal` 会吞掉 `NoDataError`、`_attach_benchmark` 打一行看不见的
-   日志，然后返回一个**不带基准**的结果——界面上一字不报，阿尔法与贝塔
-   静默变成 NaN。`_post_run_notices` 是这条路上的最后一道防线。
-
-2. **数据源只此一处。** `build_source` 是全仓库唯一构造回测数据源的地方，
-   界面、参数扫描、数据浏览都走它——所以"浏览页画的"和"回测用的"不可能
-   是两份行情。
-
-3. **错误要分阶段。** `ConfigError` / `ValueError` 来自四个不同的地方，
-   用户需要的是"哪一步错了、该怎么改"，而不是一段 traceback。
-
-## 合成数据不在这个模块里
-
-界面只跑真实行情。`quant/data/synthetic.py` 仍然存在，但它是**测试与
-docstring 例子的离线底座**——这个模块（以及整个 `quant/ui/`）不再 import 它。
-断掉这条依赖是刻意的：合成源要提前声明全部标的、要补 `SOURCE_PAD`，
-那些规则一旦渗进 UI 就会让"浏览页画的是不是回测那份行情"变成一个
-需要人盯的问题。
-"""
+"""研究配置与执行。单次回测、参数网格和滚动验证共享行情准备与错误处理。"""
 
 from __future__ import annotations
 
 import json
+import math
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping
 
 from ..analytics.summary import Check, sanity_checks, with_metrics
 from ..backtest.engine import BacktestEngine
 from ..backtest.recorder import BacktestResult
+from ..backtest.risk import RiskLimits
+from ..backtest.validation import Validation, WalkForward, walk_forward
 from ..data.base import DataSource
-from ..data.cache import DiskBarCache
+from ..data.cache import DEFAULT_CACHE_ROOT, DiskBarCache
+from ..data.snapshot import Sample, prepare_sample
+from ..data.sources.csv_source import CsvSource
 from ..data.calendar import latest_closed_session
 from ..data.sources import FallbackSource, HttpQuoteSource, QstockSource
 from ..data.sources.web_source import is_quote_code
@@ -60,6 +35,8 @@ from .presets import (
     DEFAULT_END,
     DEFAULT_START,
     FILL_MODES,
+    MOMENTUM_PROFILES,
+    VALIDATION_STRATEGIES,
     cost_model_for,
 )
 
@@ -70,6 +47,7 @@ __all__ = [
     "RunSpec",
     "build_source",
     "real_cache",
+    "prepare",
     "run",
     "spec_cache_key",
 ]
@@ -113,12 +91,22 @@ class RunSpec:
     #: 参数，删掉中间的字段会把 `rf` 之后的位置实参**静默换位**。）
     seed: int = 42
     rf: float = 0.02
+    risk: RiskLimits = field(default_factory=RiskLimits)
+    common_start: bool = False
+    offline: bool = False
 
     def __post_init__(self) -> None:
         # list 与 tuple 在 dataclass 的 __eq__ 里不相等。不归一化的话
         # `RunSpec(codes=["A"]) != RunSpec(codes=("A",))`，而
         # `from_payload` 造出来的是 tuple——往返测试会假失败。
         object.__setattr__(self, "codes", tuple(self.codes))
+        if self.strategy in MOMENTUM_PROFILES:
+            profile = MOMENTUM_PROFILES[self.strategy]
+            profile.check_params(self.params)
+            object.__setattr__(self, "params", {**profile.risk_params(), **self.params})
+        # 旧的动态仓位记录在弱市完全空仓，补齐默认值后可直接恢复原图。
+        if self.strategy == "managed_momentum" and "weak_cap_pct" not in self.params:
+            object.__setattr__(self, "params", {**self.params, "weak_cap_pct": 0})
 
         forbidden = {"name", "codes"} & set(self.params)
         if forbidden:
@@ -151,6 +139,9 @@ class RunSpec:
             "warmup": self.warmup,
             "seed": self.seed,
             "rf": self.rf,
+            "risk": asdict(self.risk),
+            "common_start": self.common_start,
+            "offline": self.offline,
         }
 
     @classmethod
@@ -163,6 +154,7 @@ class RunSpec:
                 "请重新运行一次回测"
             )
         data["codes"] = tuple(data.get("codes", ()))
+        data["risk"] = RiskLimits(**data.get("risk", {}))
         return cls(**data)
 
 
@@ -226,6 +218,9 @@ class RunOutcome:
     failure: RunFailure | None = None
     #: 需要告诉用户、但不算错误的事情（例如"基准是现场生成的"）。
     notices: tuple[str, ...] = ()
+    plan: WalkForward | None = None
+    validation: Validation | None = None
+    sample: Sample | None = field(default=None, compare=False, repr=False)
 
     @property
     def ok(self) -> bool:
@@ -237,7 +232,21 @@ class RunOutcome:
 
 # --------------------------------------------------------------------- 主流程
 
-def run(spec: RunSpec) -> RunOutcome:
+def prepare(spec: RunSpec, *, extra_bars: int = 0) -> Sample:
+    _preflight(spec)
+    source, notes = build_source(spec)
+    sample = prepare_sample(
+        source, spec.codes, spec.benchmark, spec.start, spec.end,
+        warmup=max(spec.warmup, extra_bars), common_start=spec.common_start,
+    )
+    channel = channel_note(source)
+    if channel:
+        notes.append(channel)
+    return Sample(sample.source, sample.sessions, (*sample.notes, *notes))
+
+
+def run(spec: RunSpec, *, sample: Sample | None = None,
+        plan: WalkForward | None = None, progress=None) -> RunOutcome:
     """跑一次回测。**不抛异常**——所有可预期的失败都变成 `RunOutcome.failure`。
 
     用"阶段游标"而不是嵌套 try：唯一的 `try` 里面推进 `stage` 变量，
@@ -246,48 +255,53 @@ def run(spec: RunSpec) -> RunOutcome:
     stage = "校验配置"
     try:
         _preflight(spec)
-
-        stage = "构造数据源"
-        source, notices = build_source(spec)
+        if plan and (spec.strategy not in VALIDATION_STRATEGIES or spec.fill != "next_open"):
+            raise ConfigError("滚动验证只支持动量策略和次日开盘成交。")
 
         stage = "构造策略"
         strategy = build(spec.to_build_spec())
 
-        stage = "构造引擎"
-        engine = BacktestEngine(
-            source, strategy,
-            initial_cash=spec.initial_cash,
-            cost=cost_model_for(spec.cost_preset),
-            benchmark=spec.benchmark,
-            risk_free_rate=spec.rf,
-            fill=spec.fill,
-            warmup=spec.warmup,
-        )
-
         stage = "运行回测"
-        result = engine.run(start=spec.start, end=spec.end)
+        sample = sample or prepare(spec)
+        notices = list(sample.notes)
+        execution = dict(initial_cash=spec.initial_cash, cost=cost_model_for(spec.cost_preset),
+                         benchmark=spec.benchmark, risk=spec.risk)
+        validation = None
+        if plan:
+            managed = spec.strategy != "momentum"
+            validation = walk_forward(
+                sample, spec.codes, plan, cycle=strategy.params["cycle"],
+                hold_cash_when_negative=spec.params.get("hold_cash_when_negative", True),
+                target_vol_pct=strategy.params["target_vol_pct"] if managed else None,
+                weak_cap_pct=strategy.params.get("weak_cap_pct", 0),
+                market_filter=strategy.params.get("market_filter", True), warmup=spec.warmup,
+                rf=spec.rf, progress=progress, **execution,
+            )
+            result = validation.result
+        else:
+            stage = "构造引擎"
+            engine = BacktestEngine(sample.source, strategy, risk_free_rate=spec.rf,
+                                    fill=spec.fill, warmup=spec.warmup, **execution)
+            stage = "运行回测"
+            result = engine.run(start=sample.sessions[0], end=sample.sessions[-1])
         # ★ 必须在挂完基准之后算指标——`engine.run` 内部已经把基准挂上了，
         #   反过来的话相对指标会全缺。
         result = with_metrics(result, rf=spec.rf)
 
         notices.extend(_post_run_notices(spec, result))
-        # ★ 通道那一句必须在**跑完之后**追加：取数之前没人知道 qstock 那条
-        #   通不通、缓存命不命中。见 `channel_note`。
-        note = channel_note(source)
-        if note:
-            notices.append(note)
         return RunOutcome(
             spec=spec, result=result, metrics=dict(result.metrics),
             checks=tuple(sanity_checks(result)), notices=tuple(notices),
+            plan=plan, validation=validation, sample=sample,
         )
 
-    except (QuantError, ValueError, TypeError) as exc:
-        return RunOutcome(spec=spec, failure=_explain(stage, exc))
+    except (QuantError, ValueError, TypeError, OSError) as exc:
+        return RunOutcome(spec=spec, plan=plan, failure=_explain(stage, exc))
 
     except AssertionError as exc:
         # 引擎里有若干内部断言（例如"预留金必须全部释放"）。走到这里说明
         # 是框架自身的 bug，不是用户配置错了——所以要把调用栈完整留下来。
-        return RunOutcome(spec=spec, failure=RunFailure(
+        return RunOutcome(spec=spec, plan=plan, failure=RunFailure(
             stage=stage,
             title="回测内部校验未通过（框架 bug，不是你的配置问题）",
             detail=str(exc) or type(exc).__name__,
@@ -340,7 +354,9 @@ def _preflight(spec: RunSpec) -> None:
             "它会混进净值里，让对比失去意义。请换一个基准，或把它从标的里去掉。"
         )
 
-    if spec.initial_cash <= 0:
+    if not math.isfinite(spec.rf):
+        raise ConfigError("无风险利率必须是有限数。")
+    if not math.isfinite(spec.initial_cash) or spec.initial_cash <= 0:
         raise ConfigError(f"初始资金必须为正（当前 {spec.initial_cash:,.2f}）。")
     if spec.warmup < 0:
         raise ConfigError(f"预热天数不能为负（当前 {spec.warmup}）。")
@@ -372,12 +388,7 @@ def _check_codes(spec: RunSpec) -> None:
     """
     bad = [c for c in spec.codes if not is_quote_code(c)]
     if bad:
-        raise ConfigError(
-            f"行情通道只认 6 位数字代码，这几个不行：{bad}。"
-            "侧栏的代码框里**可以直接填名字**（中文名 / 拼音都行），名字会当场"
-            "换成代码；换不掉的再用「按名字搜索」（'沪深300ETF' / 'hs300'）。"
-            "指数要带前缀（如 'sh000300'）。"
-        )
+        raise ConfigError(f"标的 {bad[0]!r} 无法匹配行情通道，请更新当前类别的名单后重新选择。")
 
     if spec.benchmark and not is_quote_code(spec.benchmark):
         raise ConfigError(
@@ -399,6 +410,10 @@ def build_source(spec: RunSpec) -> tuple[DataSource, list[str]]:
     的不复权通道（新浪 `supports()` 只认 `fqt==0`），所以不存在"两次运行口径
     不同"的隐患。
     """
+    if spec.offline:
+        return CsvSource(DEFAULT_CACHE_ROOT / "d_fqt1"), [
+            "使用本地前复权日线快照，实际覆盖以运行凭证为准。"
+        ]
     target = latest_closed_session()
     src = real_cache()
     return src, [
@@ -474,11 +489,9 @@ def _post_run_notices(spec: RunSpec, result: BacktestResult) -> list[str]:
         # ★ 这条是"基准静默消失"的最后一道防线。正常情况下不该出现；
         #   一旦出现，宁可说出来也不要让阿尔法贝塔悄悄变成 NaN。
         notices.append(
-            f"基准 {spec.benchmark!r} 在整个回测区间内没有任何数据，"
+            "基准在整个回测区间内没有任何数据，"
             "因此没有参与绩效对比。"
         )
-        return notices
-
     if result.benchmark is not None and len(result.benchmark):
         first = result.benchmark.first_valid_index()
         if first is not None and first != result.benchmark.index[0]:
@@ -487,10 +500,22 @@ def _post_run_notices(spec: RunSpec, result: BacktestResult) -> list[str]:
                 "此前的区间不参与阿尔法/贝塔对比。"
             )
 
-    skipped = [c for c in spec.codes if c not in result.weights.columns]
-    if skipped:
-        notices.append(f"这些标的在回测区间内没有行情，未参与：{skipped}")
+        last = result.benchmark.last_valid_index()
+        if last is not None and last < result.end:
+            notices.append(f"基准行情在 {last:{_DATE_FORMAT}} 结束，此后不计入相对绩效。")
 
+    coverage = result.manifest.data_coverage if result.manifest else ()
+    skipped = [row["code"] for row in coverage
+               if row["code"] in spec.codes and not row["test_period_bars"]]
+    if skipped:
+        notices.append(f"有 {len(skipped)} 只标的在回测期内完全缺少报价，请核对行情覆盖。")
+    incomplete = [row for row in coverage if row["code"] in spec.codes
+                  and 0 < row["test_period_bars"] < len(result)]
+    if incomplete:
+        notices.append(f"有 {len(incomplete)} 只标的存在行情缺口，缺报价时沿用持仓上次估值，无法撮合。")
+
+    if not result.n_fills:
+        notices.append("本次没有成交，请核对策略信号、行情覆盖与可用资金。")
     return notices
 
 
@@ -516,13 +541,11 @@ def _explain(stage: str, exc: BaseException) -> RunFailure:
         hint = "日期无法解析，请用日期选择器重新选。"
     elif isinstance(exc, NoDataError):
         hint = (
-            "某个标的在回测区间内没有任何行情——可能是这段时间还没上市、"
-            "已经退市，或者代码填错了。把区间挪一挪，或者去掉这只标的。"
+            "请核对标的上市日期和本地行情覆盖。可以调整区间，或在行情来源中切换到联网取数。"
         )
     elif isinstance(exc, DataError):
         hint = (
-            "取数失败。检查一下网络（行情走腾讯/新浪的公开通道），"
-            "或者把回测区间改成最近几年——太老的区间不一定有数据。"
+            "请检查行情质量和网络连接。如果已有历史 CSV，可在行情来源中打开“仅使用本地快照”。"
         )
     elif "的参数不对" in detail:
         # `registry.build()` 把构造函数的 TypeError 包成了 ConfigError。

@@ -2,7 +2,7 @@
 
 分工是单向的：
 
-    Strategy ──Order──▶ Sizer ──股数──▶ Broker ──Fill──▶ Portfolio
+    Strategy → RiskManager → Sizer → Broker → Portfolio
 
 `Sizer` 只做算术（权重 → 股数、整手、资金缩放），`Broker` 只管规则
 （涨跌停、停牌、T+1、成本、资金校验）。把两者混在一起的话，
@@ -19,11 +19,14 @@ from .broker import Broker, TradingRules
 from .manifest import BacktestSpec, RunManifest
 from .order import ExecutionReport, Fill, Order, OrderKind, Rejection, Side
 from .recorder import BacktestResult, Recorder
+from .risk import RiskLimits
 from .sizer import resolve_orders, shares_for_weight
 
 _LAZY_EXPORTS = {
     "BacktestEngine": "quant.backtest.engine",
     "FillMode": "quant.backtest.engine",
+    "WalkForward": "quant.backtest.validation",
+    "walk_forward": "quant.backtest.validation",
 }
 
 
@@ -50,6 +53,7 @@ __all__ = [
     "Rejection",
     "ExecutionReport",
     "TradingRules",
+    "RiskLimits",
     "Broker",
     "resolve_orders",
     "shares_for_weight",

@@ -110,7 +110,9 @@ from quant.data.synthetic import SyntheticSource
 _CODES = ("600519", "000001", "510500")
 _inner = SyntheticSource(list(_CODES), "2020-06-01", "2026-12-31")
 
-class _Channel:
+from quant.data.base import DataSource
+
+class _Channel(DataSource):
     name = "fake-quote"
     def __init__(self, *args, **kwargs):
         pass
@@ -424,7 +426,7 @@ class TestBenchmark:
             "600519": [
                 {"date": "2024-01-02", "open": 10.0, "high": 10.0,
                  "low": 10.0, "close": 10.0, "volume": 1000},
-                {"date": "2024-01-03", "open": 10.0, "high": 10.0,
+                {"date": "2024-01-03", "open": 10.0, "high": 10.1,
                  "low": 10.0, "close": 10.1, "volume": 1000},
             ],
         })

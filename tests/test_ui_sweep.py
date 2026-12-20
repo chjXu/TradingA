@@ -728,7 +728,7 @@ class TestValuesForLoad:
 
         expected = (
             {keys.param_key(name, p.key) for p in PARAM_SPECS.get(name, [])}
-            | {keys.COST, keys.FILL, keys.MODE}
+            | {keys.COST, keys.FILL, keys.MODE, keys.MAX_WEIGHT, keys.MAX_EXPOSURE, keys.STOP}
         )
         assert set(loaded) <= expected, f"多出了侧栏没有的键：{set(loaded) - expected}"
         # 反过来：每个标量参数都必须有对应的键，否则永远载不进来。

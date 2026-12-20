@@ -38,6 +38,8 @@ __all__ = [
     # 控件键 · 真实行情
     "REAL_CODES", "REAL_BENCHMARK", "CACHE_CLEAR",
     "ASSET_CATEGORY", "ASSET_LIST_REFRESH", "asset_codes_key",
+    "OFFLINE", "COMMON_START", "MAX_WEIGHT", "MAX_EXPOSURE", "STOP", "RF",
+    "TRAIN", "TEST", "CANDIDATES", "OBJECTIVE", "VALIDATION_CYCLE", "VALIDATION_CASH",
     "REAL_SEARCH", "REAL_SEARCH_RUN", "real_search_hit_key",
     "NAMES_REFRESH", "NAME_HIT", "name_hit_key",
     # 控件键 · 数据浏览
@@ -49,7 +51,9 @@ __all__ = [
     "SWEEP_AXIS_Y", "SWEEP_AXIS_X", "SWEEP_VALUES", "SWEEP_TABLE",
     "SWEEP_METRIC",
     # 状态键（非控件）
+    "SNAPSHOT", "LAST_RESULT", "HORIZON", "LEDGER", "PAPER_NOTE",
     "OUTCOME", "RESULT_KEY", "FAILURE", "SWEEP_RESULT", "PENDING_LOAD",
+    "HISTORY", "CONTINUE", "ARCHIVED", "VALIDATED", "USE_ARCHIVED_BARS",
     "BROWSE_TARGET", "REAL_SEARCH_HITS", "NAME_HITS", "NAMES_STATUS", "NAV",
 ]
 
@@ -108,6 +112,11 @@ RUN = global_key("run")
 
 #: 模式开关。**是控件键**——「载入」要把它切回单次回测。
 MODE = global_key("mode")
+SNAPSHOT = global_key("snapshot")
+LAST_RESULT = global_key("last_result")
+HORIZON = global_key("horizon")
+LEDGER = global_key("ledger")
+PAPER_NOTE = global_key("paper_note")
 
 #: 模式 segmented control 的容器 key，供界面测试稳定定位。
 MODE_BAR = global_key("mode_bar")
@@ -132,6 +141,23 @@ def nav_key(section: str) -> str:
 REAL_CODES = global_key("real_codes")
 ASSET_CATEGORY = global_key("asset_category")
 ASSET_LIST_REFRESH = global_key("asset_list_refresh")
+OFFLINE = global_key("offline")
+COMMON_START = global_key("common_start")
+MAX_WEIGHT = global_key("max_weight")
+MAX_EXPOSURE = global_key("max_exposure")
+STOP = global_key("drawdown_stop")
+RF = global_key("risk_free")
+TRAIN = global_key("train_sessions")
+TEST = global_key("test_sessions")
+CANDIDATES = global_key("candidates")
+OBJECTIVE = global_key("objective")
+VALIDATION_CYCLE = global_key("validation_cycle")
+VALIDATION_CASH = global_key("validation_cash")
+VALIDATION_STRATEGY = global_key("validation_strategy")
+VALIDATION_VOL = global_key("validation_vol")
+VALIDATION_FILTER = global_key("validation_filter")
+VALIDATION_WEAK_CAP = global_key("validation_weak_cap")
+VALIDATION_WARMUP = global_key("validation_warmup")
 
 
 def asset_codes_key(category: str) -> str:
@@ -249,6 +275,11 @@ SWEEP_TABLE = global_key("sweep_table")
 
 #: 上一次成功的 `RunOutcome`。
 OUTCOME = global_key("outcome")
+VALIDATED = global_key("validated")
+HISTORY = global_key("history")
+CONTINUE = global_key("continue")
+ARCHIVED = global_key("archived")
+USE_ARCHIVED_BARS = global_key("use_archived_bars")
 #: 那份结果对应的配置指纹。
 RESULT_KEY = global_key("result_key")
 #: 上一次失败。

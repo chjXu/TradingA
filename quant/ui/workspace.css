@@ -1,0 +1,83 @@
+/* 仅工作台外壳与自绘行情组件。保留 Streamlit 原生交互与侧栏折叠。 */
+:root{--surface:#15212e;--wire:#28394a;--muted:#90a5bc;--aqua:#2dd4bf;--up:#ff737c;--down:#38d299}
+[data-testid=stMainBlockContainer]{padding:2.5rem 2.1rem 2.8rem;max-width:1800px}
+[data-testid=stHeader]{background:transparent;height:2.4rem}
+[data-testid=stSidebarUserContent]{padding:1rem 1.15rem 1.5rem}
+[data-testid=stSidebarHeader]{height:1.55rem;padding:.5rem 1rem 0}
+[data-testid=stSidebar]{min-width:225px}
+.st-key-desk_nav button{justify-content:flex-start;gap:12px;min-height:43px;padding:0 16px;font-weight:500;color:#a9bbd0}
+.st-key-desk_nav button p{font-size:15px}
+.st-key-desk_nav button[kind=primary],.st-key-desk_nav button[kind=primary]:hover{color:#43e1c9;background:#103a3d;border:1px solid #185052;box-shadow:inset 3px 0 #2dd4bf}
+.st-key-desk_nav button:hover{background:#182635;color:#d6e3f1}
+.st-key-desk_nav button span[data-testid=stIconMaterial]{font-size:21px}
+[class*="st-key-desk_card_"]{background:var(--surface);border:1px solid var(--wire);border-radius:13px;padding:17px 19px}
+[data-testid=stMetric]{font-variant-numeric:tabular-nums}
+[data-testid=stMetricValue]{font-size:clamp(1.15rem,1.7vw,1.65rem)}
+[data-testid=stCaptionContainer] p{color:var(--muted)}
+[data-testid=stSidebar] [data-testid=stCaptionContainer] p{font-size:12px}
+.q-brand,.q-top,.q-line,.q-label,.q-account,.q-key,.q-legend,.q-import{display:flex;align-items:center;gap:10px}
+.q-brand{font-size:24px;letter-spacing:-.8px;font-weight:750;color:#f1f6fc;padding:0 9px 12px}
+.q-brand img{width:34px;height:34px}
+.q-brand small{font-size:10px;font-weight:650;letter-spacing:1px;color:#3bdbc3;border:1px solid #265050;padding:1px 6px;border-radius:4px}
+.q-top,.q-line,.q-label{justify-content:space-between}
+.q-top{margin-bottom:4px;flex-wrap:wrap}
+.q-top h1{font-weight:650;letter-spacing:.02em;line-height:1.25;font-size:24px;margin:0;padding:0}
+.q-top .q-label{gap:12px;justify-content:start;flex-wrap:wrap}
+.q-tag,.q-small,.q-account,.q-note{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.q-note{margin-top:5px}
+.q-tag{background:#1d3041;border:1px solid #2f4459;border-radius:6px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;padding:3px 8px}
+.q-tag.accent{color:#44ddc7;background:#123938;border-color:#20504e}
+.q-dot{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block}
+.q-account{flex-wrap:wrap;gap:15px}
+.q-hero{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.q-kpi{position:relative;min-width:0;overflow:hidden;background:var(--surface);border:1px solid var(--wire);border-radius:12px;padding:15px 17px}
+.q-kpi .q-value{color:#eff5ff;letter-spacing:-.5px;font:650 clamp(18px,1.77vw,30px)/1.25 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums;margin:7px 0 8px}
+.q-kpi .q-label{font-size:13px;color:#aabdce}
+.q-kpi img{width:30%;max-width:96px;height:25px;position:absolute;bottom:12px;right:13px}
+.q-kpi .q-note{max-width:70%;font-size:12px;white-space:nowrap}
+.q-up{color:var(--up)!important}.q-down{color:var(--down)!important}
+.q-label b{font-size:16px;font-weight:620;color:#eff5fc}
+.q-line{font-size:13px;min-height:30px;gap:7px;color:#a5b8ca}
+.q-line strong{font-weight:550;color:#e8f1fd}
+.q-strategy{display:flex;align-items:center;gap:12px;padding:13px 0;border-bottom:1px solid var(--wire);font-size:14px}
+.q-strategy:last-child{border-bottom:none;padding-bottom:3px}
+.q-strategy .q-icon{display:flex;align-items:center;justify-content:center;flex:0 0 33px;height:33px;font-size:13px;font-weight:700;border-radius:10px;background:#21364b;color:#87b5ff}
+.q-strategy .q-icon.active{background:#163e40;color:var(--aqua)}
+.q-strategy .q-icon img{width:18px;height:18px}.q-strategy .q-tag,.q-strategy .q-small{margin-left:auto;white-space:nowrap}
+.q-bars{margin-top:10px}.q-track{height:5px;background:#28394a;overflow:hidden;border-radius:8px}.q-track i{display:block;height:100%;background:#2dd4bf;border-radius:8px}
+.q-legend{font-size:12px;gap:18px;flex-wrap:wrap;color:#aabdd0;margin-top:2px}
+.q-legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.q-legend strong{margin-left:6px;font-variant-numeric:tabular-nums}
+.q-table{overflow:auto;max-height:328px}
+.q-table table{width:100%;border-collapse:collapse;font:13px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;white-space:nowrap;font-variant-numeric:tabular-nums;color:#dfe8f4}
+.q-table td,.q-table th{text-align:right;padding:11px 10px;border:0;border-bottom:1px solid #243447}
+.q-table th{position:sticky;top:0;background:#1c2b3c;color:#96aac1;font-size:12px;font-weight:500}
+.q-table td:first-child,.q-table th:first-child{text-align:left}
+.q-table tr:hover{background:#1c2b3c}
+.q-table tr:last-child td{border-bottom:0}
+.q-empty{color:#94a9be;padding:24px 4px;line-height:1.8;font-size:13px;text-align:center}
+.q-lines{display:flex;gap:14px;flex-wrap:wrap;font-size:13px}
+
+button[kind=primary] p,button[kind=primary] span[data-testid=stIconMaterial],button[kind=primaryFormSubmit] p{color:#092b30;font-weight:650}
+.st-key-desk_nav button[kind=primary] p,.st-key-desk_nav button[kind=primary] span[data-testid=stIconMaterial]{color:#43e1c9}
+.st-key-desk_nav button>div{justify-content:flex-start;width:100%;gap:12px}
+.q-import{flex-wrap:wrap}
+@media(max-width:1120px){.q-strategy .q-icon{display:none}.q-strategy .q-tag{padding:2px 4px}.q-strategy{gap:4px}}
+@media(max-width:860px){.q-account{gap:6px}.q-hero{grid-template-columns:repeat(2,1fr)}}
+@media(min-width:1000px){[data-testid=stSidebar][aria-expanded=true]{max-width:295px}}
+@media(max-width:1199px){[data-testid=stMainBlockContainer]{padding-left:1.3rem;padding-right:1.3rem}.q-kpi{padding:13px}.q-kpi img{width:24%;height:19px;bottom:10px}.q-kpi .q-note{max-width:100%}.q-hero{gap:9px}[class*="st-key-desk_card_"]{padding:14px}.q-strategy{gap:7px;font-size:13px}}
+@media(max-width:1030px){.q-hero{grid-template-columns:repeat(2,minmax(0,1fr))}.q-top h1{font-size:21px}}
+@media(max-width:760px){[data-testid=stMainBlockContainer]{padding:3.8rem 1rem 2rem}.q-account{gap:8px}.q-kpi{padding:11px}.q-kpi .q-value{font-size:clamp(15px,4vw,21px)}.q-kpi .q-label,.q-kpi .q-note{font-size:11px}.q-kpi img{display:none}.q-top .q-label{gap:8px}}
+
+.q-market-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--wire);padding:0 0 10px;font-variant-numeric:tabular-nums}
+.q-market-head strong{font-size:19px}
+.q-market-head .q-price{font-size:21px;font-weight:650}
+.q-source{color:#acbfd1;font-size:13px;margin-left:auto}
+@media(max-width:800px){.q-source{margin-left:0}.q-market-head{gap:6px}}
+
+/* 在常见的笔记本屏幕中让日期与量柱一同可见。窄屏给读数换行留空间。 */
+@media(min-width:1060px){
+ .st-key-desk_card_market iframe,.st-key-desk_card_market [data-testid=stElementContainer]:has(iframe){
+   height:clamp(445px,calc(100vh - 260px),670px)!important
+ }
+}

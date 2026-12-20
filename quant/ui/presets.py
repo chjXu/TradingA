@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from ..portfolio.cost import CostModel
+from ..strategy.momentum import MOMENTUM_PROFILES
 
 __all__ = [
     "BACKTEST_MODES",
@@ -16,6 +17,9 @@ __all__ = [
     "DEFAULT_BENCHMARK",
     "DEFAULT_END",
     "DEFAULT_START",
+    "DEFAULT_STRATEGY",
+    "MOMENTUM_PROFILES",
+    "VALIDATION_STRATEGIES",
     "ASSET_CATEGORIES",
     "ASSET_DEFAULT_CODES",
     "ASSET_DEFAULT_NAMES",
@@ -30,6 +34,9 @@ __all__ = [
     "MarketPeriod",
     "MODE_BROWSE",
     "MODE_SINGLE",
+    "MODE_VALIDATE",
+    "MODE_COMPARE",
+    "STRATEGY_LABELS",
     "MODE_SWEEP",
     "MODES",
     "NAV_DEFAULT",
@@ -58,13 +65,20 @@ MODE_BROWSE = "数据浏览"
 #: 「单次回测 / 参数扫描 / 数据浏览」之外的另一种排列，没有理由。
 MODES: tuple[str, ...] = (MODE_SINGLE, MODE_SWEEP, MODE_BROWSE)
 
-#: 「量化」那一格给出来的两个模式。
-#:
-#: ★ 数据浏览**不在这里**：它归「行情」那一格（`app._browse_page` 正等在那里），
-#: 接上去的时候才活过来。所以量化格的模式 radio 是**两项**，而 `MODES` 仍是
-#: 三个模式的完整表——两张表不合并，是因为它们回答的是两个问题：
-#: 「一共有哪些模式」和「这一格给哪几个」。
-BACKTEST_MODES: tuple[str, ...] = (MODE_SINGLE, MODE_SWEEP)
+MODE_VALIDATE = "滚动验证"
+MODE_COMPARE = "实验对比"
+BACKTEST_MODES = (MODE_SINGLE, MODE_SWEEP, MODE_VALIDATE, MODE_COMPARE)
+DEFAULT_STRATEGY = "momentum_growth"
+VALIDATION_STRATEGIES = (*MOMENTUM_PROFILES, "momentum", "managed_momentum")
+STRATEGY_LABELS = {
+    **{key: cls.name for key, cls in MOMENTUM_PROFILES.items()},
+    "buy_and_hold": "买入并持有",
+    "diversification": "固定权重再平衡",
+    "equal_weight": "等权买入并持有",
+    "momentum": "动量轮动",
+    "managed_momentum": "动态仓位动量轮动",
+    "trend_rotation": "趋势分散轮动",
+}
 
 #: 默认基准。★ 是一个**代码**（中证500ETF），不是中文简称——界面只走真实
 #: 行情，而真实通道不认中文名。用别的标的当基准要自己填代码。
@@ -73,13 +87,9 @@ DEFAULT_BENCHMARK = "510500"
 #: 侧栏顶部的一级导航。**选项值就是这四个中文字**——和 `MODES` 一样，它们会被
 #: 写进 `session_state[keys.NAV]`，改文案等于改状态键里存的东西。
 #:
-#: 四个分区的名称是界面状态值，改文案时要同步迁移 `session_state`；图标与帮助
-#: 文案（Streamlit 语法）放在 `widgets._NAV_STYLE`，本模块保持 Streamlit 无关。
-NAV_SECTIONS: tuple[str, ...] = ("行情", "交易", "工具", "量化")
-
-#: 默认停在哪一格。★ 是「量化」而不是列表第一项：一级导航的默认项应该指向
-#: 这个应用**自己的用途**（回测），而不是字母 / 书写顺序上的第一个。
-NAV_DEFAULT = "量化"
+#: 与工作台侧栏和载入配置时的目标页保持一致。
+NAV_SECTIONS: tuple[str, ...] = ("总览", "行情", "策略", "回测", "交易", "风控")
+NAV_DEFAULT = "总览"
 
 #: 标的输入框的初值。刻意挑三种不同类型的标的（沪市股票 / 深市股票 /
 #: 沪市 ETF），让用户第一次点开就能看见「标的类型决定成本与 T+1/T+0」这件事。
@@ -94,7 +104,14 @@ ASSET_DEFAULT_CODES: dict[str, tuple[str, ...]] = {
 ASSET_DEFAULT_NAMES: dict[str, str] = {
     "600519": "贵州茅台",
     "000001": "平安银行",
-    "510300": "沪深300ETF",
+    "510300": "沪深300ETF华泰柏瑞",
+    "510500": "中证500ETF南方",
+    "159915": "创业板ETF易方达",
+    "588000": "科创50ETF华夏",
+    "513500": "标普500ETF博时",
+    "513100": "纳指ETF国泰",
+    "518880": "黄金ETF华安",
+    "511090": "30年国债ETF鹏扬",
     "159655": "标普500ETF华夏",
     "159659": "纳斯达克100ETF招商",
     "159509": "纳指科技ETF景顺",
@@ -115,21 +132,14 @@ COST_PRESETS: dict[str, str] = {
         "真实成本（佣金 2.5bp / 最低 5 元、印花税 5bp 仅卖出、过户费 0.1bp、"
         "滑点 2bp、整手 100 股、ETF 免印花）"
     ),
-    "zero": (
-        "零成本（ZERO_COST）——**仅用于与旧代码对账**。"
-        "用它跑出来的高收益不是策略能力，是没扣钱。"
-    ),
+    "zero": "交易费用和滑点均设为零，仅用于成本敏感性分析。",
 }
 
 #: 成交模式。键就是引擎 `fill` 参数接受的值。
 FILL_MODES: dict[str, str] = {
-    "next_open": "T 日收盘决策、T+1 开盘成交（默认，唯一物理可执行的模式）",
-    "same_close": "T 日收盘决策、T 日收盘成交（乐观，收盘价在决策那一刻已确定）",
-    "legacy": (
-        "⚠️ 复刻旧代码：T 日收盘算信号、**用当日开盘价成交**。"
-        "当日开盘发生在收盘之前，这个价格在决策时刻还不存在——"
-        "**这是前视偏差**，只用于新旧对账。"
-    ),
+    "next_open": "收盘计算信号，下一交易日按开盘价模拟成交。",
+    "same_close": "使用当日收盘信号并以同一收盘价成交，结果偏乐观。",
+    "legacy": "旧版模式用收盘后的信号按当天开盘价成交，存在前视偏差，仅用于历史对账。",
 }
 
 

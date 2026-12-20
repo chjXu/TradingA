@@ -28,6 +28,7 @@ from ..backtest.recorder import BacktestResult
 from . import metrics as _metrics
 from . import trades as _trades
 from .benchmark import relative_metrics
+from .research import attribution, cash_ledger
 from .returns import PERIODS_PER_YEAR, to_returns
 
 __all__ = [
@@ -78,6 +79,15 @@ def sanity_checks(result: BacktestResult) -> list[Check]:
     # 2. 非交易日净值必须平坦。不平就说明 carry-forward 漏了，
     #    而漏掉的点会直接改变波动率与夏普。
     checks.append(_flatness_check(result))
+    if len(equity):
+        ledger = cash_ledger(result)
+        error = float(ledger["difference"].abs().max())
+        checks.append(Check("现金流水", error <= 1e-5,
+                            f"逐日成交净现金流与现金变动最大差额 {error:.3g} 元"))
+        pnl = attribution(result)
+        gap = abs((pnl["pnl"].sum() if not pnl.empty else 0.0)
+                  - (result.final_equity - result.initial_cash))
+        checks.append(Check("标的损益归因", bool(gap <= 1e-5), f"合计损益差额 {gap:.3g} 元"))
 
     # 3. 现金不得透支。透支意味着买到了没钱的股票，
     #    在真实市场里是废单，在回测里是凭空多出来的收益。
@@ -104,7 +114,7 @@ def sanity_checks(result: BacktestResult) -> list[Check]:
     # 6~8. 只报告，不判定。
     checks.append(Check(
         "换手率", None,
-        f"累计单边成交额 / 初始资金 = {result.total_turnover:.2f} 倍",
+        f"每日买卖成交总额除以当日收盘权益，累计 {result.total_turnover:.2f} 倍",
     ))
     rejection_rate = (result.n_rejections / (result.n_fills + result.n_rejections)
                       if result.n_fills + result.n_rejections else 0.0)
@@ -165,17 +175,18 @@ def _cost_drag_check(result: BacktestResult) -> Check:
     和 2 倍（成本被重复计）这两种真实故障。
     """
     drag = result.total_costs / result.initial_cash
-    if result.total_turnover <= 0:
+    gross = float(result.fills.gross.sum()) if not result.fills.empty else 0.0
+    if gross <= 0:
         return Check(
             "成本拖累量级", None,
             f"区间内没有成交，累计成本 {result.total_costs:,.2f}",
         )
-    per_unit = drag / result.total_turnover
+    per_unit = result.total_costs / gross
     ok = 2e-4 <= per_unit <= 1.2e-3
     return Check(
         "成本拖累量级",
         ok,
-        f"{per_unit * 1e4:.2f} bp / 单位换手（合理区间 2~12bp）；"
+        f"{per_unit * 1e4:.2f} bp / 成交额（参考区间 2~12bp），"
         f"累计成本 {result.total_costs:,.2f}，占初始资金 {drag:.2%}",
     )
 
@@ -192,6 +203,10 @@ def summarize(result: BacktestResult, *, rf: float = 0.02,
     （口径完全不同）撞名——两个都叫 `win_rate` 的表只会在对账时坑人。
     """
     nav = result.nav
+    # 当日成交模式在第一条快照前就可能产生成本，不能用扣费后的净值作本金。
+    if len(nav) and nav.iloc[0] != 1.0:
+        opening = pd.Series([1.0], index=[nav.index[0] - pd.Timedelta(nanoseconds=1)])
+        nav = pd.concat([opening, nav])
     data: dict = {
         "strategy": result.strategy_name,
         "start": str(result.start.date()),
@@ -218,8 +233,10 @@ def summarize(result: BacktestResult, *, rf: float = 0.02,
             data[f"trade_{key}"] = value
 
     if result.benchmark is not None and len(result.benchmark):
-        data.update(relative_metrics(
-            result.equity, result.benchmark, rf=rf, periods_per_year=periods_per_year))
+        common = result.benchmark.reindex(result.equity.index).dropna()
+        if len(common) > 1:
+            data.update(relative_metrics(result.equity.loc[common.index], common, rf=rf,
+                                         periods_per_year=periods_per_year))
 
     return data
 
@@ -236,15 +253,11 @@ def benchmark_metrics(result: BacktestResult, *, rf: float = 0.02,
     ★ 键名刻意与 `all_metrics` **完全一致**：调用方拿着同一套 key 查两边，
       不用记第二套命名。
 
-    ★ 开头的 NaN **先丢掉**再算（基准晚上市是常态，合成数据里
-      `listing_jitter` 就是干这个的）：`pct_change` 会把 NaN 传染给第一个
-      有效值，不丢的话年化收益会凭空变成 NaN——那是"没算"，不是"算出来是
-      nan"，卡片上分得出来。**只丢头**：尾部有 NaN 说明基准数据本身断了，
-      那是该看见的事。
+    使用策略交易日网格，剔除基准行情覆盖区间外的空值。
     """
     if result.benchmark is None:
         return {}
-    series = result.benchmark.dropna()
+    series = result.benchmark.reindex(result.equity.index).dropna()
     if len(series) <= 1:
         return {}
     return dict(_metrics.all_metrics(series, rf=rf, periods_per_year=periods_per_year))

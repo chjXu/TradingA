@@ -186,12 +186,18 @@ class TestValidation:
         with pytest.raises(TypeError, match="界面原始值应当是 dict"):
             validate_params("diversification", translated, CODES)
 
-    def test_raw_ui_and_translated_values_differ_only_for_weights(self):
-        """除 weights 外，两种形状应当完全一致——否则说明有不必要的分叉。"""
+    def test_translated_params_preserve_inputs_and_include_fixed_risk(self):
+        """仅 weights 转换形状。命名策略还需保存不可编辑的风险设置。"""
+        targets = {"momentum_growth": 20, "momentum_stable": 16}
         for name in sorted(PARAM_SPECS):
             ui = default_ui(name, CODES)
             params = default_params(name, CODES)
-            assert set(ui) == set(params), name
+            fixed = {}
+            if name in targets:
+                fixed = dict(target_vol_pct=targets[name], market_filter=True, weak_cap_pct=40)
+                assert set(ui).isdisjoint(fixed), name
+                assert {key: params[key] for key in fixed} == fixed, name
+            assert set(ui) | set(fixed) == set(params), name
             for key in ui:
                 if key == "weights":
                     continue

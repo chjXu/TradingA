@@ -16,7 +16,8 @@ from __future__ import annotations
 from .base import MarketSlice, RunContext, Strategy
 from .buy_and_hold import BuyAndHold, EqualWeight
 from .diversification import Diversification
-from .momentum import MomentumStrategy
+from .momentum import GrowthMomentum, ManagedMomentum, MomentumStrategy, StableMomentum
+from .trend_rotation import TrendRotation
 from .periodic_rebalance import CYCLES, RebalanceRule
 from .registry import available, build, register
 
@@ -27,6 +28,10 @@ __all__ = [
     "BuyAndHold",
     "EqualWeight",
     "MomentumStrategy",
+    "ManagedMomentum",
+    "GrowthMomentum",
+    "StableMomentum",
+    "TrendRotation",
     "Diversification",
     "RebalanceRule",
     "CYCLES",

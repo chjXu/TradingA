@@ -93,12 +93,17 @@ def available() -> dict[str, str]:
 def _register_builtins() -> None:
     from .buy_and_hold import BuyAndHold, EqualWeight
     from .diversification import Diversification
-    from .momentum import MomentumStrategy
+    from .momentum import MOMENTUM_PROFILES, ManagedMomentum, MomentumStrategy
+    from .trend_rotation import TrendRotation
 
     register("buy_and_hold", "满仓买入并持有，只在首日建仓")(BuyAndHold)
     register("equal_weight", "等权买入并持有")(EqualWeight)
     register("momentum", "动量轮动：每周期满仓持有动量最强的标的")(MomentumStrategy)
+    register("managed_momentum", "动态仓位动量轮动，按波动率和市场宽度控制仓位")(ManagedMomentum)
+    for key, cls in MOMENTUM_PROFILES.items():
+        register(key, f"{cls.name}动量轮动，波动目标 {cls.target_pct}%，弱市仓位上限 40%")(cls)
     register("diversification", "固定权重再平衡")(Diversification)
+    register("trend_rotation", "趋势分散轮动，按风险调整动量排序并限制持仓相关性")(TrendRotation)
 
 
 _register_builtins()

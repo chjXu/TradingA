@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
 import traceback
 from dataclasses import dataclass, field, replace
@@ -38,7 +39,7 @@ from typing import Any, Callable, Literal, Sequence
 import numpy as np
 
 from ..exceptions import ConfigError
-from ..report.tables import FAILURE_COLUMN
+from ..report.tables import FAILURE_COLUMN, sweep_table
 from . import keys
 from .presets import COST_PRESETS, FILL_MODES, MODE_SINGLE
 from .runner import RunOutcome, RunSpec
@@ -62,6 +63,8 @@ __all__ = [
     "cell_outcome",
     "run_sweep",
     "table_rows",
+    "detail_table",
+    "export_csv",
     "values_for_load",
 ]
 
@@ -141,8 +144,7 @@ class AxisSpec:
 
     key: str
     label: str
-    #: `"param"` → 策略参数（写进 `RunSpec.params`）；`"field"` → 全局字段。
-    target: Literal["param", "field"]
+    target: Literal["param", "field", "risk"]
     help: str = ""
     #: 分类轴的候选值（顺序即热力图刻度顺序）；`None` 表示数值轴。
     choices: tuple[Any, ...] | None = None
@@ -235,6 +237,11 @@ class SweepAxis:
                 )
             return replace(spec, params={**spec.params, self.key: self.value})
 
+        if self.target == "risk":
+            if self.key not in ("max_weight", "max_exposure", "drawdown_stop"):
+                raise ConfigError(f"未知风控维度 {self.key!r}")
+            return replace(spec, risk=replace(spec.risk, **{self.key: self.value / 100}))
+
         if self.target == "field":
             if self.key not in _RUNSPEC_FIELDS:
                 raise ConfigError(
@@ -242,7 +249,7 @@ class SweepAxis:
                 )
             return replace(spec, **{self.key: self.value})
 
-        raise ConfigError(f"未知的扫描目标 {self.target!r}（只支持 param / field）")
+        raise ConfigError(f"未知的扫描目标 {self.target!r}（只支持 param / field / risk）")
 
     @property
     def value(self) -> Any:
@@ -263,6 +270,10 @@ _RUNSPEC_FIELDS = frozenset(f.name for f in dataclasses.fields(RunSpec))
 #: 没列出的数值轴退回它自己的 `ParamSpec.default`（长度 1 = 先不扫）。
 _NUMERIC_DEFAULTS: dict[str, tuple[int, ...]] = {
     "days": (5, 10, 20, 30, 60),
+    "target_vol_pct": (12, 16, 20, 24),
+    "weak_cap_pct": (0, 10, 20, 30, 40, 50),
+    "lookback": (40, 60, 80),
+    "slots": (1, 2, 3),
 }
 
 #: 分类轴的初始取值。
@@ -284,6 +295,12 @@ _CHOICE_DEFAULTS: dict[str, tuple[Any, ...]] = {
 #: 的**空轴**，而这个项目最忌讳的就是"看起来生效了其实没生效"。
 #: （`RunSpec.seed` 字段本身还在，见那边的注释：`SyntheticSource` 要用。）
 _GLOBAL_AXES: tuple[AxisSpec, ...] = (
+    AxisSpec("max_weight", "单标的上限（%）", "risk", minimum=1, maximum=100,
+             default=(20, 25, 30, 35, 100), help="超出上限的部分保留为现金。"),
+    AxisSpec("drawdown_stop", "回撤熔断（%）", "risk", minimum=0, maximum=100,
+             default=(0, 10, 15, 20), help="0 表示关闭，触发后停止开仓。"),
+    AxisSpec("max_exposure", "组合上限（%）", "risk", minimum=1, maximum=100,
+             default=(60, 80, 100)),
     AxisSpec(
         key="cost_preset", label="成本预设", target="field",
         choices=tuple(COST_PRESETS),
@@ -302,17 +319,7 @@ _GLOBAL_AXES: tuple[AxisSpec, ...] = (
 
 
 def axis_specs(strategy: str) -> tuple[AxisSpec, ...]:
-    """这个策略能扫哪些维度：策略参数（在前）+ 全局开关（在后）。
-
-    ★ **两种 `weights` 被显式排除。** 不是"顺手跳过"：权重是 N 维的，做成
-    轴会得到 `weights = (0.33, 0.33, 0.33)` 这种没有意义的刻度，而且两种
-    weights 的目标类型还不一样（dict vs list）。它渲染得出来、不报错、
-    热力图上是一片看着正常的数字——正是最难发现的那种错。
-
-    后果要说清楚：`buy_and_hold` 与 `equal_weight` **一个策略参数都扫不了**
-    （它们只有 `weights`），只剩两个全局轴。这也是"扫描维度要含全局开关"
-    这个决定的直接原因。
-    """
+    """权重向量保持固定，可扫描标量策略参数、风险阈值、成本和撮合模式。"""
     out: list[AxisSpec] = []
     for param in PARAM_SPECS.get(strategy, []):
         if param.kind in (Kind.WEIGHTS_BY_CODE, Kind.WEIGHTS_BY_ORDER):
@@ -462,6 +469,10 @@ class CellOutcome:
     checks_total: int = 0
     failure_title: str = ""
     failure_detail: str = ""
+    run_id: str = ""
+    start: str = ""
+    end: str = ""
+    stopped: str = ""
 
 
 @dataclass(frozen=True)
@@ -588,8 +599,19 @@ def cell_outcome(outcome: RunOutcome) -> CellOutcome:
             continue
 
     checked = [check for check in outcome.checks if check.ok is not None]
+    result = outcome.result
+    stopped = ""
+    if result is not None and not result.risk_events.empty:
+        stops = result.risk_events[result.risk_events.action == "回撤熔断"]
+        if not stops.empty:
+            stopped = str(stops.iloc[0].date.date())
     return CellOutcome(
         ok=True, metrics=metrics,
+        start=str(result.start.date()) if result is not None else "",
+        end=str(result.end.date()) if result is not None else "",
+        stopped=stopped,
+        run_id=(outcome.result.manifest.run_id
+                if outcome.result is not None and outcome.result.manifest else ""),
         checks_passed=sum(1 for check in checked if check.ok),
         checks_total=len(checked),
     )
@@ -674,6 +696,23 @@ def table_rows(result: SweepResult) -> list[dict[str, Any]]:
     return rows
 
 
+def detail_table(result: SweepResult):
+    table = sweep_table(table_rows(result),
+                        axis_labels={axis.key: axis.label for axis in result.axes},
+                        columns=[c.as_table_column for c in TABLE_METRICS])
+    table["熔断日"] = [cell.outcome.stopped or "—" for cell in result.cells]
+    table["实际开始"] = [cell.outcome.start for cell in result.cells]
+    table["实际截止"] = [cell.outcome.end for cell in result.cells]
+    table["运行编号"] = [cell.outcome.run_id for cell in result.cells]
+    return table
+
+
+def export_csv(result: SweepResult) -> bytes:
+    table = detail_table(result)
+    table["配置"] = [json.dumps(cell.spec.to_payload(), ensure_ascii=False) for cell in result.cells]
+    return table.to_csv(index=False).encode("utf-8-sig")
+
+
 def values_for_load(cell: Cell) -> dict[str, Any]:
     """这一格的配置 → `{控件键: 值}`，可以直接倒进 `st.session_state`。
 
@@ -687,7 +726,11 @@ def values_for_load(cell: Cell) -> dict[str, Any]:
     想看细节，下一步就该是那个界面。
     """
     spec = cell.spec
-    values: dict[str, Any] = {keys.MODE: MODE_SINGLE}
+    values: dict[str, Any] = {
+        keys.MODE: MODE_SINGLE, keys.MAX_WEIGHT: round(spec.risk.max_weight * 100),
+        keys.MAX_EXPOSURE: round(spec.risk.max_exposure * 100),
+        keys.STOP: round(spec.risk.drawdown_stop * 100),
+    }
 
     for param in PARAM_SPECS.get(spec.strategy, []):
         if param.kind in (Kind.WEIGHTS_BY_CODE, Kind.WEIGHTS_BY_ORDER):

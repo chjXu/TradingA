@@ -25,7 +25,7 @@ from ..data.fingerprint import fingerprint_frames
 
 __all__ = ["BacktestSpec", "RunManifest", "canonical_json", "fingerprint_frames"]
 
-MANIFEST_SCHEMA_VERSION = 1
+MANIFEST_SCHEMA_VERSION = 2
 
 
 def _normalize(value: Any) -> Any:
@@ -86,12 +86,14 @@ class BacktestSpec:
     strategy_parameters_json: str
     cost_model_json: str
     trading_rules_json: str
+    risk_limits_json: str = "{}"
     schema_version: int = MANIFEST_SCHEMA_VERSION
 
     @classmethod
     def capture(cls, *, strategy: Any, start, end, initial_cash: float,
                 benchmark: str | None, risk_free_rate: float, fill: str, warmup: Any,
-                calendar_mode: str, cost_model: Any, trading_rules: Any) -> "BacktestSpec":
+                calendar_mode: str, cost_model: Any, trading_rules: Any,
+                risk_limits: Any = None) -> "BacktestSpec":
         params = getattr(strategy, "params", {})
         normalized_warmup = (
             int(warmup) if isinstance(warmup, (int, np.integer))
@@ -112,6 +114,7 @@ class BacktestSpec:
             strategy_parameters_json=canonical_json(params),
             cost_model_json=canonical_json(cost_model),
             trading_rules_json=canonical_json(trading_rules),
+            risk_limits_json=canonical_json(risk_limits or {}),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -130,6 +133,7 @@ class BacktestSpec:
             "strategy_parameters": json.loads(self.strategy_parameters_json),
             "cost_model": json.loads(self.cost_model_json),
             "trading_rules": json.loads(self.trading_rules_json),
+            "risk_limits": json.loads(self.risk_limits_json),
         }
 
 
@@ -265,7 +269,8 @@ def _code_files(strategy: Any) -> dict[str, str]:
     package_root = Path(__file__).resolve().parents[1]
     candidates = [
         package_root / "backtest" / name
-        for name in ("engine.py", "broker.py", "order.py", "sizer.py", "recorder.py")
+        for name in ("engine.py", "broker.py", "order.py", "sizer.py", "recorder.py", "risk.py",
+                     "manifest.py")
     ] + [
         package_root / "portfolio" / name
         for name in ("cost.py", "portfolio.py", "position.py")
@@ -277,8 +282,13 @@ def _code_files(strategy: Any) -> dict[str, str]:
         package_root / "data" / "base.py",
         package_root / "data" / "calendar.py",
         package_root / "data" / "instrument.py",
+        package_root / "data" / "snapshot.py",
+        package_root / "data" / "fingerprint.py",
+        package_root / "analytics" / "research.py",
+        package_root / "backtest" / "validation.py",
         package_root / "utils.py",
         package_root / "strategy" / "base.py",
+        package_root / "strategy" / "periodic_rebalance.py",
     ]
     try:
         strategy_path = Path(inspect.getsourcefile(type(strategy)) or "").resolve()

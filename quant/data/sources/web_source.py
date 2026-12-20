@@ -57,6 +57,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import numpy as np
 import pandas as pd
 
 from ...exceptions import DataError, DataSourceUnavailable, NoDataError
@@ -272,6 +273,147 @@ class QuoteTransport(ABC):
         """取 `[start, end]` 的日线。空 → `NoDataError`；通道不通 → `DataSourceUnavailable`。"""
 
 
+# ------------------------------------------------------------------ 前复权重建
+
+#: 分段线性拟合的残差容差（元）。腾讯的价是 2 位小数、复权价 3 位小数，
+#: 落在真实直线上时的残差实测 ≤ 0.001；0.02 只用来把「不是同一条线」切出来。
+_QFQ_SEGMENT_TOL = 0.02
+
+
+def _ols_line(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """最小二乘直线 `y = a·x + b`。"""
+    mx, my = float(x.mean()), float(y.mean())
+    sxx = float(((x - mx) ** 2).sum())
+    if sxx <= 1e-12:
+        return 0.0, my
+    a = float(((x - mx) * (y - my)).sum()) / sxx
+    return a, my - a * mx
+
+
+def _best_split(x: np.ndarray, y: np.ndarray) -> int | None:
+    """把一段切成两截、残差平方和之和最小的那个下标。
+
+    ★ 用前缀和把每个候选下标的 SSE 一起算（O(n)）。n=2500 的全历史逐点重拟合
+      是 O(n²)，每次取数都要重算一遍，太慢；而这一步只是在找「哪一天断的」。
+    """
+    n = len(x)
+    if n < 6:
+        return None
+    cx = np.concatenate(([0.0], np.cumsum(x)))
+    cy = np.concatenate(([0.0], np.cumsum(y)))
+    cxx = np.concatenate(([0.0], np.cumsum(x * x)))
+    cxy = np.concatenate(([0.0], np.cumsum(x * y)))
+    cyy = np.concatenate(([0.0], np.cumsum(y * y)))
+    ks = np.arange(2, n - 1)
+
+    def sse(s, e):
+        c = e - s
+        sx = cx[e] - cx[s]
+        sy = cy[e] - cy[s]
+        vx = (cxx[e] - cxx[s]) - sx * sx / c
+        vy = (cyy[e] - cyy[s]) - sy * sy / c
+        cov = (cxy[e] - cxy[s]) - sx * sy / c
+        with np.errstate(divide="ignore", invalid="ignore"):
+            gain = np.where(vx > 1e-12, cov * cov / vx, 0.0)
+        return np.maximum(vy - gain, 0.0)
+
+    total = sse(np.zeros_like(ks), ks) + sse(ks, np.full_like(ks, n))
+    return int(ks[int(np.argmin(total))])
+
+
+def _segment_bounds(raw: np.ndarray, qfq: np.ndarray) -> list[int]:
+    """把 `(raw, qfq)` 切成段：每段都落在同一条 `qfq = a·raw + b` 上。
+
+    返回各段起点下标（含 `len(raw)`）。★ 之所以是「分段线性」：腾讯的前复权
+    是 `qfq = (raw − 累计现金分红) / 送转倍数`——两次除权之间 a、b 都是常数，
+    除权除息日那天才换一组。
+    """
+    bounds = {0, len(raw)}
+    stack = [(0, len(raw))]
+    while stack:
+        s, e = stack.pop()
+        x, y = raw[s:e], qfq[s:e]
+        a, b = _ols_line(x, y)
+        if float(np.abs(y - (a * x + b)).max()) <= _QFQ_SEGMENT_TOL:
+            continue
+        cut = _best_split(x, y)
+        if cut is None:
+            continue
+        cut += s
+        if not (s < cut < e):
+            continue
+        bounds.add(cut)
+        stack.append((s, cut))
+        stack.append((cut, e))
+    return sorted(bounds)
+
+
+def _multiplicative_factor(raw: np.ndarray, qfq: np.ndarray) -> np.ndarray:
+    """腾讯「减法前复权」→ 标准乘法前复权的每日因子。
+
+    ★ 实测（2026-12-19，`sz000333`/`sh600519`/`sh601088`/`sh600036`/`sh600900`）：
+      腾讯的 `qfqday` 是 `qfq = (raw − 累计现金分红) / 送转倍数`，现金分红**按
+      减法扣**。分红多的老股（美的、茅台、神华…）累计分红能超过当年股价，
+      于是前复权价**变成负数**；还没变负的那一段也被压得很低，日收益被放大
+      「原价/前复权价」倍（000333 在 2016-06-27 的真实涨幅约 −1%，前复权序列
+      上是 +105%）。所以不能只把负价裁掉，得换成标准的**乘法**复权。
+
+      标准口径（除权参考价）：对每个除权除息日 e，
+          k_e = (P[e−1] − d_e) / (P[e−1] × (1 + s_e))
+      其中 d_e 是每股现金分红、s_e 是送转比例。前复权价 = 原价 × ∏_{e>t} k_e。
+
+      从分段参数反推 d_e、s_e：
+          a1, b1 = 分段前的 `qfq = a·raw + b` → R1 = 1/a1，D1 = −b1/a1
+          a2, b2 = 分段后
+          1 + s_e = a2/a1； d_e = D1 / (1 + s_e) − D2
+
+    ★ 这是个**重建**，不是查表：`docs/backtest-system-redesign.md` 说过
+      「当前前复权日线会被供应商追溯改写」，而在本机拿不到一张独立的除权
+      除息表（东财被 RST）。重建的依据只有同一家接口给的两条序列
+      （`day` 与 `qfqday`），所以它对「腾讯怎么算的」这个假设是敏感——
+      切段后每段残差 > 容差就整段不算数（`_segment_bounds` 里那一步），
+      重建完还有非正价就直接退回腾讯的原序列（见 `_adjusted_qfq`）。
+    """
+    factor = np.ones(len(raw), dtype=float)
+    bounds = _segment_bounds(raw, qfq)
+    for i in range(1, len(bounds) - 1):
+        k = bounds[i]
+        a1, b1 = _ols_line(raw[bounds[i - 1]:k], qfq[bounds[i - 1]:k])
+        a2, b2 = _ols_line(raw[k:bounds[i + 1]], qfq[k:bounds[i + 1]])
+        if a1 <= 0 or a2 <= 0:
+            continue
+        mult = a2 / a1                      # = 1 + 送转比例
+        d = (-b1 / a1) / mult - (-b2 / a2)  # 每股现金分红
+        p = float(raw[k - 1])
+        if p <= 0:
+            continue
+        kk = (p - d) / (p * mult)           # 除权参考价 ÷ 前收盘价
+        if not (0.05 < kk < 5):
+            continue
+        factor[:k] *= kk
+    return factor
+
+
+def _adjusted_qfq(raw: pd.DataFrame, qfq: pd.DataFrame) -> pd.DataFrame:
+    """把同区间的「不复权 + 腾讯前复权」重建成**标准乘法前复权**。
+
+    两条序列的日期必须逐行对得上，对不上就原样返回腾讯的 `qfq`（改动前的
+    行为）——错的调整比不调整更坏，但那也不该把一次取数变成异常。
+    """
+    if len(raw) != len(qfq) or raw["date"].tolist() != qfq["date"].tolist():
+        return qfq
+    x = raw["close"].to_numpy(dtype=float)
+    y = qfq["close"].to_numpy(dtype=float)
+    factor = _multiplicative_factor(x, y)
+    out = raw.copy()
+    for col in ("open", "high", "low", "close"):
+        out[col] = raw[col].to_numpy(dtype=float) * factor
+    prices = out[["open", "high", "low", "close"]].to_numpy(dtype=float)
+    if not np.isfinite(prices).all() or (prices <= 0).any():
+        return qfq      # 重建没修好就别换：至少和改动前的行为一样
+    return out
+
+
 class TencentTransport(QuoteTransport):
     """腾讯行情通道。★ 本机实测**唯一**同时给「前复权 + 任意起止区间」的通道。
 
@@ -330,8 +472,28 @@ class TencentTransport(QuoteTransport):
         secid = _secid(code)
         start_ts, end_ts = normalize_date(start), normalize_date(end)
 
-        # 返回的是**区间末尾**的连续 N 根，所以往前翻页：把 end 挪到上一页
-        # 首根的前一天。实测 end=2022-05-17 时精确回到 2022-05-17 收尾。
+        rows, last_node = self._pages(secid, start_ts, end_ts, suffix, node_key)
+        if not rows:
+            raise self._empty(last_node, fqt, code, start, end)
+        frame = self._parse(rows, code, start_ts, end_ts)
+
+        if int(fqt) == 1:
+            # ★ 前复权要再取一份**不复权**的 `day`：腾讯的 `qfqday` 是减法复权，
+            #   分红多的老股会把历史价减成负数（见 `_multiplicative_factor`）。
+            #   两条序列都是同一个接口给的，所以只多一次（同区间的）往返。
+            raw_rows, _ = self._pages(secid, start_ts, end_ts, *self._FQ[0])
+            if raw_rows:
+                raw_frame = self._parse(raw_rows, code, start_ts, end_ts)
+                frame = _adjusted_qfq(raw_frame, frame)
+        return frame
+
+    def _pages(self, secid: str, start_ts: pd.Timestamp, end_ts: pd.Timestamp,
+               suffix: str, node_key: str) -> tuple[list[list], dict]:
+        """按 `suffix` 往回翻页，返回（区间内全部行, 最后一页的节点）。
+
+        ★ 返回的是**区间末尾**的连续 N 根（实测 end=2022-05-17 时精确回到
+          2022-05-17 收尾），所以往前翻页：把 end 挪到上一页首根的前一天。
+        """
         pages: list[list[list]] = []
         cursor = end_ts
         last_node: dict = {}
@@ -345,10 +507,7 @@ class TencentTransport(QuoteTransport):
             if first <= start_ts:
                 break
             cursor = first - pd.Timedelta(days=1)
-        if not pages:
-            raise self._empty(last_node, fqt, code, start, end)
-
-        return self._parse([row for page in pages for row in page], code, start_ts, end_ts)
+        return [row for page in pages for row in page], last_node
 
     def _empty(self, node: dict, fqt: int, code: str, start, end) -> NoDataError:
         """取空了，**先说清楚到底是哪种空**。

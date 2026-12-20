@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Mapping, Sequence
 
 from ..backtest.order import Order
@@ -42,6 +43,8 @@ class BuyAndHold(Strategy):
         missing = [c for c in self.codes if c not in weights]
         if missing:
             raise ValueError(f"这些标的没有给权重：{missing}")
+        if any(not math.isfinite(weights[c]) or weights[c] < 0 for c in self.codes):
+            raise ValueError("权重必须是非负有限数")
         total = sum(weights[c] for c in self.codes)
         if total <= 0:
             raise ValueError("权重之和必须为正")
@@ -54,13 +57,14 @@ class BuyAndHold(Strategy):
     def on_bar(self, ctx: MarketSlice) -> list[Order]:
         # 只在**所有**标的都有价格时才建仓。旧的 Diversification 在标的
         # 尚未上市时也会下单，然后靠"取不到价格就跳过"把错误吞掉。
-        if len(ctx.prices(self.codes)) < len(self.codes):
+        active = [code for code, weight in self._targets.items() if weight > 0]
+        if self._built or len(ctx.prices(active)) < len(active):
             return []
 
         # 判断依据是**实际持仓**，不是"有没有下过单"。建仓单可能被一字板
         # 或停牌拒掉，靠一个布尔标志记住"下过了"就等于永久放弃那条腿。
         # 用持仓反查，被拒的单下一日自动重试。
-        missing = [code for code in self.codes if ctx.shares(code) == 0]
+        missing = [code for code in active if ctx.shares(code) == 0]
         self._built = not missing
         return [Order.target_weight(code, self._targets[code], reason="建仓")
                 for code in missing]

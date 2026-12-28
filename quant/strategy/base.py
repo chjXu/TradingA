@@ -125,6 +125,9 @@ class Strategy(ABC):
     #: 人类可读的名字，用于报告与日志。
     name: str = "strategy"
 
+    # 在看到任何回测期行情之前确定的建仓意图，只在首次可交易的开盘提交一次。
+    opening_orders: tuple[Order, ...] = ()
+
     def __init__(self, codes: Sequence[str], **params) -> None:
         if not codes:
             raise ValueError("策略至少要有一个标的")

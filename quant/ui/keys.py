@@ -39,7 +39,7 @@ __all__ = [
     "REAL_CODES", "REAL_BENCHMARK", "CACHE_CLEAR",
     "ASSET_CATEGORY", "ASSET_LIST_REFRESH", "asset_codes_key",
     "OFFLINE", "COMMON_START", "MAX_WEIGHT", "MAX_EXPOSURE", "STOP", "RF",
-    "TRAIN", "TEST", "CANDIDATES", "OBJECTIVE", "VALIDATION_CYCLE", "VALIDATION_CASH",
+    "TRAIN", "TEST", "CANDIDATES", "OBJECTIVE", "VALIDATION_CYCLE", "VALIDATION_CASH", "PREMIUM_FILTER",
     "REAL_SEARCH", "REAL_SEARCH_RUN", "real_search_hit_key",
     "NAMES_REFRESH", "NAME_HIT", "name_hit_key",
     # 控件键 · 数据浏览
@@ -158,6 +158,7 @@ VALIDATION_VOL = global_key("validation_vol")
 VALIDATION_FILTER = global_key("validation_filter")
 VALIDATION_WEAK_CAP = global_key("validation_weak_cap")
 VALIDATION_WARMUP = global_key("validation_warmup")
+PREMIUM_FILTER = global_key("premium_filter")
 
 
 def asset_codes_key(category: str) -> str:

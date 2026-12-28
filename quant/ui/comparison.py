@@ -30,8 +30,13 @@ def describe(record: archive.Record, labels: dict[str, str]) -> str:
     holdings = "、".join(labels.get(c, "未命名标的") + (f" {weights[i]:.1%}" if weights else "")
                         for i, c in enumerate(codes))
     details = [holdings]
+    if spec["strategy"] == "vix_extreme":
+        details.append(presets.VIX_EXIT_MODES[presets.vix_exit_mode(params)])
     if "cycle" in params:
         details.append(cycle_label(params["cycle"]))
+    if params.get("premium_filter"):
+        details.append("动态溢价过滤，历史单位净值滞后 3 个交易日，与此前 252 个有效观测比较。"
+                       "正溢价达到第 80 分位暂停加仓，达到第 95 分位将目标上限减半")
     if "target_vol_pct" in params:
         details.append(f"年化波动目标 {params['target_vol_pct']}%")
         details.append(f"弱市仓位上限 {params.get('weak_cap_pct', 0)}%"

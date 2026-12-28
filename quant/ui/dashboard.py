@@ -10,6 +10,8 @@ from ..analytics.research import attribution, cash_ledger, daily_report, monthly
 from ..analytics.summary import benchmark_metrics
 from ..analytics.trades import round_trips
 from ..data.cache import DEFAULT_CACHE_ROOT
+from ..data import treasury
+from ..data.vix import CBOE_URL
 from ..report.tables import (checks_table, fills_table, format_value, metrics_table,
                              reason_summary, rejections_table)
 from . import charts, presets
@@ -23,7 +25,7 @@ def chart(fig):
 
 
 def _labels(spec):
-    return _asset_labels([*spec.codes, *([spec.benchmark] if spec.benchmark else [])])
+    return _asset_labels([*spec.trading_codes, *([spec.benchmark] if spec.benchmark else [])])
 
 
 @st.cache_data(max_entries=128, show_spinner=False)
@@ -37,19 +39,27 @@ def _local_close(code: str, stamp: int) -> pd.Series:
 def preview(spec: RunSpec, plan=None) -> None:
     labels = _labels(spec)
     heading = presets.STRATEGY_LABELS.get(spec.strategy, spec.strategy)
+    if spec.params.get("premium_filter"):
+        heading += " · 动态溢价分位"
+    if spec.params.get("idle_bond"):
+        heading += " · 清仓转十年国债"
     st.subheader(heading + (" · 滚动样本外验证" if plan else ""))
     if plan:
         st.caption(f"训练 {plan.train} 日 · 验证 {plan.test} 日 · "
                    f"每轮比较 {len(plan.candidates)} 个回看期，按训练评分选择下一段参数。")
-    st.caption(f"{spec.start} 至 {spec.end}　·　初始资金 ¥{spec.initial_cash:,.0f}　·　"
-               f"{len(spec.codes)} 只标的　·　基准 {labels.get(spec.benchmark, '无')}")
+    period = "请求区间 " if spec.params.get("idle_bond") else ""
+    st.caption(f"{period}{spec.start} 至 {spec.end}　·　初始资金 ¥{spec.initial_cash:,.0f}　·　"
+               f"{len(spec.trading_codes)} 只标的　·　基准 {labels.get(spec.benchmark, '无')}")
     if spec.strategy in (*presets.MOMENTUM_PROFILES, "managed_momentum"):
         st.caption(f"选择正动量第一名。按最近 20 个日收益率估计年化波动，"
                    f"目标 {spec.params.get('target_vol_pct', 12)}%，不加杠杆。选股日和每周首个交易日复核仓位。")
         if spec.params.get("market_filter", True):
             st.caption(f"站上 60 日均线的标的未过半时，仓位上限 {spec.params.get('weak_cap_pct', 0)}%。"
                        "过半但不足八成时上限 75%。无正动量时留现金。")
-        if plan:
+        if spec.params.get("premium_filter"):
+            st.caption("溢价取不复权收盘价相对同日单位净值的偏离，延迟 3 个交易日使用。"
+                       "需先积累 252 个有效历史观测。滚动验证共用原动量策略选出的参数，只改变仓位限制。")
+        elif plan:
             st.caption("同时运行采用相同逐窗回看期的原版动量策略，比较样本外收益和最大回撤。")
     if spec.strategy == "trend_rotation":
         slots = spec.params.get("slots", 2)
@@ -58,6 +68,25 @@ def preview(spec: RunSpec, plan=None) -> None:
                    f"相关系数低于 0.85 方可同时入选。最多 {slots} 只，单份目标 {1 / slots:.1%}。")
         if spec.warmup < 119:
             st.info("需 120 根收盘价才能产生信号。预热不足时先保留现金，可在「成交与绩效」设置 120 日预热。")
+    if spec.strategy in presets.VIX_STRATEGIES:
+        if spec.strategy in presets.VIX_THRESHOLD_STRATEGIES:
+            entry = "起始日开盘建仓。此后" if spec.strategy == "vix_extreme" else ""
+            buy, sell = ("恢复满仓", "减至半仓") if spec.params.get("keep_half") else ("建仓", "清仓")
+            if spec.params.get("idle_bond"):
+                buy, sell = "卖出国债并买回主标的", "卖出主标的并转入十年国债 ETF"
+                if not (DEFAULT_CACHE_ROOT / "d_fqt0" / f"{treasury.CODE}.csv").is_file():
+                    st.info("本机缺少十年国债 ETF 不复权日线。可载入包含国债的历史记录。")
+            st.caption(f"{entry}只看此前已知的 VIX 单日收盘。达到 {spec.params['buy_threshold']} 时{buy}，"
+                       f"降至 {spec.params['sell_threshold']} 时{sell}。两线之间不调仓，"
+                       "不叠加均线和波动预算。期末持仓按收盘价计入净值。")
+        else:
+            st.caption("仅用境内决策日之前的美股收盘值。按 ETF 趋势和已启用的 VIX 限制取最低目标仓位，"
+                       "剩余持现金。风险预算不代表最大回撤上限。")
+        if not (DEFAULT_CACHE_ROOT.parent / "VIX_History.csv").is_file():
+            st.info(f"本机缺少 VIX 日线。可沿用带 VIX 的历史档案，或把 [Cboe 日线]({CBOE_URL}) "
+                    "保存到 data/cache/VIX_History.csv。")
+        if spec.strategy == "vix_sp500" and spec.warmup < spec.params["trend_days"] - 1:
+            st.caption("预热不足时先持有现金，直到 ETF 收盘价数量达到均线周期。")
     weights = spec.params.get("weights")
     if isinstance(weights, dict):
         total = sum(weights.values())
@@ -82,6 +111,9 @@ def preview(spec: RunSpec, plan=None) -> None:
         except (ValueError, OSError, KeyError, TypeError):
             pass
         rows.append(row)
+    if spec.params.get("idle_bond"):
+        rows[0]["用途"] = "起始日买入"
+        rows.append({"标的": labels[treasury.CODE], "用途": "主标的清仓后持有"})
     with st.container(border=True):
         st.markdown("**组合预览**" if weights else "**候选标的**")
         st.dataframe(pd.DataFrame(rows), hide_index=True, column_config={
@@ -95,8 +127,10 @@ def preview(spec: RunSpec, plan=None) -> None:
         close = pd.DataFrame(quotes).dropna()
         if len(close) > 1:
             with st.container(border=True):
-                st.markdown("**标的区间涨跌幅**　:gray-badge[本地行情预览]")
-                st.caption(f"按共同报价日对齐，{close.index[0]:%Y-%m-%d} 至 "
+                label = "主标的区间涨跌幅" if spec.params.get("idle_bond") else "标的区间涨跌幅"
+                st.markdown(f"**{label}**　:gray-badge[本地行情预览]")
+                basis = "主标的报价区间" if spec.params.get("idle_bond") else "按共同报价日对齐"
+                st.caption(f"{basis}，{close.index[0]:%Y-%m-%d} 至 "
                            f"{close.index[-1]:%Y-%m-%d}。运行后显示含交易成本的策略结果。")
                 chart(charts.line_chart((close / close.iloc[0] - 1).rename(columns=labels)))
             return
@@ -109,18 +143,33 @@ def results(outcome: RunOutcome) -> None:
     daily = daily_report(r)
     benchmark = labels.get(outcome.spec.benchmark, "无")
     title = presets.STRATEGY_LABELS.get(outcome.spec.strategy, r.strategy_name)
+    premium = outcome.spec.params.get("premium_filter", False)
+    if premium:
+        title += " · 动态溢价分位"
+    if outcome.spec.params.get("idle_bond"):
+        title += " · 清仓转十年国债"
     if outcome.plan:
         title += " · 样本外表现"
     st.subheader(title)
+    source = "本地快照" if outcome.spec.offline else "前复权日线"
+    if outcome.spec.params.get("idle_bond"):
+        source = "主标的前复权 · 国债本地不复权"
     st.caption(f"{r.start:%Y-%m-%d} 至 {r.end:%Y-%m-%d}　·　{len(r)} 个交易日　·　"
-               f"基准 {benchmark}　·　期末资产 ¥{r.final_equity:,.2f}　·　"
-               f"{'本地快照' if outcome.spec.offline else '前复权日线'}")
+               f"基准 {benchmark}　·　期末资产 ¥{r.final_equity:,.2f}　·　{source}")
+    if outcome.spec.params.get("idle_bond"):
+        income = r.dividends.amount.sum() if not r.dividends.empty else 0.
+        st.caption(f"主标的 {labels[outcome.spec.codes[0]]}　·　清仓期 {labels[treasury.CODE]}　·　"
+                   f"累计确认红利 ¥{income:,.2f}（期末待到账 ¥{r.receivable.iloc[-1]:,.2f}）")
+        if str(r.start.date()) > outcome.spec.start:
+            st.caption(f"请求从 {outcome.spec.start} 开始，按实际行情从 {r.start:%Y-%m-%d} 起算。")
+        if str(r.start.date()) < treasury.LISTED:
+            st.caption(f"十年国债 ETF 于 {treasury.LISTED} 上市，上市前主标的空仓时持现金。")
     if outcome.spec.cost_preset == "zero" or outcome.spec.fill != "next_open":
         st.warning("本次使用简化成交假设，请在比较前核对成本与成交时点。")
     if str(r.end.date()) < outcome.spec.end:
         st.caption(f"请求截至 {outcome.spec.end}，末次可用行情为 {r.end:%Y-%m-%d}。")
     if any(row["test_period_bars"] < len(r) for row in r.manifest.data_coverage
-           if row["code"] in outcome.spec.codes):
+           if row["code"] in outcome.spec.trading_codes):
         st.warning("部分标的存在行情缺口，持仓可能沿用较早的估值。详情见数据与审计。")
     if not r.n_fills:
         st.warning("本次没有成交，请检查行情覆盖、交易信号和委托状态。")
@@ -147,10 +196,14 @@ def results(outcome: RunOutcome) -> None:
                    delta_description="相对基准" if delta else None)
     sections = {"收益与回撤": _performance, "风险与归因": _risk, "订单与成交": _orders,
                 "绩效指标": _statistics, "数据与审计": _audit}
+    if outcome.spec.strategy in presets.VIX_STRATEGIES:
+        sections = {"收益与回撤": _performance, "VIX 与仓位": _vix_signal, **sections}
+    if premium:
+        sections = {"收益与回撤": _performance, "溢价分位": _premium_signal, **sections}
     if outcome.validation:
         sections = {"收益与回撤": _performance, "滚动窗口": _windows, **sections}
         if outcome.validation.control is not None:
-            sections = {"原版对照": _control, **sections}
+            sections = {("溢价过滤对照" if premium else "原版对照"): _control, **sections}
     tabs = st.tabs(list(sections), on_change="rerun", key=f"report_{r.manifest.run_id}")
     for tab, render in zip(tabs, sections.values()):
         if tab.open:
@@ -158,19 +211,107 @@ def results(outcome: RunOutcome) -> None:
                 render(outcome, daily, labels)
 
 
-def control_comparison(nav: pd.Series, control: pd.Series, rf: float):
+def _premium_signal(outcome, daily, labels):
+    st.caption("每只 ETF 单独比较此前 252 个有效观测。图表横轴是境内决策日，净值与不复权收盘价"
+               "来自至少 3 个交易日前的同一估值日。仅在选股日和每周首个交易日对动量第一名应用限制。")
+    ranks, rows = {}, []
+    for code in outcome.spec.codes:
+        name = labels.get(code, code)
+        bars = outcome.sample.source.get_bars(code).reindex(daily.index)
+        ranks[name] = bars.premium_rank
+        valid = bars.dropna(subset=["premium_rank"])
+        if valid.empty:
+            continue
+        last = valid.iloc[-1]
+        limit = "不限制"
+        if last.premium > 0 and last.premium_rank >= .80:
+            limit = "上限减半且不加仓" if last.premium_rank >= .95 else "暂停加仓"
+        rows.append({"标的": name, "决策日": valid.index[-1].date(),
+                     "估值日": pd.to_datetime(str(int(last.premium_date))).date(),
+                     "收盘价": f"{last.premium_price:.3f}", "单位净值": f"{last.premium_nav:.4f}",
+                     "溢价率": f"{last.premium:.2%}", "分位": f"{last.premium_rank:.1%}",
+                     "若入选时的限制": limit})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    fig = charts.line_chart(pd.DataFrame(ranks), height=325)
+    for cutoff in (.80, .95):
+        fig.add_hline(y=cutoff, line_dash="dot", line_color="#94a3b8")
+    fig.update_yaxes(range=[0, 1], tickformat=".0%")
+    chart(fig)
+    st.caption("正溢价达到第 80 分位暂停加仓，达到第 95 分位再将原目标仓位上限减半。折价不触发限制。")
+
+
+def _vix_signal(outcome, daily, labels):
+    code = outcome.spec.codes[0]
+    bars = outcome.sample.source.get_bars(code).reindex(daily.index)
+    threshold = outcome.spec.strategy in presets.VIX_THRESHOLD_STRATEGIES
+    columns = ["vix_close"] if threshold else ["vix_close", "vix_mean20", "vix_peak3"]
+    series = bars[columns].rename(columns={
+        "vix_close": "已知 VIX 收盘", "vix_mean20": "20 日均值", "vix_peak3": "三日高值"})
+    dates = pd.to_datetime(bars.vix_date, format="%Y%m%d").dt.strftime("%Y-%m-%d").fillna("主标的无报价")
+    extreme = outcome.spec.strategy == "vix_extreme"
+    st.caption(f"按境内决策日对齐 · 最后可见美东收盘日 {dates.iloc[-1]} · 本地历史快照。"
+               + ("起始日开盘建仓，后续 VIX 信号在下一交易日开盘撮合。" if extreme else
+                  "当日实际仓位包含此前委托的成交。当日新信号最早在下一交易日开盘成交。"))
+    if threshold:
+        series["再买入阈值" if extreme else "买入阈值"] = outcome.spec.params["buy_threshold"]
+        series["卖出阈值"] = outcome.spec.params["sell_threshold"]
+    fig = charts.line_chart(series, percent=False, height=275)
+    if threshold:
+        for line, color in zip(fig.data[1:], (charts.GAIN, charts.LOSS)):
+            line.update(line=dict(color=color, dash="dash", width=1.5))
+    chart(fig)
+    # 整个区间未触发建仓时，账本没有这只 ETF 的持仓列。
+    bond = outcome.spec.params.get("idle_bond")
+    weights = outcome.result.weights.reindex(index=daily.index, columns=outcome.spec.trading_codes,
+                                            fill_value=0.).fillna(0.)
+    weights = weights.rename(columns=labels if bond else {code: "实际收盘仓位"})
+    positions = charts.line_chart(weights, height=235)
+    if extreme and not outcome.result.fills.empty:
+        fills = outcome.result.fills
+        for side, label, color, symbol in (("buy", "买入", charts.GAIN, "triangle-up"),
+                                           ("sell", "卖出", charts.LOSS, "triangle-down")):
+            points = fills.loc[(fills.code == code) & (fills.side == side)]
+            if not points.empty:
+                if bond:
+                    label += "主标的"
+                positions.add_scatter(
+                    x=points.date, y=weights.loc[points.date].iloc[:, 0], name=label,
+                    mode="markers", marker=dict(symbol=symbol, color=color, size=11),
+                    text=points.reason, customdata=points.price,
+                    hovertemplate=label + " ¥%{customdata:.4f}<br>%{text}<extra></extra>")
+    chart(positions)
+    series.insert(0, "美东收盘日", dates)
+    if bond:
+        series["主标的仓位"] = weights.iloc[:, 0].map("{:.2%}".format)
+        series["国债仓位"] = weights.iloc[:, 1].map("{:.2%}".format)
+    else:
+        series["实际仓位"] = weights.iloc[:, 0].map("{:.2%}".format)
+    series.index = series.index.strftime("%Y-%m-%d")
+    st.dataframe(series.rename_axis("境内决策日").iloc[::-1], width="stretch", height=260)
+
+
+def control_comparison(nav: pd.Series, control: pd.Series, rf: float, *, premium: bool = False):
     if not nav.index.equals(control.index):
         st.warning("对照组交易日与策略不一致，已跳过比较。")
         return
     st.markdown("**样本外对照 · 相同回看期**")
-    st.caption("两组共用动态版逐窗选出的回看期、成交规则和费用。原版按正动量满仓或空仓，"
-               "可在「滚动验证」中单独选择原版重新训练。")
-    frame = pd.DataFrame({"动态仓位": nav, "原版动量": control})
+    if premium:
+        st.caption("两组沿用原动量策略的逐窗选参、波动目标、市场过滤和费用。仅在验证期比较溢价限制的影响。")
+        frame = pd.DataFrame({"原策略": control, "加入溢价过滤": nav})
+    else:
+        st.caption("两组共用动态版逐窗选出的回看期、成交规则和费用。原版按正动量满仓或空仓，"
+                   "可在「滚动验证」中单独选择原版重新训练。")
+        frame = pd.DataFrame({"动态仓位": nav, "原版动量": control})
     rows = []
     for label, series in frame.items():
         m = all_metrics(series, rf=rf)
         rows.append({"策略": label, "累计收益": m["total_return"], "最大回撤": m["max_drawdown"],
                      "年化波动": m["annual_volatility"], "夏普比率": m["sharpe"]})
+    if premium:
+        gain = rows[1]["累计收益"] - rows[0]["累计收益"]
+        draw = rows[1]["最大回撤"] - rows[0]["最大回撤"]
+        st.markdown(f"累计收益变化 **{gain * 100:+.2f} 个百分点**　·　"
+                    f"最大回撤幅度变化 **{-draw * 100:+.2f} 个百分点**")
     st.dataframe(pd.DataFrame(rows), hide_index=True, column_config={
         col: st.column_config.NumberColumn(format="percent") for col in ("累计收益", "最大回撤", "年化波动")
     })
@@ -184,7 +325,8 @@ def control_comparison(nav: pd.Series, control: pd.Series, rf: float):
 
 
 def _control(outcome, daily, labels):
-    control_comparison(daily.nav, outcome.validation.control.nav, outcome.spec.rf)
+    control_comparison(daily.nav, outcome.validation.control.nav, outcome.spec.rf,
+                       premium=outcome.spec.params.get("premium_filter", False))
 
 
 def _performance(outcome, daily, labels):
@@ -218,6 +360,8 @@ def _risk(outcome, daily, labels):
     if not r.weights.empty and r.n_fills:
         positions = r.weights.rename(columns=labels)
         positions["现金"] = r.cash / r.equity
+        if not r.dividends.empty:
+            positions["应收红利"] = r.receivable / r.equity
         st.markdown("**持仓变化**")
         chart(charts.line_chart(positions, stacked=True, height=290))
         st.markdown("**标的损益贡献**")
@@ -228,7 +372,7 @@ def _risk(outcome, daily, labels):
                          "slippage": "滑点", "pnl": "净损益", "contribution": "收益贡献",
                      }), column_config={"期末权重": st.column_config.NumberColumn(format="percent"),
                                        "收益贡献": st.column_config.NumberColumn(format="percent")})
-        st.caption("净损益含已清仓标的，按期末市值加累计净现金流计算。收益贡献以初始资金为分母。")
+        st.caption("净损益含已清仓标的及已确认红利。收益贡献以初始资金为分母。")
     if daily.volatility.notna().any():
         st.markdown("**滚动年化波动率 · 60 个交易日**")
         chart(charts.line_chart(daily[["volatility"]].rename(columns={"volatility": "年化波动率"}),
@@ -264,6 +408,16 @@ def _orders(outcome, daily, labels):
     codes = orders.code.unique().tolist()
     selected = st.multiselect("筛选标的", codes, format_func=labels.get, placeholder="全部标的")
     codes = selected or codes
+    if not r.dividends.empty and treasury.CODE in codes:
+        income = r.dividends.copy()
+        income["code"] = income.code.map(labels)
+        income["状态"] = income.pay_date.le(r.end).map({True: "已到账", False: "应收"})
+        st.markdown("**国债 ETF 现金分红**")
+        st.dataframe(income.rename(columns={
+            "code": "标的", "ex_date": "除息日", "pay_date": "场内发放日",
+            "shares": "登记份额", "per_share": "每份红利", "amount": "红利金额",
+        }), hide_index=True)
+        st.caption("红利已计入组合净值和标的损益。下方已平仓交易按成交价差和费用统计。")
     orders = orders[orders.code.isin(codes)].copy()
     orders["code"] = orders.code.map(labels)
     orders["side"] = orders.side.map({"buy": "买入", "sell": "卖出"})
@@ -359,7 +513,8 @@ def _audit(outcome, daily, labels):
     st.dataframe(checks_table(outcome.checks), hide_index=True)
     with st.expander("逐日现金核对"):
         st.dataframe(cash_ledger(r).rename_axis("交易日").rename(columns={
-            "opening": "期初现金", "flow": "成交净流入", "closing": "期末现金", "difference": "差额",
+            "opening": "期初现金", "flow": "成交净流入", "dividend": "红利到账",
+            "closing": "期末现金", "difference": "差额",
         }))
     with st.expander("运行清单与版本"):
         st.json(manifest.to_dict(), expanded=False)

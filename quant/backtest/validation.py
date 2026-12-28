@@ -11,6 +11,7 @@ import pandas as pd
 
 from ..analytics.metrics import all_metrics
 from ..data.calendar import TradingCalendar
+from ..data.premium import validate_premium
 from ..data.snapshot import Sample
 from ..exceptions import ConfigError
 from ..portfolio.cost import CostModel
@@ -62,7 +63,7 @@ def walk_forward(sample: Sample, codes: tuple[str, ...], plan: WalkForward, *,
                  cycle: str, hold_cash_when_negative: bool, initial_cash: float,
                  cost: CostModel, risk: RiskLimits, rf: float, benchmark: str | None,
                  target_vol_pct: int | None = None, market_filter: bool = True,
-                 weak_cap_pct: int = 0, warmup: int = 0,
+                 weak_cap_pct: int = 0, warmup: int = 0, premium_filter: bool = False,
                  progress: Callable[[int, int], None] | None = None) -> Validation:
     sessions = sample.sessions
     if cycle not in ("daily", "weekly", "monthly"):
@@ -75,6 +76,10 @@ def walk_forward(sample: Sample, codes: tuple[str, ...], plan: WalkForward, *,
     engine_args = dict(initial_cash=initial_cash, cost=cost, risk=risk,
                        risk_free_rate=rf, fill="next_open")
     managed = target_vol_pct is not None
+    if premium_filter:
+        if not managed:
+            raise ConfigError("溢价分位过滤需配合动态仓位动量策略使用。")
+        validate_premium(sample, codes, sessions[plan.train])
     original_args = dict(cycle=cycle, hold_cash_when_negative=hold_cash_when_negative)
     strategy_args = (dict(cycle=cycle, target_vol_pct=target_vol_pct, market_filter=market_filter,
                           weak_cap_pct=weak_cap_pct)
@@ -126,14 +131,19 @@ def walk_forward(sample: Sample, codes: tuple[str, ...], plan: WalkForward, *,
                                 warmup=sessions[plan.train - history], **engine_args)
         return engine.run(sessions[plan.train], sessions[-1])
 
-    result = evaluate(policy_cls, strategy_args)
+    # 固定原动量训练结果，只在连续验证账户上加入溢价限制，隔离选参变化的影响。
+    policy_args = {**strategy_args, "premium_filter": True} if premium_filter else strategy_args
+    result = evaluate(policy_cls, policy_args)
     _fold_metrics(folds, result, initial_cash, "test")
     control = None
     if managed:
-        # 只移除仓位控制，保留相同的逐窗选参，单独衡量风控的影响。
+        # 保留相同的逐窗选参，只移除本次要评估的限制。
         if progress:
             progress(total - 1, total)
-        control = evaluate(ScheduledMomentum, dict(cycle=cycle, hold_cash_when_negative=True))
+        if premium_filter:
+            control = evaluate(ScheduledManagedMomentum, strategy_args)
+        else:
+            control = evaluate(ScheduledMomentum, dict(cycle=cycle, hold_cash_when_negative=True))
         _fold_metrics(folds, control, initial_cash, "control")
     if progress:
         progress(total, total)

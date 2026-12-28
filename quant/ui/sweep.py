@@ -41,7 +41,7 @@ import numpy as np
 from ..exceptions import ConfigError
 from ..report.tables import FAILURE_COLUMN, sweep_table
 from . import keys
-from .presets import COST_PRESETS, FILL_MODES, MODE_SINGLE
+from .presets import COST_PRESETS, FILL_MODES, MODE_SINGLE, VIX_STRATEGIES, vix_exit_mode
 from .runner import RunOutcome, RunSpec
 from .schema import CYCLE_CHOICES, PARAM_SPECS, Kind
 
@@ -273,6 +273,10 @@ _NUMERIC_DEFAULTS: dict[str, tuple[int, ...]] = {
     "target_vol_pct": (12, 16, 20, 24),
     "weak_cap_pct": (0, 10, 20, 30, 40, 50),
     "lookback": (40, 60, 80),
+    "trend_days": (60, 120, 200),
+    "vix_budget_pct": (0, 10, 15, 20),
+    "buy_threshold": (30, 35, 40),
+    "sell_threshold": (12, 15, 18),
     "slots": (1, 2, 3),
 }
 
@@ -346,7 +350,7 @@ def axis_specs(strategy: str) -> tuple[AxisSpec, ...]:
                 choice_labels=("是", "否"),
                 default=_CHOICE_DEFAULTS.get(param.key, (bool(param.default),)),
             ))
-    return (*out, *_GLOBAL_AXES)
+    return (*out, *(a for a in _GLOBAL_AXES if strategy not in VIX_STRATEGIES or a.key != "fill"))
 
 
 def _as_int(value: Any) -> int:
@@ -737,6 +741,8 @@ def values_for_load(cell: Cell) -> dict[str, Any]:
             continue
         # 缺键就是框架 bug（`PARAM_SPECS` 与策略实现脱节），不该被吞。
         values[keys.param_key(spec.strategy, param.key)] = spec.params[param.key]
+    if spec.strategy == "vix_extreme":
+        values[keys.param_key(spec.strategy, "exit_mode")] = vix_exit_mode(spec.params)
 
     for name, widget in _FIELD_WIDGETS.items():
         values[widget] = getattr(spec, name)

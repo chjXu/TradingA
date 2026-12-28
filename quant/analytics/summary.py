@@ -69,11 +69,13 @@ def sanity_checks(result: BacktestResult) -> list[Check]:
 
     # 1. 净值恒等式。这是唯一的、逐日的、无法伪造的账面关系。
     reconstructed = result.cash + result.market_value
+    if not result.dividends.empty:
+        reconstructed += result.receivable
     gap = float((equity - reconstructed).abs().max()) if len(equity) else 0.0
     checks.append(Check(
         "净值恒等式",
         gap <= 1e-6,
-        f"|净值 − (现金 + 市值)| 最大 {gap:.3e}",
+        f"|净值 − (现金 + 市值{'' if result.dividends.empty else ' + 应收红利'})| 最大 {gap:.3e}",
     ))
 
     # 2. 非交易日净值必须平坦。不平就说明 carry-forward 漏了，

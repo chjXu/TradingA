@@ -54,7 +54,7 @@ class Record:
 
 def _names(spec: RunSpec) -> dict[str, str]:
     table = names.default_table()
-    return {code: label for code in spec.codes
+    return {code: label for code in spec.trading_codes
             if (label := table.name_of(code) or presets.ASSET_DEFAULT_NAMES.get(code))}
 
 
@@ -80,6 +80,8 @@ def bundle(outcome: RunOutcome) -> tuple[str, bytes]:
         "trades": round_trips(result.fills),
         "checks": pd.DataFrame([asdict(c) for c in outcome.checks]),
     }
+    if not result.dividends.empty:
+        tables["dividends"] = result.dividends
     if outcome.validation:
         tables.update(folds=outcome.validation.folds, trials=outcome.validation.trials)
         if outcome.validation.control is not None:
@@ -107,7 +109,7 @@ def bundle(outcome: RunOutcome) -> tuple[str, bytes]:
 
 
 def _universe(spec: RunSpec) -> list[str]:
-    return [*spec.codes, *([spec.benchmark] if spec.benchmark else [])]
+    return [*spec.trading_codes, *([spec.benchmark] if spec.benchmark else [])]
 
 
 def replay(record: Record, *, progress=None) -> RunOutcome:
@@ -120,7 +122,9 @@ def replay(record: Record, *, progress=None) -> RunOutcome:
 def can_reuse(record: Record, spec: RunSpec) -> bool:
     """只有行情请求一致时，才允许用原快照修改参数。"""
     original = RunSpec.from_payload(record.info["spec"])
-    return ("inputs" in record.info and original.codes == spec.codes
+    return ("inputs" in record.info and original.trading_codes == spec.trading_codes
+            and bool(original.params.get("premium_filter")) == bool(spec.params.get("premium_filter"))
+            and (original.strategy in presets.VIX_STRATEGIES) == (spec.strategy in presets.VIX_STRATEGIES)
             and original.benchmark == spec.benchmark and original.start == spec.start
             and original.end == spec.end and original.warmup == spec.warmup
             and original.common_start == spec.common_start and original.offline == spec.offline)
@@ -143,8 +147,12 @@ def original_sample(record: Record, spec: RunSpec) -> Sample:
                 BytesIO(source.read(f"inputs/{i}.csv")), index_col="date",
                 parse_dates=["date"], float_precision="round_trip", dtype=dtypes,
             )
-    sample = prepare_sample(DailySnapshot(None, frames), spec.codes, spec.benchmark,
-                            spec.start, spec.end, warmup=spec.warmup, common_start=spec.common_start)
+    # 国债模式保留原回测的实际边界和两只标的交易日并集，不随本地行情延长而改动。
+    start, end = spec.start, spec.end
+    if spec.params.get("idle_bond"):
+        start, end = record.info["start"], record.info["end"]
+    sample = prepare_sample(DailySnapshot(None, frames), spec.trading_codes, spec.benchmark,
+                            start, end, warmup=spec.warmup, common_start=spec.common_start)
     return Sample(sample.source, sample.sessions, (*sample.notes, "使用历史记录中保存的行情快照。"))
 
 
@@ -272,7 +280,8 @@ def _read_entry(path: Path, mtime_ns: int, size: int) -> Record | ScanRecord:
     ):
         raise ValueError("标的名称无效")
     spec = info["spec"]
-    if spec["strategy"] not in presets.STRATEGY_LABELS or not isinstance(spec["params"], dict):
+    if (spec["strategy"] not in presets.STRATEGY_LABELS or spec["strategy"] == presets.ALLOCATION_STRATEGY
+            or not isinstance(spec["params"], dict)):
         raise ValueError("策略配置无效")
     params = spec["params"]
     if spec["strategy"] == "managed_momentum":

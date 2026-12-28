@@ -8,8 +8,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from ..data import treasury
 from ..portfolio.cost import CostModel
 from ..strategy.momentum import MOMENTUM_PROFILES
+from ..strategy.vix_sp500 import VIX_PROFILES, VIX_STRATEGIES, VIX_THRESHOLD_STRATEGIES, VixThreshold
 
 __all__ = [
     "BACKTEST_MODES",
@@ -18,8 +20,16 @@ __all__ = [
     "DEFAULT_END",
     "DEFAULT_START",
     "DEFAULT_STRATEGY",
+    "DEFAULT_VALIDATION_STRATEGY",
+    "DEFAULT_SINGLE_STRATEGY",
+    "DEFAULT_MOMENTUM_STRATEGY",
+    "ALLOCATION_STRATEGY",
+    "VALIDATION_OPTIONS",
     "MOMENTUM_PROFILES",
     "VALIDATION_STRATEGIES",
+    "VIX_STRATEGIES",
+    "VIX_PROFILES",
+    "VIX_THRESHOLD_STRATEGIES",
     "ASSET_CATEGORIES",
     "ASSET_DEFAULT_CODES",
     "ASSET_DEFAULT_NAMES",
@@ -67,11 +77,28 @@ MODES: tuple[str, ...] = (MODE_SINGLE, MODE_SWEEP, MODE_BROWSE)
 
 MODE_VALIDATE = "滚动验证"
 MODE_COMPARE = "实验对比"
-BACKTEST_MODES = (MODE_SINGLE, MODE_SWEEP, MODE_VALIDATE, MODE_COMPARE)
-DEFAULT_STRATEGY = "momentum_growth"
+BACKTEST_MODES = (MODE_VALIDATE, MODE_SINGLE, MODE_SWEEP, MODE_COMPARE)
+ALLOCATION_STRATEGY = "multi_etf_primary"
+DEFAULT_STRATEGY = ALLOCATION_STRATEGY
+DEFAULT_VALIDATION_STRATEGY = DEFAULT_STRATEGY
+DEFAULT_SINGLE_STRATEGY = "vix_extreme"
+DEFAULT_MOMENTUM_STRATEGY = "momentum_growth"
+VIX_EXIT_MODES = {"cash": "清仓持有现金", "keep_half": "保留 50% 底仓", "idle_bond": "清仓转入十年国债 ETF"}
+
+
+def vix_exit_mode(params):
+    return "idle_bond" if params.get("idle_bond") else "keep_half" if params.get("keep_half") else "cash"
+
+
+# 通用 WalkForward 只接收动量策略。多 ETF 使用独立的联合选参和记录格式。
 VALIDATION_STRATEGIES = (*MOMENTUM_PROFILES, "momentum", "managed_momentum")
+VALIDATION_OPTIONS = (ALLOCATION_STRATEGY, *VALIDATION_STRATEGIES)
 STRATEGY_LABELS = {
+    ALLOCATION_STRATEGY: "多 ETF 动态资产配置 · 主验证版",
+    **{key: cls.name for key, cls in VIX_PROFILES.items()},
     **{key: cls.name for key, cls in MOMENTUM_PROFILES.items()},
+    "vix_threshold": VixThreshold.name,
+    "vix_sp500": "标普 500 · VIX 控仓",
     "buy_and_hold": "买入并持有",
     "diversification": "固定权重再平衡",
     "equal_weight": "等权买入并持有",
@@ -112,6 +139,7 @@ ASSET_DEFAULT_NAMES: dict[str, str] = {
     "513100": "纳指ETF国泰",
     "518880": "黄金ETF华安",
     "511090": "30年国债ETF鹏扬",
+    treasury.CODE: treasury.NAME,
     "159655": "标普500ETF华夏",
     "159659": "纳斯达克100ETF招商",
     "159509": "纳指科技ETF景顺",

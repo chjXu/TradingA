@@ -47,7 +47,17 @@ def restore(spec: RunSpec, plan: dict | None = None, *,
         keys.MAX_EXPOSURE: round(spec.risk.max_exposure * 100),
         keys.STOP: round(spec.risk.drawdown_stop * 100),
         keys.COMMON_START: spec.common_start, keys.OFFLINE: spec.offline,
+        keys.PREMIUM_FILTER: spec.params.get("premium_filter", False),
     }
+    if spec.strategy in presets.VIX_STRATEGIES:
+        # VIX 的单标的选择独立于多标的池。
+        values.pop(keys.ASSET_CATEGORY)
+        values.pop(keys.asset_codes_key(category))
+        if spec.strategy in presets.VIX_THRESHOLD_STRATEGIES:
+            values[keys.param_key(spec.strategy, "category")] = category
+            values[keys.param_key(spec.strategy, f"asset_{category}")] = spec.codes[0]
+        if spec.strategy == "vix_extreme":
+            values[keys.param_key(spec.strategy, "exit_mode")] = presets.vix_exit_mode(spec.params)
     if spec.strategy in presets.VALIDATION_STRATEGIES:
         values.update({keys.STRATEGY: spec.strategy, keys.VALIDATION_STRATEGY: spec.strategy})
     if plan:
@@ -66,6 +76,8 @@ def restore(spec: RunSpec, plan: dict | None = None, *,
     else:
         values.update({keys.STRATEGY: spec.strategy, keys.FILL: spec.fill, keys.WARMUP: spec.warmup})
         for key, value in {**default_params(spec.strategy, spec.codes), **spec.params}.items():
+            if key in ("premium_filter", "keep_half", "idle_bond"):
+                continue
             if key == "weights":
                 weights = value if isinstance(value, dict) else dict(zip(spec.codes, value, strict=True))
                 for code, weight in weights.items():
@@ -109,10 +121,21 @@ def _recent_label(record) -> str:
     spec = info["spec"]
     created = datetime.fromisoformat(info["created"]).astimezone()
     strategy = presets.STRATEGY_LABELS[spec["strategy"]]
+    if spec["strategy"] == "vix_extreme":
+        strategy += " · 起始日建仓" if spec.get("entry_on_start") else " · 旧版空仓起步"
+        if spec["params"].get("keep_half"):
+            strategy += " · 保留半仓"
+        elif spec["params"].get("idle_bond"):
+            strategy += " · 清仓转十年国债"
+    if spec["params"].get("premium_filter"):
+        strategy += " · 溢价过滤"
     if isinstance(record, archive.ScanRecord):
         kind = f"扫描 · {strategy} · {len(record.result.cells)} 组"
     else:
         kind = f"滚动验证 · {strategy}" if info["plan"] else strategy
+        if spec["strategy"] in presets.VIX_THRESHOLD_STRATEGIES:
+            p = spec["params"]
+            kind += f" · 买入 ≥ {p.get('buy_threshold', 35)} · 卖出 ≤ {p.get('sell_threshold', 15)}"
         if spec["strategy"] == "managed_momentum":
             p = spec["params"]
             kind += f" · 波动 {p.get('target_vol_pct', 12)}%"
@@ -194,9 +217,10 @@ def show_saved(spec: RunSpec, plan: WalkForward | None) -> bool:
         col.metric(label, value)
     if data.get("control_run_id"):
         try:
-            control_comparison(nav, record.control_nav(), spec.rf)
+            control_comparison(nav, record.control_nav(), spec.rf,
+                               premium=spec.params.get("premium_filter", False))
         except (QuantError, ValueError, TypeError, OSError, BadZipFile, KeyError) as exc:
-            st.warning(f"无法读取原版对照净值。{exc}")
+            st.warning(f"无法读取对照净值。{exc}")
     else:
         chart(charts.line_chart((nav - 1).to_frame("历史累计收益")))
     return True
@@ -205,6 +229,8 @@ def show_saved(spec: RunSpec, plan: WalkForward | None) -> bool:
 def _label(record):
     data = record.info
     name = presets.STRATEGY_LABELS.get(data["spec"]["strategy"], data["spec"]["strategy"])
+    if data["spec"]["params"].get("premium_filter"):
+        name += " · 溢价过滤"
     if data["plan"]:
         name += " · 样本外"
     return f"{name} · {data['run_id'][:6]} · {record.path.stem[-4:]}"

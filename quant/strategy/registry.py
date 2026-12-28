@@ -95,6 +95,7 @@ def _register_builtins() -> None:
     from .diversification import Diversification
     from .momentum import MOMENTUM_PROFILES, ManagedMomentum, MomentumStrategy
     from .trend_rotation import TrendRotation
+    from .vix_sp500 import KEY, THRESHOLD_KEY, VIX_PROFILES, VixSP500, VixThreshold
 
     register("buy_and_hold", "满仓买入并持有，只在首日建仓")(BuyAndHold)
     register("equal_weight", "等权买入并持有")(EqualWeight)
@@ -104,6 +105,10 @@ def _register_builtins() -> None:
         register(key, f"{cls.name}动量轮动，波动目标 {cls.target_pct}%，弱市仓位上限 40%")(cls)
     register("diversification", "固定权重再平衡")(Diversification)
     register("trend_rotation", "趋势分散轮动，按风险调整动量排序并限制持仓相关性")(TrendRotation)
+    register(KEY, "标普 500 ETF 趋势与 VIX 风险控制")(VixSP500)
+    register(THRESHOLD_KEY, "VIX 收盘达到高阈值建仓，回落到低阈值清仓")(VixThreshold)
+    for key, cls in VIX_PROFILES.items():
+        register(key, f"{cls.name} · 默认 VIX 收盘 ≥ {cls.buy} 建仓，≤ {cls.sell} 清仓")(cls)
 
 
 _register_builtins()

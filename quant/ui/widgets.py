@@ -12,15 +12,22 @@ if TYPE_CHECKING:  # ★ 只给类型用：`from __future__ import annotations` 
 
 from . import keys, market, runner, sweep
 from .presets import (
+    ALLOCATION_STRATEGY,
     ASSET_CATEGORIES,
     ASSET_DEFAULT_CODES,
     ASSET_DEFAULT_NAMES,
     COST_PRESETS,
     DEFAULT_BENCHMARK,
     DEFAULT_START,
-    DEFAULT_STRATEGY,
+    DEFAULT_SINGLE_STRATEGY,
+    DEFAULT_VALIDATION_STRATEGY,
     MOMENTUM_PROFILES,
+    VALIDATION_OPTIONS,
     VALIDATION_STRATEGIES,
+    VIX_PROFILES,
+    VIX_EXIT_MODES,
+    VIX_STRATEGIES,
+    VIX_THRESHOLD_STRATEGIES,
     FILL_MODES,
     MARKET_PERIOD_DEFAULT,
     MARKET_PERIODS,
@@ -46,7 +53,9 @@ from .schema import (
     default_ui,
     validate_params,
 )
-from ..data import names
+from ..data import names, treasury
+from ..data.vix import align_vix, load_vix
+from ..data.sources.csv_source import CsvSource
 from ..backtest.risk import RiskLimits
 from ..backtest.validation import WalkForward
 from ..data.calendar import latest_closed_session
@@ -81,8 +90,9 @@ def _parse_codes(text: str) -> list[str]:
     return list(seen)
 
 
-def _render_real_codes(errors: list[str]) -> list[str]:
+def _render_real_codes(errors: list[str], *, single: str | None = None) -> list[str]:
     """按资产类别和名称选择标的；代码只作为回测内部值传递。"""
+    category_key = keys.param_key(single, "category") if single else keys.ASSET_CATEGORY
     type_column, refresh_column = st.columns(
         [1.6, 1], vertical_alignment="bottom",
     )
@@ -90,9 +100,9 @@ def _render_real_codes(errors: list[str]) -> list[str]:
         category = st.selectbox(
             "资产类别",
             options=list(ASSET_CATEGORIES),
-            key=keys.ASSET_CATEGORY,
+            key=category_key,
             persist_state="session",
-            **_initial_index(keys.ASSET_CATEGORY, ASSET_CATEGORIES.index("ETF")),
+            **_initial_index(category_key, ASSET_CATEGORIES.index("ETF")),
         )
     with refresh_column:
         if st.button("更新", icon=":material/refresh:", key=keys.ASSET_LIST_REFRESH,
@@ -101,6 +111,16 @@ def _render_real_codes(errors: list[str]) -> list[str]:
 
     table = names.default_table()
     options, labels = _asset_choices(category, table)
+    if status := st.session_state.pop(keys.NAMES_STATUS, None):
+        st.caption(status)
+    if single:
+        key = keys.param_key(single, f"asset_{category}")
+        # 保留各方案和各类别自己的选择，不覆盖多标的策略的标的池。
+        pinned = [c for c in ASSET_DEFAULT_CODES[category] if c in labels]
+        options = pinned + [c for c in options if c not in pinned]
+        code = st.selectbox("标的名称", options, format_func=labels.get,
+                            key=key, persist_state="session")
+        return [code]
     selected_key = keys.asset_codes_key(category)
     defaults = [code for code in ASSET_DEFAULT_CODES[category] if code in options]
     codes = st.multiselect(
@@ -114,8 +134,6 @@ def _render_real_codes(errors: list[str]) -> list[str]:
     )
     if not codes:
         errors.append("至少要选择一个标的。")
-    if status := st.session_state.pop(keys.NAMES_STATUS, None):
-        st.caption(status)
     return list(codes)
 
 
@@ -617,7 +635,7 @@ def _validation_controls(strategy: str, errors: list[str]) -> tuple[dict, WalkFo
             disabled=not params["market_filter"], persist_state="session",
             help="站上 60 日均线的标的未过半时，仓位取此上限与波动目标推算仓位中的较小值。0 表示空仓。",
             **_initial(keys.VALIDATION_WEAK_CAP, 0))
-        st.caption("无正动量时留现金。每周和选股日复核仓位，同时测算相同回看期的原版表现。")
+        st.caption("无正动量时留现金。每周和选股日复核仓位。")
     else:
         params["hold_cash_when_negative"] = st.checkbox(
             "无正动量时持有现金", key=keys.VALIDATION_CASH,
@@ -679,6 +697,38 @@ def _risk_inputs() -> RiskLimits:
     return RiskLimits(cap / 100, exposure / 100, stop / 100)
 
 
+@st.cache_data(max_entries=24, show_spinner=False)
+def _treasury_dates(root, code, start, end, common, stamps):
+    """只读取本地快照。文件时间戳参与缓存键，修改参数不会重复读取同一份日线。"""
+    primary = CsvSource(root / "d_fqt1").get_bars(code, start, end)
+    vix = load_vix(root.parent / "VIX_History.csv", min_rows=1)
+    dates = treasury.local_bars(root).index
+    return treasury.effective_dates(align_vix(primary.index, vix), dates, common_start=common)
+
+
+def _treasury_hint(code, start, end, common, offline, errors):
+    root = runner.DEFAULT_CACHE_ROOT
+    paths = (root / "d_fqt1" / f"{code}.csv", root / "d_fqt0" / f"{treasury.CODE}.csv",
+             root.parent / "VIX_History.csv")
+    if end.isoformat() < treasury.LISTED or start.isoformat() > treasury.DIVIDENDS_THROUGH:
+        errors.append(f"回测区间须与十年国债 ETF 可用期相交（{treasury.LISTED} 至 {treasury.DIVIDENDS_THROUGH}）。")
+        return
+    if start.isoformat() < treasury.LISTED:
+        st.caption(f"十年国债 ETF 于 {treasury.LISTED} 上市。" +
+                   ("从首个共同报价日建仓。取消勾选可保留上市前的主标的交易。" if common else
+                    "保留上市前的主标的交易，空仓时持现金，首次取得国债报价后再转入。"))
+    try:
+        stamps = tuple(path.stat().st_mtime_ns for path in paths)
+        first, last = _treasury_dates(root, code, start, end, common, stamps)
+    except (OSError, ValueError, QuantError) as exc:
+        # 恢复档案时允许本地文件已移除，原始价格与分红均保存在档案中。
+        if offline and not st.session_state.get(keys.ARCHIVED):
+            errors.append(f"无法确定国债回测区间。{exc}")
+        return
+    st.caption(f"本地行情预计回测区间为 {first:%Y-%m-%d} 至 {last:%Y-%m-%d}。"
+               + ("" if offline else "联网更新后以实际覆盖为准。"))
+
+
 def render_config_panel(modes: Sequence[str]) -> tuple[dict[str, Any], list[str]]:
     """始终展示研究模式与运行按钮，侧栏仅放本次研究的配置。"""
     from ..strategy.registry import available
@@ -689,43 +739,103 @@ def render_config_panel(modes: Sequence[str]) -> tuple[dict[str, Any], list[str]
         mode = _render_mode_bar(modes)
     if mode == MODE_COMPARE:
         return {"mode": mode}, []
-    strategies = available()
     if mode == MODE_BROWSE:
-        return _render_browse_config_panel(strategies, errors)
+        return _render_browse_config_panel(available(), errors)
 
     validation = mode == MODE_VALIDATE
     plan = None
     with st.sidebar:
         st.subheader("研究参数", icon=":material/tune:")
-        codes = _render_real_codes(errors)
         if validation:
-            strategy = st.selectbox("验证策略", VALIDATION_STRATEGIES,
+            strategy = st.selectbox("验证策略", VALIDATION_OPTIONS,
                                     format_func=STRATEGY_LABELS.get, key=keys.VALIDATION_STRATEGY,
                                     persist_state="session", on_change=_sync_strategy,
                                     args=(keys.VALIDATION_STRATEGY, keys.STRATEGY),
-                                    **_initial_index(keys.VALIDATION_STRATEGY, VALIDATION_STRATEGIES.index(DEFAULT_STRATEGY)))
+                                    **_initial_index(keys.VALIDATION_STRATEGY,
+                                                     VALIDATION_OPTIONS.index(DEFAULT_VALIDATION_STRATEGY)))
+            if strategy == ALLOCATION_STRATEGY:
+                st.caption("原五只 ETF · 每周复核 · 仅使用本地快照")
+                st.caption("训练 252 日，样本外验证 63 日。每轮比较 20、40、60、80 日动量，"
+                           "最多持有 2、3、5 只，目标波动率 16% 或 20%。")
+                return {"mode": mode, "strategy": strategy}, []
+
+        latest = latest_closed_session().date()
+        selected = st.session_state.get(keys.STRATEGY, DEFAULT_SINGLE_STRATEGY)
+        if not validation and selected in VIX_THRESHOLD_STRATEGIES:
+            codes = _render_real_codes(errors, single=selected)
+        elif not validation and selected in VIX_STRATEGIES:
+            from ..strategy.vix_sp500 import CODE
+            codes = [CODE]
+            st.caption("固定标的 · 标普500ETF华夏")
+        else:
+            codes = _render_real_codes(errors)
+        if validation:
             raw_params, plan = _validation_controls(strategy, errors)
         else:
-            options = [*MOMENTUM_PROFILES, *(s for s in strategies if s not in MOMENTUM_PROFILES)]
+            strategies = available()
+            profiles = [*VIX_PROFILES, *MOMENTUM_PROFILES]
+            options = [*profiles, *(s for s in strategies if s not in profiles)]
             strategy = st.selectbox(
                 "策略", options, key=keys.STRATEGY, persist_state="session",
                 format_func=lambda s: STRATEGY_LABELS.get(s, strategies[s]),
                 on_change=_sync_strategy, args=(keys.STRATEGY, keys.VALIDATION_STRATEGY),
-                **_initial_index(keys.STRATEGY, options.index(DEFAULT_STRATEGY)),
+                **_initial_index(keys.STRATEGY, options.index(DEFAULT_SINGLE_STRATEGY)),
             )
-            with st.expander("策略参数", expanded=strategy in (*VALIDATION_STRATEGIES, "trend_rotation"),
+            with st.expander("策略参数", expanded=strategy in (*VALIDATION_STRATEGIES, "trend_rotation", *VIX_STRATEGIES),
                              icon=":material/tune:"):
                 if strategy in MOMENTUM_PROFILES:
                     _profile_caption(strategy)
+                if strategy in VIX_PROFILES:
+                    from .vix_study import profile_example
+
+                    profile = profile_example(strategy)
+                    # 仅给首次进入的控件设初值。沿用用户改动及已恢复的档案。
+                    st.session_state.setdefault(keys.START, _parse_date(profile.start))
+                    st.session_state.setdefault(keys.END, min(_parse_date(profile.end), latest))
+                    st.session_state.setdefault(keys.REAL_BENCHMARK, "none")
+                    st.session_state.setdefault(keys.OFFLINE, profile.offline)
+                    if strategy == "vix_extreme":
+                        st.markdown("**起始日开盘买入 · 目标仓位 100%**")
                 raw_params = _render_params(strategy, codes)
+                if strategy == "vix_extreme":
+                    exit_key = keys.param_key(strategy, "exit_mode")
+                    mode_after_sale = st.selectbox(
+                        "卖出后资金安排", list(VIX_EXIT_MODES), format_func=VIX_EXIT_MODES.get,
+                        key=exit_key, persist_state="session", **_initial_index(exit_key, 0))
+                    if mode_after_sale != "cash":
+                        raw_params[mode_after_sale] = True
+                if raw_params.get("idle_bond"):
+                    st.caption(f"VIX ≤ 下阈值时卖出主标的并买入{treasury.NAME}，"
+                               "VIX ≥ 上阈值时卖出国债并买回主标的。只在信号触发时切换。")
+                    st.caption("国债使用本地不复权日线，含现金分红。回测截止日取共同数据的末日。")
+                elif raw_params.get("keep_half"):
+                    st.caption("VIX ≤ 下阈值时减到半仓，VIX ≥ 上阈值时恢复满仓。"
+                               "两次调仓之间持有份额不变，仓位随价格浮动。")
+                elif strategy in VIX_THRESHOLD_STRATEGIES:
+                    first = "首次建仓后" if strategy == "vix_extreme" else "空仓起步，"
+                    st.caption(f"{first}VIX ≥ 上阈值时买入，VIX ≤ 下阈值时清仓。两线之间保持原仓位。")
+                if strategy == "vix_sp500":
+                    st.caption("只读取本地 VIX 日线。预算与分档均关闭时仅按均线调仓。"
+                               "实际仓位与目标相差不足 5 个百分点时不调仓，清仓除外。")
                 if strategy == "trend_rotation":
                     st.caption("需 120 根有效日线。收盘高于 120 日均线、20 日和回看期涨幅均为正才参与。相关系数达到 0.85 时跳过后选标的。")
 
-        latest = latest_closed_session().date()
+        premium = False
+        if strategy in (*MOMENTUM_PROFILES, "managed_momentum"):
+            premium = st.checkbox("动态溢价分位过滤", key=keys.PREMIUM_FILTER, persist_state="session",
+                                  help="需本地 ETF 不复权收盘价与历史单位净值。默认关闭。")
+            if premium:
+                raw_params["premium_filter"] = True
+                st.caption("每只 ETF 与自身此前 252 个观测比较，滞后 3 个交易日。正溢价达到第 80 分位"
+                           "暂停加仓，达到第 95 分位将原目标上限减半。仅支持次日开盘成交。")
+                if not validation:
+                    st.caption("单次回测和扫描需要在起始日前备足分位历史。原五只 ETF 的本地缓存可从 2025-05-07 起使用。")
         left, right = st.columns(2)
-        start = left.date_input("起始日期", key=keys.START, persist_state="session",
+        # 日期控件默认只能往前选十年，VIX 历史回测的起止日期都可能更早。
+        earliest = _dt.date(1990, 1, 1) if strategy in VIX_STRATEGIES else None
+        start = left.date_input("起始日期", key=keys.START, persist_state="session", min_value=earliest,
                                 **_initial(keys.START, _parse_date(DEFAULT_START)))
-        end = right.date_input("截止日期", key=keys.END, persist_state="session",
+        end = right.date_input("截止日期", key=keys.END, persist_state="session", min_value=earliest,
                                **_initial(keys.END, latest))
         if start is None or end is None:
             errors.append("请补全回测起止日期。")
@@ -748,7 +858,13 @@ def render_config_panel(modes: Sequence[str]) -> tuple[dict[str, Any], list[str]
                                        help=COST_PRESETS[_current_choice(keys.COST, COST_PRESETS)],
                                        persist_state="session")
             st.caption(COST_PRESETS[cost_preset])
-            if validation:
+            if strategy in VIX_STRATEGIES or (premium and not validation):
+                fill = "next_open"
+                warmup = st.number_input("预热交易日", 0, 250, step=5, key=keys.WARMUP,
+                                         persist_state="session", **_initial(keys.WARMUP, 100 if premium else 120))
+                st.caption("首笔在起始日开盘撮合，后续收盘信号在下一交易日开盘成交。"
+                           if strategy == "vix_extreme" else "境内收盘计算信号，下一交易日开盘成交。")
+            elif validation:
                 fill = "next_open"
                 warmup = st.number_input("首轮训练前预热交易日", 0, 250, step=5,
                                          key=keys.VALIDATION_WARMUP, persist_state="session",
@@ -766,12 +882,14 @@ def render_config_panel(modes: Sequence[str]) -> tuple[dict[str, Any], list[str]
             offline = st.toggle("仅使用本地快照", key=keys.OFFLINE, persist_state="session",
                                 help="读取已缓存的前复权日线，可能早于请求截止日。")
             _render_real_cache()
+        if strategy == "vix_extreme" and raw_params.get("idle_bond") and codes and start < end:
+            _treasury_hint(codes[0], start, end, common, offline, errors)
 
     axes = None
     metric = sweep.HEAT_METRICS[0].key
     if mode == MODE_SWEEP:
         with st.container(border=True):
-            axes, metric, problems = _render_sweep(strategy)
+            axes, metric, problems = _render_sweep(strategy, premium=premium)
             errors.extend(problems)
     if not validation:
         errors.extend(validate_params(strategy, raw_params, codes))
@@ -1029,7 +1147,7 @@ def _render_errors(errors: Sequence[str]) -> None:
 
 
 def _render_sweep(
-    strategy: str,
+    strategy: str, *, premium: bool = False,
 ) -> tuple[tuple[sweep.SweepAxis, ...] | None, str, list[str]]:
     """扫描设置：两个轴 + 各自的取值编辑器 + 看哪个指标。
 
@@ -1043,6 +1161,8 @@ def _render_sweep(
     `StreamlitDuplicateElementKey`——整个页面白屏。
     """
     specs = sweep.axis_specs(strategy)
+    if premium:
+        specs = tuple(axis for axis in specs if axis.key != "fill")
     by_key = {spec.key: spec for spec in specs}
     options = list(by_key)
     errors: list[str] = []

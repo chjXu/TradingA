@@ -16,6 +16,9 @@ from ..backtest.validation import Validation, WalkForward, walk_forward
 from ..data.base import DataSource
 from ..data.cache import DEFAULT_CACHE_ROOT, DiskBarCache
 from ..data.snapshot import Sample, prepare_sample
+from ..data.premium import validate_premium, with_premium
+from ..data.vix import validate_vix, with_vix
+from ..data import treasury
 from ..data.sources.csv_source import CsvSource
 from ..data.calendar import latest_closed_session
 from ..data.sources import FallbackSource, HttpQuoteSource, QstockSource
@@ -28,6 +31,7 @@ from ..exceptions import (
     QuantError,
 )
 from ..strategy.registry import build
+from ..strategy import vix_sp500
 from ..utils import normalize_date
 from .presets import (
     COST_PRESETS,
@@ -100,6 +104,9 @@ class RunSpec:
         # `RunSpec(codes=["A"]) != RunSpec(codes=("A",))`，而
         # `from_payload` 造出来的是 tuple——往返测试会假失败。
         object.__setattr__(self, "codes", tuple(self.codes))
+        if self.strategy in vix_sp500.VIX_PROFILES:
+            profile = vix_sp500.VIX_PROFILES[self.strategy]
+            object.__setattr__(self, "params", profile.thresholds(self.params))
         if self.strategy in MOMENTUM_PROFILES:
             profile = MOMENTUM_PROFILES[self.strategy]
             profile.check_params(self.params)
@@ -117,6 +124,13 @@ class RunSpec:
 
     # -------------------------------------------------------------- 引擎接口
 
+    @property
+    def trading_codes(self) -> tuple[str, ...]:
+        """配置仍只选择一个主标的，国债模式的实际行情和订单包含两只。"""
+        if self.strategy == "vix_extreme" and self.params.get("idle_bond"):
+            return (*self.codes, treasury.CODE)
+        return self.codes
+
     def to_build_spec(self) -> dict:
         """→ `strategy.registry.build()` 要的那种单一 mapping。"""
         return {"name": self.strategy, "codes": list(self.codes), **self.params}
@@ -128,6 +142,7 @@ class RunSpec:
         return {
             "v": CACHE_SCHEMA_VERSION,
             "strategy": self.strategy,
+            **({"entry_on_start": True} if self.strategy == "vix_extreme" else {}),
             "codes": list(self.codes),
             "params": self.params,
             "start": self.start,
@@ -153,6 +168,10 @@ class RunSpec:
                 f"缓存的配置版本是 {version}，当前是 {CACHE_SCHEMA_VERSION}，"
                 "请重新运行一次回测"
             )
+        # 旧极端恐慌型档案从空仓等待 36，按等价的自定义阈值策略复现。
+        if data.get("strategy") == "vix_extreme" and not data.pop("entry_on_start", False):
+            data["strategy"] = vix_sp500.THRESHOLD_KEY
+            data["params"] = vix_sp500.ExtremePanicVix.thresholds(data.get("params"))
         data["codes"] = tuple(data.get("codes", ()))
         data["risk"] = RiskLimits(**data.get("risk", {}))
         return cls(**data)
@@ -242,6 +261,15 @@ def prepare(spec: RunSpec, *, extra_bars: int = 0) -> Sample:
     channel = channel_note(source)
     if channel:
         notes.append(channel)
+    if spec.params.get("premium_filter"):
+        sample = with_premium(sample, spec.codes, spec.benchmark, DEFAULT_CACHE_ROOT.parent / "premium")
+    if spec.strategy in vix_sp500.VIX_STRATEGIES:
+        sample = with_vix(sample, spec.codes[0], spec.benchmark,
+                          DEFAULT_CACHE_ROOT.parent / "VIX_History.csv",
+                          close_only=spec.strategy in vix_sp500.VIX_THRESHOLD_STRATEGIES)
+        if spec.params.get("idle_bond"):
+            codes = [*spec.codes, *([spec.benchmark] if spec.benchmark else [])]
+            sample = treasury.with_treasury(sample, codes, DEFAULT_CACHE_ROOT, common_start=spec.common_start)
     return Sample(sample.source, sample.sessions, (*sample.notes, *notes))
 
 
@@ -264,6 +292,33 @@ def run(spec: RunSpec, *, sample: Sample | None = None,
         stage = "运行回测"
         sample = sample or prepare(spec)
         notices = list(sample.notes)
+        if spec.params.get("premium_filter"):
+            if not plan:
+                validate_premium(sample, spec.codes, sample.sessions[0])
+            notices.append("溢价取同日不复权收盘价与单位净值之比减一，延后至少 3 个交易日使用。"
+                           "使用历史净值估算，非盘中 IOPV。")
+        if spec.strategy in vix_sp500.VIX_STRATEGIES:
+            bars = sample.source.get_bars(spec.codes[0], sample.sessions[0], sample.sessions[-1])
+            validate_vix(bars, close_only=spec.strategy in vix_sp500.VIX_THRESHOLD_STRATEGIES)
+            last = str(int(bars.vix_date.iloc[-1]))
+            notices.append(f"VIX 使用本地 Cboe 日线，本期最后可见的美东收盘日为 "
+                           f"{last[:4]}-{last[4:6]}-{last[6:]}。VIX 信号在境内收盘确定，下一交易日开盘撮合。")
+            if strategy.opening_orders:
+                notices.append("极端恐慌型在首个可交易日开盘尝试满仓建仓，首次买入不受 VIX 上阈值限制。")
+            if spec.strategy in vix_sp500.VIX_THRESHOLD_STRATEGIES:
+                entry = "再入场" if strategy.opening_orders else "建仓"
+                exit_action = "清仓"
+                if spec.params.get("keep_half"):
+                    entry, exit_action = "恢复满仓", "减至半仓"
+                if spec.params.get("idle_bond"):
+                    treasury.validate_treasury(sample)
+                    entry, exit_action = "卖出国债并买回主标的", "清仓并转入十年国债 ETF"
+                    notices.append("十年国债 ETF 按本地不复权日线成交。按除息日前收盘持仓确权，"
+                                   "除息日计入应收红利，场内发放日转为现金。")
+                notices.append(f"VIX 收盘 ≥ {strategy.params['buy_threshold']} {entry}，"
+                               f"≤ {strategy.params['sell_threshold']} {exit_action}。区间内保持原持仓。")
+            elif not strategy.params["vix_budget_pct"] and not strategy.params["peak_guard"]:
+                notices.append("本次为仅均线对照，VIX 不参与仓位决策。")
         execution = dict(initial_cash=spec.initial_cash, cost=cost_model_for(spec.cost_preset),
                          benchmark=spec.benchmark, risk=spec.risk)
         validation = None
@@ -274,6 +329,7 @@ def run(spec: RunSpec, *, sample: Sample | None = None,
                 hold_cash_when_negative=spec.params.get("hold_cash_when_negative", True),
                 target_vol_pct=strategy.params["target_vol_pct"] if managed else None,
                 weak_cap_pct=strategy.params.get("weak_cap_pct", 0),
+                premium_filter=strategy.params.get("premium_filter", False),
                 market_filter=strategy.params.get("market_filter", True), warmup=spec.warmup,
                 rf=spec.rf, progress=progress, **execution,
             )
@@ -342,11 +398,25 @@ def _preflight(spec: RunSpec) -> None:
     if not spec.codes:
         raise ConfigError("至少要选一个标的。")
     check_window(spec.start, spec.end)
+    if spec.params.get("premium_filter"):
+        if spec.strategy not in (*MOMENTUM_PROFILES, "managed_momentum") or spec.fill != "next_open":
+            raise ConfigError("溢价分位过滤仅支持动态仓位动量策略和次日开盘成交。")
+        if any(not code.isascii() or not code.isdigit() or len(code) != 6 for code in spec.codes):
+            raise ConfigError("溢价分位过滤需要六位 ETF 行情代码。")
+    if spec.strategy in vix_sp500.VIX_STRATEGIES:
+        if len(spec.codes) != 1:
+            raise ConfigError("VIX 策略每次需选择一个标的。")
+        if spec.params.get("idle_bond") and treasury.CODE in spec.codes:
+            raise ConfigError("主标的与空仓期的十年国债 ETF 不能相同。")
+        if spec.strategy == vix_sp500.KEY and spec.codes != (vix_sp500.CODE,):
+            raise ConfigError("标普 500 策略仅使用标普500ETF华夏。")
+        if spec.fill != "next_open":
+            raise ConfigError("VIX 策略只支持次日开盘成交。")
     if len(set(spec.codes)) != len(spec.codes):
         repeated = sorted({c for c in spec.codes if list(spec.codes).count(c) > 1})
         raise ConfigError(f"标的不能重复：{repeated}")
 
-    if spec.benchmark and spec.benchmark in spec.codes:
+    if spec.benchmark and spec.benchmark in spec.trading_codes:
         # 引擎也会拦（同样的 ConfigError），但在这一层拦能给出一句更具体的
         # 改法——而这是界面最容易让用户撞上的一堵墙。
         raise ConfigError(

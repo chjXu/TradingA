@@ -32,12 +32,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Callable, Mapping, Sequence
 
 from ..strategy.periodic_rebalance import CYCLES
-from .presets import ASSET_DEFAULT_WEIGHTS, MOMENTUM_PROFILES
+from ..data import treasury
+from .presets import ASSET_DEFAULT_WEIGHTS, MOMENTUM_PROFILES, VIX_PROFILES, VIX_THRESHOLD_STRATEGIES
 
 __all__ = [
     "CYCLE_CHOICES",
@@ -267,6 +268,22 @@ PARAM_SPECS: dict[str, list[ParamSpec]] = {
         ParamSpec(key="cycle", label="调仓周期", kind=Kind.CYCLE, default="monthly",
                   help="回测首日及各周期首个交易日收盘决策。默认按下一交易日开盘撮合。"),
     ],
+    "vix_threshold": [
+        ParamSpec(key="buy_threshold", label="VIX 上阈值（买入）", kind=Kind.INT, default=35,
+                  minimum=2, maximum=200, step=1, help="已知的 VIX 收盘值大于或等于此值时，目标为满仓。"),
+        ParamSpec(key="sell_threshold", label="VIX 下阈值（卖出）", kind=Kind.INT, default=15,
+                  minimum=1, maximum=199, step=1, help="已知的 VIX 收盘值小于或等于此值时，按所选规则卖出。"),
+    ],
+    "vix_sp500": [
+        ParamSpec(key="trend_days", label="趋势均线（交易日）", kind=Kind.INT, default=120,
+                  minimum=20, maximum=250, step=5, help="ETF 收盘价高于均线时，趋势仓位上限为 100%。"),
+        ParamSpec(key="weak_cap_pct", label="均线下方仓位上限（%）", kind=Kind.INT, default=40,
+                  minimum=0, maximum=100, step=5, help="收盘价等于或低于均线时生效。"),
+        ParamSpec(key="vix_budget_pct", label="VIX 风险预算（%）", kind=Kind.INT, default=10,
+                  minimum=0, maximum=50, step=1, help="预算除以 VIX 近 20 个美股交易日收盘均值。0 关闭此限制。"),
+        ParamSpec(key="peak_guard", label="附加 VIX 三日高值分档", kind=Kind.BOOL, default=False,
+                  help="最近三个美股交易日最高收盘值达到 20、25、30 时，目标仓位分别不超过 70%、40%、20%。"),
+    ],
     "managed_momentum": [
         ParamSpec(key="days", label="动量回看收盘价数量", kind=Kind.INT, default=61,
                   minimum=2, maximum=250, step=1, help="61 个收盘价对应 60 日涨幅。"),
@@ -313,6 +330,9 @@ PARAM_SPECS: dict[str, list[ParamSpec]] = {
 # 命名方案只开放回看期和选股周期。扫描时也不能改写固定的风险参数。
 for _profile in MOMENTUM_PROFILES:
     PARAM_SPECS[_profile] = [p for p in PARAM_SPECS["managed_momentum"] if p.key in ("days", "cycle")]
+for _profile, _cls in VIX_PROFILES.items():
+    PARAM_SPECS[_profile] = [replace(p, default=_cls.thresholds()[p.key])
+                             for p in PARAM_SPECS["vix_threshold"]]
 
 
 # ----------------------------------------------------------------- 派生
@@ -325,7 +345,7 @@ def default_ui(name: str, codes: Sequence[str]) -> dict:
     * `default_ui` → 界面要的形状。weights **永远是 `dict[code, float]`**，
       两种 `Kind` 一样。
     * `default_params` → `build()` 要的形状。weights 是 dict **或** list。
-      收益型和稳健型还会补入各自固定的风险设置，供历史记录复现。
+      命名策略还会补入各自固定的参数，供历史记录复现。
 
     界面上"恢复默认"按钮取前者，`RunSpec.params` 存后者。`validate_params`
     收的是前者。
@@ -351,6 +371,13 @@ def params_from_ui(name: str, raw_ui: Mapping[str, Any], codes: Sequence[str]) -
     状态里就是缺键。
     """
     params: dict = MOMENTUM_PROFILES[name].risk_params() if name in MOMENTUM_PROFILES else {}
+    # 该开关决定是否加载额外行情，不能作为共享同一份快照的扫描轴。
+    if name in (*MOMENTUM_PROFILES, "managed_momentum") and raw_ui.get("premium_filter"):
+        params["premium_filter"] = True
+    if name == "vix_extreme":
+        for key in ("keep_half", "idle_bond"):
+            if raw_ui.get(key):
+                params[key] = True
     for spec in PARAM_SPECS.get(name, []):
         value = raw_ui.get(spec.key, spec.default)
         params[spec.key] = spec.to_spec(value, codes) if spec.to_spec else value
@@ -393,6 +420,13 @@ def validate_params(
         # 走到这里说明注册表里有策略但没写 schema，是框架 bug 而不是用户错误。
         errors.append(f"策略 {name!r} 还没有界面参数定义（schema 缺失，属于框架 bug）。")
         return errors
+
+    if name in VIX_THRESHOLD_STRATEGIES:
+        if raw_ui.get("idle_bond") and treasury.CODE in codes:
+            errors.append("主标的与空仓期的十年国债 ETF 不能相同。")
+        buy, sell = raw_ui.get("buy_threshold"), raw_ui.get("sell_threshold")
+        if type(buy) is int and type(sell) is int and buy <= sell:
+            errors.append("VIX 买入阈值须高于卖出阈值。")
 
     for spec in PARAM_SPECS[name]:
         raw = raw_ui.get(spec.key)

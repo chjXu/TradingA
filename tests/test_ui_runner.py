@@ -172,6 +172,8 @@ def _calendar() -> TradingCalendar:
 
 
 def _spec(name: str = "momentum", codes: tuple[str, ...] = CODES, **kwargs) -> RunSpec:
+    if name in ("vix_sp500", "vix_threshold", "vix_extreme", "vix_balanced"):
+        codes = ("159655",)
     kwargs.setdefault("start", START)
     kwargs.setdefault("end", END)
     return RunSpec(strategy=name, codes=codes,
@@ -204,6 +206,15 @@ def _offline_quotes(request, make_offline_real):
 
 class TestEveryStrategyRuns:
     """★ 全套里最有牙的一条。"""
+
+    @pytest.fixture(autouse=True)
+    def local_vix(self, tmp_path, monkeypatch):
+        from quant.ui import runner
+        monkeypatch.setattr(runner, "DEFAULT_CACHE_ROOT", tmp_path / "bars")
+        dates = pd.bdate_range("2022-11-01", "2023-12-31")
+        vix = pd.DataFrame({"DATE": dates.strftime("%m/%d/%Y"), "CLOSE": 18.})
+        vix.loc[dates == "2023-03-01", "CLOSE"] = 36.
+        vix.to_csv(tmp_path / "VIX_History.csv", index=False)
 
     @pytest.mark.parametrize("name", sorted(available()))
     def test_defaults_reach_the_engine_and_produce_fills(self, name):

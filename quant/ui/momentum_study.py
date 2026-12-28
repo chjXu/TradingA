@@ -23,7 +23,7 @@ def example(train: int = 252) -> tuple[runner.RunSpec, WalkForward]:
     return spec, WalkForward((21, 41, 61, 81), train, 63, "sharpe")
 
 
-def profile_example(strategy: str = presets.DEFAULT_STRATEGY, train: int = 252):
+def profile_example(strategy: str = presets.DEFAULT_MOMENTUM_STRATEGY, train: int = 252):
     """两套命名策略共用原研究的五只标的、训练窗口、成本与本地快照设置。"""
     spec, plan = example(train)
     params = dict(cycle="monthly", **presets.MOMENTUM_PROFILES[strategy].risk_params())

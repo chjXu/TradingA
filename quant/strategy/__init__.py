@@ -18,6 +18,7 @@ from .buy_and_hold import BuyAndHold, EqualWeight
 from .diversification import Diversification
 from .momentum import GrowthMomentum, ManagedMomentum, MomentumStrategy, StableMomentum
 from .trend_rotation import TrendRotation
+from .vix_sp500 import BalancedVix, ExtremePanicVix, VixSP500, VixThreshold
 from .periodic_rebalance import CYCLES, RebalanceRule
 from .registry import available, build, register
 
@@ -32,6 +33,10 @@ __all__ = [
     "GrowthMomentum",
     "StableMomentum",
     "TrendRotation",
+    "VixSP500",
+    "VixThreshold",
+    "ExtremePanicVix",
+    "BalancedVix",
     "Diversification",
     "RebalanceRule",
     "CYCLES",

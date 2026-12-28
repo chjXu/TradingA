@@ -69,6 +69,15 @@ class BacktestResult:
     manifest: RunManifest | None = None
     orders: pd.DataFrame = field(default_factory=pd.DataFrame)
     risk_events: pd.DataFrame = field(default_factory=pd.DataFrame)
+    dividends: pd.DataFrame = field(default_factory=pd.DataFrame)
+
+    @property
+    def receivable(self) -> pd.Series:
+        """除息日到发放日前一日的应收红利，含期末尚未发放的款项。"""
+        balance = pd.Series(0., index=self.equity.index)
+        for event in self.dividends.itertuples():
+            balance.loc[(balance.index >= event.ex_date) & (balance.index < event.pay_date)] += event.amount
+        return balance
 
     # ------------------------------------------------------------ 便捷访问
 

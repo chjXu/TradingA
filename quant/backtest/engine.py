@@ -144,15 +144,41 @@ class BacktestEngine:
         self.strategy.on_start(run_ctx)
 
         execute_first = _FILL_MODES[self.fill][0]
+        # 首次建仓方向与权重在读取行情前已固定。后续信号仍只能在收盘后产生。
+        opening = getattr(self.strategy, "opening_orders", ())
+        # 仅显式使用不复权价格的标的派息。其余标的继续使用原前复权口径。
+        distributions = {}
+        for code in getattr(self.strategy, "cash_dividend_codes", ()):
+            frame = portal.raw(code)
+            for day, row in frame.loc[frame.cash_dividend > 0].iterrows():
+                pay = pd.to_datetime(int(row.dividend_pay_date), format="%Y%m%d")
+                distributions.setdefault(day, []).append((code, row.cash_dividend, pay))
+        dividends = []
+        payments = {}
+        if opening and self.fill != "next_open":
+            raise ConfigError("起始日开盘建仓需使用次日开盘成交模式。")
         prev_date: pd.Timestamp | None = None
 
         for dt in sessions:
+            # 除息日开盘前按昨日持仓确权，随后即使卖出也能在发放日收到现金。
+            for code, per_share, pay in distributions.get(dt, ()):
+                amount = portfolio.accrue_dividend(code, per_share)
+                if amount:
+                    dividends.append((code, dt, pay, portfolio.position(code).shares, per_share, amount))
+                    payments[pay] = payments.get(pay, 0.) + amount
+            if dt in payments:
+                portfolio.pay_dividend(payments.pop(dt))
             view = portal.advance(dt)
             bars = self._bars_on(portal, dt)
             closes = {code: float(bar["close"]) for code, bar in bars.items()}
 
             day_fills = []
             if execute_first:
+                if opening and all(o.code in bars and bars[o.code]["volume"] > 0 for o in opening):
+                    initial = risk.apply(dt, portfolio.view(), opening)
+                    prices = {o.code: bars[o.code]["open"] for o in opening}
+                    broker.submit(initial, dt, prices)
+                    opening = ()
                 day_fills = self._execute(broker, recorder, dt, bars, closes)
 
             portfolio.mark(closes)
@@ -233,6 +259,9 @@ class BacktestEngine:
         )
         result = replace(
             result,
+            dividends=pd.DataFrame(dividends, columns=[
+                "code", "ex_date", "pay_date", "shares", "per_share", "amount",
+            ]),
             orders=pd.DataFrame(broker.order_log, columns=[
                 "order_id", "submitted", "date", "code", "side", "requested",
                 "filled", "status", "reason", "detail",

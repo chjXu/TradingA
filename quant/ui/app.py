@@ -141,6 +141,10 @@ def main() -> None:
     ui, errors = widgets.render_config_panel(presets.BACKTEST_MODES)
     if ui["mode"] == presets.MODE_COMPARE:
         library.render()
+    elif ui["strategy"] == presets.ALLOCATION_STRATEGY:
+        from quant.ui import allocation_panel
+
+        allocation_panel.render_validation()
     elif not errors:
         spec = _current_spec(ui)
         if ui["mode"] == presets.MODE_SWEEP:

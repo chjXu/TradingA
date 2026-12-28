@@ -166,7 +166,9 @@ class TestAxisSpecs:
         这个决定的直接理由。"""
         specs = sweep.axis_specs(name)
         assert len(specs) >= 2
-        assert {"cost_preset", "fill"} <= {s.key for s in specs}
+        keys = {s.key for s in specs}
+        assert "cost_preset" in keys
+        assert ("fill" in keys) == (name not in ("vix_sp500", "vix_threshold", "vix_extreme", "vix_balanced"))
 
     @pytest.mark.parametrize("name", sorted(available()))
     def test_weights_is_never_an_axis(self, name):
@@ -720,7 +722,7 @@ class TestValuesForLoad:
         """★ 载入的键必须是侧栏**真的会渲染**的控件键。
 
         多写一个不存在的键 → 点了载入毫无反应、不报错；少写一个 → 那一格
-        的参数永远载不进来。所以这里把键集合钉死在 `PARAM_SPECS` 上。
+        的参数永远载不进来。除扫描参数外，极端恐慌型还保留卖出后的资金安排。
         """
         base = _spec(name)
         result = sweep.run_sweep(base, _default_axes(name), _fake())
@@ -730,6 +732,14 @@ class TestValuesForLoad:
             {keys.param_key(name, p.key) for p in PARAM_SPECS.get(name, [])}
             | {keys.COST, keys.FILL, keys.MODE, keys.MAX_WEIGHT, keys.MAX_EXPOSURE, keys.STOP}
         )
+        if name == "vix_extreme":
+            exit_mode = keys.param_key(name, "exit_mode")
+            expected.add(exit_mode)
+            assert loaded[exit_mode] == "cash"
+            for mode in ("keep_half", "idle_bond"):
+                core = replace(base, params={**base.params, mode: True})
+                scan = sweep.run_sweep(core, _default_axes(name), _fake())
+                assert all(sweep.values_for_load(cell)[exit_mode] == mode for cell in scan.cells)
         assert set(loaded) <= expected, f"多出了侧栏没有的键：{set(loaded) - expected}"
         # 反过来：每个标量参数都必须有对应的键，否则永远载不进来。
         scalar = {keys.param_key(name, p.key) for p in PARAM_SPECS.get(name, [])

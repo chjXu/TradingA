@@ -98,6 +98,8 @@ class Portfolio:
     #: 成交流水对现金的累计影响。`cash == initial_cash + net_cash_flow`
     #: 是真正的不变量——它比对的是两条独立的记账路径。
     net_cash_flow: float = 0.0
+    #: 除息日确认的应收红利，发放前计入权益但不可用于交易。
+    receivable: float = 0.0
 
     def __post_init__(self) -> None:
         if self.initial_cash <= 0:
@@ -112,12 +114,23 @@ class Portfolio:
 
     @property
     def equity(self) -> float:
-        """总净值 = 现金 + 持仓市值。
+        """总净值 = 现金 + 持仓市值 + 应收红利。
 
         注意用的是**全部现金**（含已冻结部分）——冻结只是防止重复下单，
         钱还在账户里。
         """
-        return self.cash + self.market_value
+        return self.cash + self.market_value + self.receivable
+
+    def accrue_dividend(self, code: str, per_share: float) -> float:
+        amount = self.position(code).shares * per_share
+        self.receivable += amount
+        self.realized_pnl += amount
+        return amount
+
+    def pay_dividend(self, amount: float) -> None:
+        self.receivable -= amount
+        self.cash += amount
+        self.net_cash_flow += amount
 
     @property
     def available_cash(self) -> float:

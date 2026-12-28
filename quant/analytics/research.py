@@ -25,6 +25,10 @@ def cash_ledger(result: BacktestResult) -> pd.DataFrame:
         frame["flow"] = daily.reindex(frame.index, fill_value=0.0)
     frame["closing"] = result.cash
     frame["difference"] = frame.closing - frame.opening - frame.flow
+    if not result.dividends.empty:
+        payments = result.dividends.groupby("pay_date").amount.sum()
+        frame["dividend"] = payments.reindex(frame.index, fill_value=0.)
+        frame["difference"] -= frame.dividend
     return frame
 
 
@@ -40,6 +44,10 @@ def attribution(result: BacktestResult) -> pd.DataFrame:
     totals["weight"] = weights.iloc[-1]
     totals["market_value"] = totals.weight * result.final_equity
     totals["pnl"] = totals.market_value + totals.flow
+    if not result.dividends.empty:
+        income = result.dividends.groupby("code").amount.sum()
+        totals["dividend"] = income.reindex(totals.index, fill_value=0.)
+        totals["pnl"] += totals.dividend
     totals["contribution"] = totals.pnl / result.initial_cash
     return totals.sort_values("contribution", ascending=False)
 
@@ -57,6 +65,8 @@ def daily_report(result: BacktestResult, window: int = 60) -> pd.DataFrame:
     })
     if result.benchmark is not None:
         frame["benchmark"] = result.benchmark.reindex(nav.index)
+    if not result.dividends.empty:
+        frame["receivable"] = result.receivable
     return frame.rename_axis("date")
 
 

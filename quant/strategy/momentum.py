@@ -146,7 +146,9 @@ class ManagedMomentum(MomentumStrategy):
 
     def __init__(self, codes: Sequence[str], days: int = 61, *, cycle: str | None = "monthly",
                  target_vol_pct: int = 12, market_filter: bool = True,
-                 weak_cap_pct: int = 0) -> None:
+                 weak_cap_pct: int = 0, premium_filter: bool = False) -> None:
+        if type(premium_filter) is not bool:
+            raise ValueError("溢价分位过滤须为布尔值。")
         if type(target_vol_pct) is not int or not 1 <= target_vol_pct <= 100:
             raise ValueError("年化目标波动率须为 1 到 100 的整数百分比。")
         if not isinstance(market_filter, bool):
@@ -157,6 +159,9 @@ class ManagedMomentum(MomentumStrategy):
         self.params.pop("hold_cash_when_negative")
         self.params.update(target_vol_pct=target_vol_pct, market_filter=market_filter,
                            weak_cap_pct=weak_cap_pct)
+        self.premium_filter = premium_filter
+        if premium_filter:
+            self.params["premium_filter"] = True
         self.target_vol = target_vol_pct / 100
         self.weak_cap = weak_cap_pct / 100
         self.market_filter = market_filter
@@ -204,6 +209,20 @@ class ManagedMomentum(MomentumStrategy):
         weight = min(cap, self.target_vol / vol)
         return float(weight), f"年化波动 {vol:.1%}{detail} · 目标仓位 {weight:.1%}"
 
+    @staticmethod
+    def _premium_limit(ctx: MarketSlice, leader: str, weight: float) -> tuple[float, str]:
+        bar = ctx.bar(leader)
+        premium, rank = bar.get("premium", np.nan), bar.get("premium_rank", np.nan)
+        if not np.isfinite(premium) or not 0 <= rank <= 1:
+            raise ValueError("缺少有效的溢价或历史分位。")
+        detail = f" · 滞后溢价 {premium:.2%} · 分位 {rank:.1%}"
+        if premium <= 0 or rank < .80:
+            return weight, detail
+        # 限制的是原决策的目标，不对已有仓位逐周重复折半。新标的也不得开仓。
+        cap = weight * .5 if rank >= .95 else weight
+        current = ctx.weight(leader) if ctx.is_held(leader) else 0.
+        return min(current, cap), detail + (" · 目标上限减半" if rank >= .95 else " · 暂停加仓")
+
     def on_bar(self, ctx: MarketSlice) -> list[Order]:
         # 月内只调整风险，不能把周度仓位复核变成重新选股。
         if self.rule.due(ctx.date, ctx.prev_date, ctx.calendar):
@@ -213,6 +232,11 @@ class ManagedMomentum(MomentumStrategy):
         if self.leader is None:
             return [Order.clear(c, reason="无正动量") for c in ctx.held]
         weight, reason = self._exposure(ctx, self.leader)
+        if self.premium_filter and weight:
+            weight, detail = self._premium_limit(ctx, self.leader, weight)
+            reason = f"{reason}{detail} · 最终目标 {weight:.1%}"
+            if weight and ctx.is_held(self.leader) and weight == ctx.weight(self.leader):
+                return [Order.clear(c, reason="动量换仓") for c in ctx.held if c != self.leader]
         if not weight:
             return [Order.clear(c, reason=reason) for c in ctx.held]
         return ([Order.target_weight(self.leader, weight, reason=reason)]

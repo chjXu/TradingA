@@ -112,7 +112,7 @@ def _metrics(snapshot=None, account=None):
 
 def _names(snapshot):
     s = snapshot.spec
-    return {**widgets._asset_labels([*s.codes, *([s.benchmark] if s.benchmark else [])]),
+    return {**widgets._asset_labels([*s.trading_codes, *([s.benchmark] if s.benchmark else [])]),
             **snapshot.names}
 
 
@@ -141,6 +141,10 @@ def _account_label(record):
         return "本次回测 · 仅当前会话"
     spec = record.info["spec"]
     label = presets.STRATEGY_LABELS[spec["strategy"]]
+    if spec["params"].get("premium_filter"):
+        label += " · 溢价过滤"
+    if spec["params"].get("idle_bond"):
+        label += " · 清仓转十年国债"
     if record.info["plan"]:
         label += " · 滚动验证"
     return f"{label} · {record.info['return']:+.2%} · {record.info['end']} · {record.path.stem[-8:]}"
@@ -221,12 +225,21 @@ def _curve(snapshot):
 
 
 def _strategies(snapshot):
+    from . import allocation_panel
+
     with st.container(key="desk_card_strategy", gap="small"):
         _label("策略运行", "运行服务未连接")
+        st.button("打开默认策略", key="desk_open_default", icon=":material/layers:", width="stretch",
+                  on_click=allocation_panel.open_primary)
         rows = []
         icons = {
+            presets.ALLOCATION_STRATEGY: "M3 19h18M5 15V9m5 6V4m5 11V7m5 8v-4",
             "momentum_growth": "M3 18l6-7 4 4 8-10m-6 0h6v6",
             "momentum_stable": "M12 3l8 3v6q0 6-8 10-8-4-8-10V6zM8 12l3 3 5-6",
+            "vix_sp500": "M2 12h4l3-8 5 16 3-8h5",
+            "vix_threshold": "M3 5h18M3 19h18M3 14l5-4 4 7 5-11 4 6",
+            "vix_extreme": "M2 15h5l3-12 4 18 3-10 2 4h3",
+            "vix_balanced": "M3 12h18M6 8l4-4 4 4M10 16l4 4 4-4",
             "buy_and_hold": "M4 18V9m6 9V4m6 14v-6m5 6V7",
             "diversification": "M3 7h17l-4-4m5 14H4l4 4",
             "equal_weight": "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
@@ -236,6 +249,8 @@ def _strategies(snapshot):
         }
         for key, name in presets.STRATEGY_LABELS.items():
             current = snapshot and key == snapshot.spec.strategy
+            if key == presets.DEFAULT_STRATEGY:
+                name += " · 默认"
             tag = '<span class="q-tag accent">所选回测</span>' if current else '<span class="q-small">未接入</span>'
             icon = _icon(f'<path d="{icons[key]}" stroke="{"#2dd4bf" if current else "#87b5ff"}" '
                          'stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" fill="none"/>',
@@ -309,11 +324,15 @@ def _summary(snapshot):
         return
     spec = snapshot.spec
     label = presets.STRATEGY_LABELS[spec.strategy]
+    if spec.params.get("premium_filter"):
+        label += " · 溢价过滤"
+    if spec.params.get("idle_bond"):
+        label += " · 清仓转十年国债"
     if "cycle" in spec.params:
         label += " · " + cycle_label(spec.params["cycle"])
     kind = "滚动验证" if snapshot.validation else "回测账户"
     st.html(f'<div class="q-import"><span class="q-tag accent">{kind}</span>'
-            f'<span class="q-small">{escape(label)}　/　{len(spec.codes)} 只标的　/　'
+            f'<span class="q-small">{escape(label)}　/　{len(spec.trading_codes)} 只标的　/　'
             f'截至 {snapshot.daily.index[-1]:%Y-%m-%d}</span></div>')
     if snapshot.checks:
         st.warning("回测检查待复核 · " + "、".join(snapshot.checks))
@@ -377,6 +396,39 @@ def trend_example():
                    warmup=120, offline=True, fill="next_open", cost_preset="realistic")
 
 
+def _premium_grid():
+    from .premium_study import ROOT
+
+    path = ROOT / "comparison.csv"
+    if not path.is_file():
+        return
+    panel = st.expander("5 只 ETF · 动态溢价过滤前后对照", key="premium_grid",
+                        icon=":material/compare_arrows:", on_change="rerun")
+    if not panel.open:
+        return
+    with panel:
+        try:
+            table = pd.read_csv(path)
+            if table.empty:
+                st.info("本地尚无溢价分位对照结果。")
+                return
+            train = st.segmented_control("训练天数", [252, 126], default=252, required=True,
+                                         key="premium_grid_train", format_func=lambda n: f"{n} 日")
+            rows = table.loc[table["训练天数"] == train].copy()
+            row = rows.iloc[0]
+            st.caption(f"本地样本外结果 · {row['起始']} 至 {row['截止']} · {row['样本外天数']} 个交易日。"
+                       "两组使用相同回看期，每 63 日重新训练。净值延迟 3 日为主实验，5 日用于敏感性检查。")
+            cols = ["策略", "延迟天数", "原收益", "新收益", "原最大回撤", "新最大回撤", "原平均仓位", "新平均仓位"]
+            st.dataframe(rows[cols], hide_index=True, width="stretch", column_config={
+                c: st.column_config.NumberColumn(format="percent") for c in cols[2:]})
+            st.caption("新策略仅增加溢价限制。训练长度和延迟测试共用同一验证区间。"
+                       "在收益型或稳健型卡片载入溢价分位对照，可逐窗复查。")
+            st.download_button("下载溢价对照明细", path.read_bytes(), "premium-comparison.csv",
+                               "text/csv", on_click="ignore")
+        except ERRORS as exc:
+            st.warning(f"无法读取本地溢价对照结果。{exc}")
+
+
 def _momentum_grid():
     from .momentum_grid import ROOT, TRAIN_WINDOWS, comparison_table
 
@@ -433,13 +485,118 @@ def _momentum_grid():
             st.warning(f"本地对照表暂时无法读取。{exc}")
 
 
+def _vix_grid():
+    from .vix_grid import ROOT, rank, winners
+
+    if not (ROOT / "finalists.csv").is_file():
+        return
+    panel = st.expander("VIX 买卖阈值扫描 · 最大回撤不超过 10%", icon=":material/table_chart:",
+                        key="vix_scan_panel", on_change="rerun")
+    if not panel.open:
+        return
+    with panel:
+        periods = {"full": "完整区间", "recent": "后段独立起跑"}
+        period = st.segmented_control("比较区间", list(periods), format_func=periods.get,
+                                      default="full", required=True, key="vix_grid_period")
+        try:
+            source = ROOT / f"{period}.csv"
+            table = pd.read_csv(source, float_precision="round_trip")
+            ranked = rank(table)
+            if ranked.empty:
+                st.info("未找到有成交且最大回撤不超过 10% 的组合。")
+                return
+            best = ranked.iloc[0]
+            pairs = winners(ranked)
+            st.caption(f"本地回测 · {best['开始']} 至 {best['截止']} · {best['天数']} 个交易日 · "
+                       f"扫描 {len(table):,} 组，{(table['成交笔数'] > 0).sum():,} 组有成交，"
+                       f"其中 {len(ranked):,} 组达标。每个区间从现金开始，排名使用未取整的区间数据。")
+            st.markdown("**收益最高的买入 / 卖出阈值**　" + "、".join(f"{b} / {s}" for b, s in pairs))
+            for col, (name, value) in zip(st.columns(4), [
+                ("累计收益", f"{best['累计收益']:+.2%}"), ("最大回撤", f"{best['最大回撤']:.2%}"),
+                ("完整买卖", f"{best['完整买卖']} 轮"), ("平均仓位", f"{best['平均仓位']:.2%}")]):
+                col.metric(name, value, border=True)
+            curves = pd.read_csv(ROOT / f"nav_{period}.csv", index_col="日期", parse_dates=["日期"])
+            key = f"{pairs[0][0]}/{pairs[0][1]}"
+            chart(charts.line_chart(curves[list(dict.fromkeys([key, "35/15"]))] - 1, height=250))
+            st.caption("图中对比首组最高收益参数和原 35/15。后段包含在完整区间内。"
+                       "参数按历史收益筛选，少数交易可能显著影响排名。")
+            visible = ranked[["买入", "卖出", "累计收益", "最大回撤", "成交笔数", "完整买卖", "平均仓位"]].copy()
+            for field in ("累计收益", "最大回撤", "平均仓位"):
+                visible[field] = visible[field].map("{:.2%}".format)
+            st.dataframe(visible, hide_index=True, height=265, width="stretch")
+            finalists = pd.read_csv(ROOT / "finalists.csv")
+            group = finalists[finalists["开始"] == best["开始"]]
+            options = {(r["买入"], r["卖出"]): r["档案"] for _, r in group.iterrows()}
+            pair = st.selectbox("查看复核档案", sorted(options, key=lambda k: k not in pairs),
+                                format_func=lambda k: f"买入 ≥ {k[0]} · 卖出 ≤ {k[1]}",
+                                key=f"vix_grid_pair_{period}")
+            with st.container(horizontal=True):
+                if st.button("打开阈值回测", key="vix_grid_open", icon=":material/open_in_new:"):
+                    records, _ = archive.history(ROOT / "archives")
+                    selected = next((r for r in records if r.path.name == options[pair]), None)
+                    if selected:
+                        library._open(selected)
+                    else:
+                        st.warning("未找到所选阈值的行情档案。")
+                st.download_button("下载全部组合", source.read_bytes(), f"vix_{period}.csv",
+                                   "text/csv", key="vix_grid_csv", on_click="ignore")
+        except ERRORS as exc:
+            st.warning(f"扫描结果无法读取，请重新运行阈值研究。{exc}")
+
+
+def _vix_comparison():
+    from .vix_study import ROOT
+
+    path = ROOT / "comparison.csv"
+    if not path.is_file():
+        st.caption("暂无本地对照结果。可先载入标普 500 回测，或按研究说明生成对照。")
+        return
+    panel = st.expander("标普 500 · VIX 与买入持有对照", icon=":material/compare_arrows:",
+                        key="vix_comparison_panel", on_change="rerun")
+    if not panel.open:
+        return
+    with panel:
+        try:
+            rows = pd.read_csv(path)
+            start = st.selectbox("对照起点", list(rows.start.unique()), key="vix_comparison_start")
+            group = rows[rows.start == start].copy()
+            first = group.iloc[0]
+            st.caption(f"本地历史回测 · {start} 至 {first.end} · {first.sessions} 个交易日 · "
+                       "各组独立从现金开始，含成本。两段行情有重叠。")
+            nav = pd.read_csv(ROOT / f"nav-{pd.Timestamp(start):%Y-%m-%d}.csv",
+                              index_col="date", parse_dates=["date"])
+            chart(charts.line_chart(nav - 1))
+            for key in ("total_return", "max_drawdown", "average_weight"):
+                group[key] = group[key].map("{:.2%}".format)
+            group["sharpe"] = group.sharpe.round(2)
+            fields = dict(strategy="方案", total_return="累计收益", max_drawdown="最大回撤",
+                          average_weight="平均仓位", sharpe="夏普比率", fills="成交笔数")
+            st.dataframe(group[list(fields)].rename(columns=fields), hide_index=True, width="stretch")
+            st.caption("固定六成按月再平衡。均线组使用 120 日均线和 40% 弱势上限。"
+                       "分档组采用三日最高 VIX，预算组采用 10% 预算与 20 日均值。")
+            if "VIX 35 买入 / 15 卖出" in nav:
+                st.caption("阈值组看 VIX 单日收盘，空仓起步，达到 35 建仓，降至 15 清仓。"
+                           "未平仓部分计入期末净值。")
+        except ERRORS as exc:
+            st.warning(f"本地对照文件无法读取，请重新生成。{exc}")
+
+
 def _strategy_page():
+    from . import allocation_panel
+
     st.caption("策略运行服务未连接 · 以下策略可用于历史回测，不会自动下单。")
     notes = {
+        **{key: ("起始日开盘建仓。" if cls.entry_on_start else "空仓起步。")
+                + f"默认 VIX ≥ {cls.buy} 买入，≤ {cls.sell} 清仓。标的和两条阈值均可调整。"
+                + ("卖出后可持现金、保留 50% 底仓或转入十年国债 ETF。" if cls.entry_on_start else "")
+           for key, cls in presets.VIX_PROFILES.items()},
         **{key: f"年化波动目标 {cls.target_pct}% · 弱市仓位上限 40%。每月选取正动量第一名，"
                 "每周复核仓位，无正动量时持有现金。"
            for key, cls in presets.MOMENTUM_PROFILES.items()},
         "buy_and_hold": "按配置比例建仓，之后持有。权重会按合计值归一化。",
+        "vix_threshold": "自选单一标的，空仓起步。默认 VIX 达到 35 时买入，降至 15 时清仓。",
+        "vix_sp500": "仅持有标普500ETF华夏与现金。用 10% 风险预算除以 VIX 的 20 日平均值确定仓位，"
+                     "最高 100%。ETF 收盘未站上 120 日均线时，目标仓位最高 40%。",
         "equal_weight": "按等权方式建立初始组合，观察分散持有的区间表现。",
         "diversification": "按目标权重与调仓周期重新分配资金，可保留现金。",
         "momentum": "按回看期收益评估标的，支持无正动量时持有现金及滚动验证。",
@@ -451,9 +608,22 @@ def _strategy_page():
         recent = next((r for r in records if r.info["spec"]["strategy"] == strategy), None)
         with st.container(key=f"desk_card_{strategy}"):
             _label(name, ("默认策略 · " if strategy == presets.DEFAULT_STRATEGY else "") + "运行状态 · 未连接")
+            if strategy == presets.ALLOCATION_STRATEGY:
+                st.write("原五只 ETF 每周按正动量和风险贡献配置。结合目标波动率、市场强度、"
+                         "VIX、溢价分位和账户回撤调整仓位，剩余资金留现金。")
+                st.caption("训练 252 日 · 样本外验证 63 日 · 16% / 20% 波动目标 · 24 组候选参数")
+                st.button("载入主验证版", key=f"desk_config_{strategy}", icon=":material/layers:",
+                          on_click=allocation_panel.open_primary)
+                allocation_panel.render_rebalance()
+                continue
             st.write(notes[strategy])
             if strategy in presets.MOMENTUM_PROFILES:
                 st.caption("原 5 只 ETF · 训练 252 日 · 验证 63 日 · 本地快照 · 2024-09-02 至 2026-12-15")
+            if strategy == "vix_sp500":
+                st.caption("本地日线 · 境内收盘时只看此前已完成的美股交易日 · 下个境内交易日开盘成交。"
+                           "10% 是仓位计算参数，最大回撤可能超过 10%。")
+            if strategy in presets.VIX_THRESHOLD_STRATEGIES:
+                st.caption("使用本地历史数据。VIX 信号只看境内决策日之前的美股收盘值，下个境内交易日开盘撮合。")
             if strategy == "trend_rotation":
                 st.caption("8 只 ETF 示例在默认组合上加入沪深 300、黄金和 30 年国债。"
                            "2025-01-01 至 2026-12-15，预热 120 日，只读本地行情。")
@@ -462,13 +632,32 @@ def _strategy_page():
                           keys.STRATEGY: strategy, keys.ARCHIVED: None}
                 if strategy in presets.VALIDATION_STRATEGIES:
                     config[keys.VALIDATION_STRATEGY] = strategy
-                st.button("配置回测", key=f"desk_config_{strategy}", icon=":material/tune:",
-                          on_click=st.session_state.update, args=({keys.PENDING_LOAD: config},))
+                if strategy in presets.VIX_PROFILES:
+                    if st.button(f"载入{name}回测", key=f"desk_config_{strategy}", icon=":material/tune:"):
+                        from .vix_study import profile_example
+                        library.restore(profile_example(strategy))
+                elif strategy == "vix_threshold":
+                    if st.button("载入 35 买入 / 15 卖出", key="desk_config_vix_threshold", icon=":material/tune:"):
+                        from .vix_study import threshold_example
+                        library.restore(threshold_example())
+                elif strategy == "vix_sp500":
+                    if st.button("载入标普 500 回测", key="desk_config_vix_sp500", icon=":material/tune:"):
+                        from .vix_study import example
+                        library.restore(example())
+                else:
+                    st.button("配置回测", key=f"desk_config_{strategy}", icon=":material/tune:",
+                              on_click=st.session_state.update, args=({keys.PENDING_LOAD: config},))
                 if strategy in presets.MOMENTUM_PROFILES and st.button(
                     f"载入{name}滚动验证", key=f"desk_validate_{strategy}", icon=":material/layers:",
                 ):
                     from .momentum_study import profile_example
                     spec, plan = profile_example(strategy)
+                    library.restore(spec, asdict(plan))
+                if strategy in presets.MOMENTUM_PROFILES and st.button(
+                    f"载入{name}溢价分位对照", key=f"desk_premium_{strategy}", icon=":material/compare_arrows:",
+                ):
+                    from .premium_study import example as premium_example
+                    spec, plan = premium_example(strategy)
                     library.restore(spec, asdict(plan))
                 if strategy == "managed_momentum" and st.button(
                     "载入 5 只 ETF 滚动验证", key="desk_momentum_example", icon=":material/layers:",
@@ -484,8 +673,15 @@ def _strategy_page():
                     if st.button("载入最近记录", key=f"desk_restore_{strategy}"):
                         library._open(recent)
                     st.caption(f"历史区间 {recent.info['start']} 至 {recent.info['end']}")
+            if strategy in presets.MOMENTUM_PROFILES:
+                st.caption("溢价分位对照沿用同一套动量选参、波动目标和市场过滤，比较加入溢价限制前后的样本外结果。")
             if strategy == "managed_momentum":
+                _premium_grid()
                 _momentum_grid()
+            if strategy == "vix_threshold":
+                _vix_grid()
+            if strategy == "vix_sp500":
+                _vix_comparison()
 
 
 def _market_page():

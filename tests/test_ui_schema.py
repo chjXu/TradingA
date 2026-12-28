@@ -57,8 +57,9 @@ class TestCoverage:
         （dict 还是 list）、没有多传参数（`cycle` 传给 `buy_and_hold`
         会被 `build()` 包成 `ConfigError`）、以及标的被正确带上。
         """
-        strategy = build(default_spec(name, CODES))
-        assert strategy.codes == tuple(CODES)
+        codes = ["159655"] if name in ("vix_sp500", "vix_threshold", "vix_extreme", "vix_balanced") else CODES
+        strategy = build(default_spec(name, codes))
+        assert strategy.codes == tuple(codes)
 
 
 class TestWeightsTranslation:
@@ -189,12 +190,17 @@ class TestValidation:
     def test_translated_params_preserve_inputs_and_include_fixed_risk(self):
         """仅 weights 转换形状。命名策略还需保存不可编辑的风险设置。"""
         targets = {"momentum_growth": 20, "momentum_stable": 16}
+        thresholds = {"vix_extreme": (36, 14), "vix_balanced": (30, 15)}
         for name in sorted(PARAM_SPECS):
             ui = default_ui(name, CODES)
             params = default_params(name, CODES)
             fixed = {}
             if name in targets:
                 fixed = dict(target_vol_pct=targets[name], market_filter=True, weak_cap_pct=40)
+            if name in thresholds:
+                buy, sell = thresholds[name]
+                assert ui == dict(buy_threshold=buy, sell_threshold=sell)
+            if fixed:
                 assert set(ui).isdisjoint(fixed), name
                 assert {key: params[key] for key in fixed} == fixed, name
             assert set(ui) | set(fixed) == set(params), name

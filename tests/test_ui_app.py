@@ -76,9 +76,11 @@ def _app() -> AppTest:
 
 
 def _backtest_app() -> AppTest:
-    """从回测模式开始测参数控件，不依赖首次打开时的默认分区。"""
+    """多标的行情和通用控件用例显式选择收益型。新会话默认值另在工作台用例中验证。"""
     at = _app()
     at.session_state[keys.NAV] = "回测"
+    at.session_state[keys.MODE] = MODE_SINGLE
+    at.session_state[keys.STRATEGY] = "momentum_growth"
     return at
 
 

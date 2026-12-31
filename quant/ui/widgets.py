@@ -427,6 +427,7 @@ _NAV_STYLE: dict[str, tuple[str, str]] = {
     "日报": (":material/newspaper:", "收盘研究、预警和每日运行记录。"),
     "资产": (":material/account_balance_wallet:", "个人账本、跟踪收益与风险分析。"),
     "再平衡": (":material/balance:", "比较持仓配置、整手调仓成本与历史压力下的损益归因。"),
+    "定投": (":material/savings:", "比较 ETF 定投方式、核对逐月投入并反推长期目标所需的月供。"),
     "行情": (":material/candlestick_chart:", "本地行情与技术指标。"),
     "估值": (":material/price_check:", "核对 ETF 折溢价，拆分净值变化并比较建仓时机。"),
     "宏观": (":material/public:", "全球市场、利率、汇率、商品与 ETF 风险联动。"),

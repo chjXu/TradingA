@@ -10,7 +10,7 @@ from ..analytics import valuation
 from ..data import closing
 from ..report import valuation as report
 from ..strategy.allocation import US
-from . import charts, close_day, presets, rebalance_data, valuation_day
+from . import charts, close_day, keys, presets, rebalance_data, valuation_day
 from .dashboard import chart
 
 VIEWS = ("折溢价总览", "净值与汇率", "建仓时机", "逐期复盘")
@@ -197,6 +197,9 @@ def _page():
     page, package = report.export(market, fund, study, rows, case)
     stem = f"{code}_估值与建仓_{choice.day}_{settings['horizon']}日"
     with st.container(horizontal=True, vertical_alignment="center"):
+        st.button("回放这只 ETF 的定投", key="valuation_savings", icon=":material/savings:",
+                  on_click=st.session_state.update,
+                  args=({keys.NAV: "定投", "savings_fund": code, "savings_market": kind, "savings_view": "定投对照"},))
         st.download_button("下载估值报告", page, stem+".html", "text/html", key="valuation_html", on_click="ignore")
         st.download_button("导出研究明细", package, stem+".zip", "application/zip", key="valuation_zip", on_click="ignore")
     st.caption(report.NOTES[5])

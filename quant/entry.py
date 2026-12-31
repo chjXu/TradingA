@@ -25,7 +25,7 @@ class Study:
     summary: list[dict]
 
 
-def _buy(price, budget, cost, instrument, day):
+def buy_lots(price, budget, cost, instrument, day):
     fill = cost.fill_price(price, Side.BUY)
     # 显性费用为过户费加比例佣金或最低佣金，两种预算上界取较低值。
     cap = budget/(1+cost.transfer_fee_rate+cost.commission_rate)
@@ -55,7 +55,7 @@ def _run(method, start, dates, opens, closes, tiers, cash, cost, instrument, hor
     orders = []
     for offset, total in schedules:
         i = start+offset
-        ticket = _buy(float(opens[i]), total-paid, cost, instrument, dates[i])
+        ticket = buy_lots(float(opens[i]), total-paid, cost, instrument, dates[i])
         if ticket:
             paid += ticket["paid"]
             shares += ticket["shares"]

@@ -122,6 +122,9 @@ def _link(snap, choice):
     st.subheader(f"条件触发后 · {fund} 次日表现")
     st.caption(report.IMPACT_NOTE)
     _table(report.impact_rows(study, fund))
+    st.button("查看这只 ETF 的估值与建仓时机", key="macro_valuation", icon=":material/price_check:",
+              on_click=st.session_state.update, args=({keys.NAV: "估值", "valuation_code": fund},),
+              help="跳转到估值页的最新可用行情，请核对估值日期。")
     return study
 
 

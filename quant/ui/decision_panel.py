@@ -116,6 +116,7 @@ def _home():
         st.caption(f"VIX {m['vix']:.2f}（{m['vix_date']}）　·　溢价观测 {m['premium_date']}")
         with st.container(horizontal=True):
             _jump("完整日报", "decision_daily", "日报")
+            _jump("ETF 估值", "decision_valuation", "估值")
             _jump("策略复核", "decision_manage", "生命周期")
     with right:
         _assets(board)

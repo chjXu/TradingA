@@ -428,6 +428,7 @@ _NAV_STYLE: dict[str, tuple[str, str]] = {
     "资产": (":material/account_balance_wallet:", "个人账本、跟踪收益与风险分析。"),
     "再平衡": (":material/balance:", "比较持仓配置、风险预算与整手调仓成本。"),
     "行情": (":material/candlestick_chart:", "本地行情与技术指标。"),
+    "宏观": (":material/public:", "全球市场、利率、汇率、商品与 ETF 风险联动。"),
     "研究": (":material/science:", "市场环境、策略对照、参数优化与样本外验证。"),
     "生命周期": (":material/timeline:", "跟踪三组前向表现、复核策略与管理研究档案。"),
     "策略": (":material/account_tree:", "策略库与运行状态。"),

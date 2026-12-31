@@ -59,12 +59,15 @@ class Replay(Strategy):
             targets.update(raw)
         return targets
 
+    def risk_cap(self, day, cap):
+        return cap
+
     def on_bar(self, ctx):
         equity = ctx.portfolio.equity
         self.peak = max(self.peak, equity)
         drawdown = max(0., 1 - equity / self.peak)
         vix = float(ctx.bar(self.codes[0]).vix_close)
-        cap = guard(drawdown, 0. if self.variant == NO_VIX else vix)
+        cap = self.risk_cap(ctx.date, guard(drawdown, 0. if self.variant == NO_VIX else vix))
         review = ctx.prev_date is None or ctx.calendar.period_start(ctx.date, "W") == ctx.date
         held = {c: ctx.weight(c) for c in self.equities}
         raw = {}

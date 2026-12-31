@@ -28,13 +28,14 @@ def source(kind, day, path):
     return Source(kind, day, path, (info.st_mtime_ns, info.st_size))
 
 
-def sources():
+def sources(*, through=None):
     result = {}
-    paths = quotes.available(runner.DEFAULT_CACHE_ROOT)
+    paths = [p for p in quotes.available(runner.DEFAULT_CACHE_ROOT)
+             if through is None or p.name[:10] <= through]
     if paths:
         result[LOCAL] = source(LOCAL, paths[0].name[:10], paths[0])
     ledger = forward_day.ledger()
-    rows = forward.history(ledger)
+    rows = [r for r in forward.history(ledger) if through is None or r["date"] <= through]
     if rows:
         result[SEALED] = source(SEALED, rows[-1]["date"], ledger)
     return result

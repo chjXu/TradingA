@@ -126,6 +126,10 @@ def main():
         return 0
     result = run(trigger="计划任务" if args.scheduled else "离线重建" if args.report else "命令行",
                  report_day=args.report)
+    if args.scheduled and result["status"] != BUSY:
+        # 先完成主账本和日报，独立的数据源故障不应影响封存或重试时重复成交。
+        from . import macro_day
+        macro_day.update(scheduled=True)
     if not args.scheduled:
         print(result["status"], result["detail"])
         if result["status"] in (DONE, EXISTS):

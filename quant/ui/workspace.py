@@ -857,7 +857,7 @@ def shell():
               "模拟账户已创建" if account.initialized else "模拟账户未创建")
     heading = {"总览": "交易总览", "日报": "投资研究日报", "资产": "我的资产", "回测": "量化回测", "交易": "模拟交易",
                "生命周期": "策略生命周期管理", "再平衡": "资产配置与持仓再平衡", "策略": "策略库", "风控": "风险控制",
-               "行情": "市场行情", "研究": "市场环境与策略研究"}[section]
+               "行情": "市场行情", "宏观": "全球宏观与跨市场风险", "研究": "市场环境与策略研究"}[section]
     st.html(f'<div class="q-top"><div class="q-label"><h1>{heading}</h1>'
             '<span class="q-tag accent">A 股 · 本地工作台</span></div>'
             f'<div class="q-account">{status}<span class="q-tag">'
@@ -877,6 +877,9 @@ def render(section, account):
         rebalance_panel.render()
     elif section == "行情":
         _market_page()
+    elif section == "宏观":
+        from . import macro_panel
+        macro_panel.render()
     elif section == "研究":
         research_panel.render()
     elif section == "生命周期":

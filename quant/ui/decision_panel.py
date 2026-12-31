@@ -91,6 +91,8 @@ def _home():
     if not doc:
         _assets(board)
         return
+    from . import macro_panel
+    macro_panel.companion(doc["date"], "decision_macro")
     m = doc["market"]
     life = doc["lifecycle"]
     with st.container(horizontal=True):

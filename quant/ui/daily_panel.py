@@ -134,6 +134,8 @@ def _alerts(dates):
 
 
 def _show(doc, folder):
+    from . import macro_panel
+    macro_panel.companion(doc["date"], "daily_macro")
     with st.container(key="desk_card_daily_summary"):
         _metrics(report.metrics(doc))
         st.write(report.headline(doc))

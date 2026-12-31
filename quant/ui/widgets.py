@@ -426,7 +426,7 @@ _NAV_STYLE: dict[str, tuple[str, str]] = {
     "总览": (":material/grid_view:", "决策驾驶舱、收盘计划和回测总览。"),
     "日报": (":material/newspaper:", "收盘研究、预警和每日运行记录。"),
     "资产": (":material/account_balance_wallet:", "个人账本、跟踪收益与风险分析。"),
-    "再平衡": (":material/balance:", "比较持仓配置、风险预算与整手调仓成本。"),
+    "再平衡": (":material/balance:", "比较持仓配置、整手调仓成本与历史压力下的损益归因。"),
     "行情": (":material/candlestick_chart:", "本地行情与技术指标。"),
     "宏观": (":material/public:", "全球市场、利率、汇率、商品与 ETF 风险联动。"),
     "研究": (":material/science:", "市场环境、策略对照、参数优化与样本外验证。"),

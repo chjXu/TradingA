@@ -175,6 +175,10 @@ def _display(source, view, latest):
               ("VIX", active("vix")), ("美元兑人民币", active("cny"))])
     if doc["triggers"]:
         st.write("已触发　" + "　·　".join(doc["triggers"]))
+    if latest:
+        st.button("查看组合历史压力", key="macro_stress", icon=":material/analytics:",
+                  on_click=st.session_state.update, args=({keys.NAV: "再平衡", "balance_view": "历史压力"},),
+                  help="按再平衡页的估值日回放行情。仅关联估值日同一天的宏观快照。")
     experiment = None
     if view == VIEWS[0]:
         _market(doc, result)

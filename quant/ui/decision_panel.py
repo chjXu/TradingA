@@ -82,6 +82,8 @@ def _assets(board):
             _jump("查看个人资产", "decision_assets", "资产", asset_source=assets_data.PERSONAL)
             if person:
                 _jump("再平衡试算", "decision_balance", "再平衡", balance_source=assets_data.PERSONAL)
+                _jump("历史压力测试", "decision_stress", "再平衡", balance_source=assets_data.PERSONAL,
+                      balance_view="历史压力")
 
 
 def _home():

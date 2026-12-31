@@ -14,7 +14,7 @@ from ..strategy.allocation import US
 from . import assets_data, charts, close_day, keys, presets, rebalance_data as data, runner
 from .dashboard import chart
 
-VIEWS = ("配置对比", "调仓清单", "风险与压力")
+VIEWS = ("配置对比", "调仓清单", "风险与压力", "历史压力")
 SHORT = {"159655": "标普 500", "159659": "纳指 100", "159509": "纳指科技",
          "159687": "亚太精选", "159545": "港股红利低波"}
 
@@ -138,7 +138,7 @@ def _shocks():
     return {c: shocks[c] for c in close_day.CODES}
 
 
-def _results(doc):
+def _results(doc, snapshot):
     base = doc["plans"][0]
     _metrics([("账户权益（元）", f"{doc['equity']:,.2f}"), ("当前投资仓位", f"{base['exposure']:.2%}"),
               ("当前年化波动", f"{base['volatility']:.2%}"), ("有效仓位上限", f"{doc['ceiling']:.1%}")])
@@ -151,12 +151,17 @@ def _results(doc):
     with st.container(horizontal=True, vertical_alignment="bottom"):
         name = st.selectbox("查看方案", list(plans), index=list(plans).index(alloc.BUDGET),
                             key="balance_plan", width=200)
-        view = st.segmented_control("试算内容", VIEWS, default=VIEWS[0], required=True, key="balance_view")
+        view = st.segmented_control("试算内容", VIEWS, required=True, key="balance_view",
+                                    default=None if "balance_view" in st.session_state else VIEWS[0])
     active = plans[name]
     if active["retry"] < 0:
         st.warning("未找到满足整手、成本和限额要求的方案，已保留原持仓。")
     elif active["retry"] > 0:
         st.caption("偏离带内维持原仓位会超限，已取消偏离带并按扣费后权益重新取整。")
+    if view == VIEWS[3]:
+        from . import stress_panel
+        stress_panel.render(doc, snapshot, active)
+        return
     if view == VIEWS[0]:
         _compare(doc, active)
     elif view == VIEWS[1]:
@@ -216,7 +221,7 @@ def _page():
     params, options = _settings()
     doc = data.calculate(choice, snapshot, env, book, statement, prices,
                          limits=alloc.Limits(window=window, **params), **options)
-    _results(doc)
+    _results(doc, snapshot)
 
 
 def render():

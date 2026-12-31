@@ -12,7 +12,8 @@ LAG = 3
 COLUMNS = ["premium_date", "premium_price", "premium_nav", "premium", "premium_rank"]
 
 
-def premium_features(history: pd.DataFrame, *, lag: int = LAG) -> pd.DataFrame:
+def premium_features(history: pd.DataFrame, *, lag: int = LAG,
+                     sessions: pd.DatetimeIndex | None = None) -> pd.DataFrame:
     """以此前 252 对有效观测为参考，打平值计半票。无预热或缺报价时不填充。"""
     if type(lag) is not int or lag < LAG:
         raise ValueError(f"溢价观测至少滞后 {LAG} 个交易日。")
@@ -26,11 +27,15 @@ def premium_features(history: pd.DataFrame, *, lag: int = LAG) -> pd.DataFrame:
     premium = pair.raw_close / pair.nav - 1
     # 窗内末值的平均名次减一，恰为严格小于它的历史条数加相等条数的一半。
     rank = (premium.rolling(WINDOW + 1).rank(method="average") - 1) / WINDOW
-    return pd.DataFrame({
+    features = pd.DataFrame({
         "premium_date": pair.index.strftime("%Y%m%d").astype(int),
         "premium_price": pair.raw_close, "premium_nav": pair.nav,
         "premium": premium, "premium_rank": rank,
-    }, index=pair.index).shift(lag)
+    }, index=pair.index)
+    # 收盘跟踪时最近几日的净值可能尚未披露。先放回行情日历，再按交易日滞后。
+    if sessions is not None:
+        features = features.reindex(sessions)
+    return features.shift(lag)
 
 
 def with_premium(sample: Sample, codes, benchmark: str | None, root: Path, *, lag: int = LAG) -> Sample:

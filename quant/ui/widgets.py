@@ -423,8 +423,13 @@ def _current_choice(key: str, options: dict[str, str]) -> str:
 #: ★ 图标名写错**不报错**：前端在字体里找不到这个名字就什么都不画，页面上只是
 #: 空一块——看不出是 bug。所以只挑 Material 那一套里标准的名字，别用品牌图标。
 _NAV_STYLE: dict[str, tuple[str, str]] = {
-    "总览": (":material/grid_view:", "账户表现、持仓和风控摘要。"),
+    "总览": (":material/grid_view:", "决策驾驶舱、收盘计划和回测总览。"),
+    "日报": (":material/newspaper:", "收盘研究、预警和每日运行记录。"),
+    "资产": (":material/account_balance_wallet:", "个人账本、跟踪收益与风险分析。"),
+    "再平衡": (":material/balance:", "比较持仓配置、风险预算与整手调仓成本。"),
     "行情": (":material/candlestick_chart:", "本地行情与技术指标。"),
+    "研究": (":material/science:", "市场环境、策略对照、参数优化与样本外验证。"),
+    "生命周期": (":material/timeline:", "跟踪三组前向表现、复核策略与管理研究档案。"),
     "策略": (":material/account_tree:", "策略库与运行状态。"),
     "回测": (":material/query_stats:", "策略回测、参数扫描与滚动验证。"),
     "交易": (":material/swap_horiz:", "模拟账户、订单和成交记录。"),

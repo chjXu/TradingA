@@ -209,7 +209,7 @@ class TestStartup:
 
     def test_navigation_is_a_sidebar_control(self):
         at = _app().run()
-        assert [b.label for b in at.sidebar.button[:6]] == list(NAV_SECTIONS)
+        assert [b.label for b in at.sidebar.button[:len(NAV_SECTIONS)]] == list(NAV_SECTIONS)
         assert at.session_state[keys.NAV] == NAV_DEFAULT
         for page in NAV_SECTIONS:
             assert keys.nav_key(page) in _widget_keys(at.sidebar)

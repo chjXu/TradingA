@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
 from plotly.subplots import make_subplots
 
+from ..data.base import validate_bars
 from . import market, presets
 from .charts import GAIN as UP_COLOR, LOSS as DOWN_COLOR
 
@@ -17,23 +18,6 @@ MA_COLORS = {5: "#E7EAF5", 10: "#FFCC51", 20: "#EF87F4", 30: "#5DDAE9", 60: "#FF
 BOLL_COLORS = {"upper": "#EF87F4", "mid": "#FFCC51", "lower": "#5DDAE9"}
 CONFIG = dict(displayModeBar=False, scrollZoom=True, doubleClick="reset",
               responsive=True, displaylogo=False)
-
-
-def validate_bars(frame, *, adjusted: bool = False) -> None:
-    """合并周线前先检查原始日线，避免合并掩盖异常。"""
-    if frame is None or frame.empty:
-        raise ValueError("没有可显示的本地行情。")
-    if not frame.index.is_monotonic_increasing or not frame.index.is_unique or frame.index.hasnans:
-        raise ValueError("日线日期需要按交易日递增且不重复。")
-    prices = frame[["open", "high", "low", "close"]]
-    invalid = (~np.isfinite(prices).all(axis=1)
-               | (prices.high < prices.max(axis=1)) | (prices.low > prices.min(axis=1))
-               | ~np.isfinite(frame.volume) | (frame.volume < 0))
-    # 前复权缓存可能包含低于零的早期价格；只在未复权序列上要求严格正数。
-    if not adjusted:
-        invalid |= (prices <= 0).any(axis=1)
-    if invalid.any():
-        raise ValueError(f"{frame.index[invalid][0]:%Y-%m-%d} 的开高低收或成交量异常，请检查本地缓存。")
 
 
 def _overlays(view):

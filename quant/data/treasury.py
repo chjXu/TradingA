@@ -1,4 +1,4 @@
-"""十年国债 ETF 的本地不复权日线和场内分红。仅用于 VIX 清仓后的切换。"""
+"""十年国债 ETF 的本地不复权日线和场内分红，供 VIX 策略与防御对照共用。"""
 from pathlib import Path
 
 import numpy as np
@@ -49,18 +49,29 @@ def effective_dates(primary: pd.DataFrame, bond: pd.DatetimeIndex, *, common_sta
     return start, end
 
 
-def with_treasury(sample: Sample, codes, root: Path, *, common_start: bool) -> Sample:
-    days = sample.sessions
-    panel = sample.source.get_panel(codes)
-    raw = local_bars(root)
-    first, last = effective_dates(panel[codes[0]].loc[days], raw.index, common_start=common_start)
-    frame = raw.loc[first:last].copy()
+def with_distributions(raw: pd.DataFrame) -> pd.DataFrame:
+    """只提供已核对分红公告日期范围内的不复权行情。"""
+    return attach_distributions(raw.loc[:DIVIDENDS_THROUGH])
+
+
+def attach_distributions(raw: pd.DataFrame) -> pd.DataFrame:
+    """按已核对的场内公告记账。调用方必须先检查覆盖日期。"""
+    frame = raw.copy()
     frame["cash_dividend"] = 0.
     frame["dividend_pay_date"] = 0
     for date, payment, amount in DISTRIBUTIONS:
         if pd.Timestamp(date) in frame.index:
             frame.loc[date, "cash_dividend"] = amount
             frame.loc[date, "dividend_pay_date"] = payment
+    return frame
+
+
+def with_treasury(sample: Sample, codes, root: Path, *, common_start: bool) -> Sample:
+    days = sample.sessions
+    panel = sample.source.get_panel(codes)
+    raw = local_bars(root)
+    first, last = effective_dates(panel[codes[0]].loc[days], raw.index, common_start=common_start)
+    frame = with_distributions(raw.loc[first:last])
     panel[CODE] = frame
     notes = list(sample.notes)
     if first != days[0] or last != days[-1]:

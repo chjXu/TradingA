@@ -15,7 +15,7 @@ from ..backtest.order import Side
 from ..data.instrument import AssetClass, Instrument
 from ..exceptions import QuantError
 from ..paper import PaperAccount
-from . import archive, charts, keys, library, market, presets, views, widgets
+from . import archive, assets_panel, charts, closing_panel, keys, library, market, presets, research_panel, views, widgets
 from . import workspace_data as data
 from .market_plot import validate_bars
 from .dashboard import chart
@@ -584,6 +584,8 @@ def _vix_comparison():
 def _strategy_page():
     from . import allocation_panel
 
+    st.button("管理三组前向策略", key="desk_manage_life", icon=":material/timeline:",
+              on_click=st.session_state.update, args=({keys.NAV: "生命周期"},))
     st.caption("策略运行服务未连接 · 以下策略可用于历史回测，不会自动下单。")
     notes = {
         **{key: ("起始日开盘建仓。" if cls.entry_on_start else "空仓起步。")
@@ -844,6 +846,8 @@ def shell():
     st.html(STYLE)
     st.sidebar.html(BRAND)
     section = widgets.render_navigation()
+    if section != "总览":
+        st.session_state.pop("desk_show_close", None)
     try:
         account = PaperAccount()
     except ERRORS as exc:
@@ -851,8 +855,9 @@ def shell():
         st.warning(f"无法读取本地模拟账户。{exc}")
     status = ("模拟账户不可用" if account is None else
               "模拟账户已创建" if account.initialized else "模拟账户未创建")
-    heading = {"总览": "交易总览", "回测": "量化回测", "交易": "模拟交易",
-               "策略": "策略库", "风控": "风险控制", "行情": "市场行情"}[section]
+    heading = {"总览": "交易总览", "日报": "投资研究日报", "资产": "我的资产", "回测": "量化回测", "交易": "模拟交易",
+               "生命周期": "策略生命周期管理", "再平衡": "资产配置与持仓再平衡", "策略": "策略库", "风控": "风险控制",
+               "行情": "市场行情", "研究": "市场环境与策略研究"}[section]
     st.html(f'<div class="q-top"><div class="q-label"><h1>{heading}</h1>'
             '<span class="q-tag accent">A 股 · 本地工作台</span></div>'
             f'<div class="q-account">{status}<span class="q-tag">'
@@ -862,15 +867,34 @@ def shell():
 
 
 def render(section, account):
-    if section == "行情":
+    if section == "日报":
+        from . import daily_panel
+        daily_panel.render()
+    elif section == "资产":
+        assets_panel.render()
+    elif section == "再平衡":
+        from . import rebalance_panel
+        rebalance_panel.render()
+    elif section == "行情":
         _market_page()
+    elif section == "研究":
+        research_panel.render()
+    elif section == "生命周期":
+        from . import decision_panel
+        decision_panel.manage()
     elif section == "策略":
         _strategy_page()
     elif section == "交易":
         _trading(account)
+    elif section == "风控":
+        _risk_page(_choose_snapshot())
     else:
-        snapshot = _choose_snapshot()
-        if section == "风控":
-            _risk_page(snapshot)
-        else:
-            _overview(snapshot, account)
+        from . import decision_panel
+        default = "收盘决策" if st.session_state.get("desk_show_close") else "决策驾驶舱"
+        cockpit, daily, research = st.tabs(["决策驾驶舱", "收盘决策", "回测总览"], default=default)
+        with cockpit:
+            decision_panel.home()
+        with daily:
+            closing_panel.render()
+        with research:
+            _overview(_choose_snapshot(), account)

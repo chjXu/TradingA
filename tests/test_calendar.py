@@ -38,7 +38,7 @@ class TestSessionCountAudit:
 
     def test_table_covers_expected_range(self):
         years = {d.year for d in A_SHARE_HOLIDAYS}
-        assert years == set(range(2020, 2027)), (
+        assert years == set(range(2020, 2028)), (
             f"节假日表覆盖的年份是 {sorted(years)}；"
             "新增年份时记得同步更新 PUBLISHED_SESSION_COUNTS"
         )
@@ -47,7 +47,7 @@ class TestSessionCountAudit:
 class TestNewYearDay:
     """缺陷 ③ 的守卫。"""
 
-    @pytest.mark.parametrize("year", range(2020, 2027))
+    @pytest.mark.parametrize("year", range(2020, 2028))
     def test_new_year_day_is_never_a_session(self, calendar, year):
         """元旦必定休市。
 
@@ -56,7 +56,7 @@ class TestNewYearDay:
         """
         assert calendar.is_session(f"{year}-01-01") is False
 
-    @pytest.mark.parametrize("year", range(2020, 2027))
+    @pytest.mark.parametrize("year", range(2020, 2028))
     def test_yearly_period_starts_on_first_trading_day(self, calendar, year):
         """正确的年度周期起点应是该年**首个交易日**，而不是 1 月 1 日。"""
         first = calendar.period_start(f"{year}-01-01", "Y")

@@ -27,6 +27,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Iterable, NoReturn, Sequence
 
+import numpy as np
 import pandas as pd
 
 from ..exceptions import DataError, NoDataError
@@ -34,10 +35,27 @@ from ..utils import normalize_date
 
 __all__ = [
     "DataSource", "standardize_bars", "raise_all_channels_failed",
-    "empty_bars", "REQUIRED_COLUMNS",
+    "empty_bars", "REQUIRED_COLUMNS", "validate_bars",
 ]
 
 REQUIRED_COLUMNS = ("open", "high", "low", "close", "volume")
+
+
+def validate_bars(frame, *, adjusted: bool = False) -> None:
+    """检查原始日线，避免聚合或生成信号时掩盖异常。"""
+    if frame is None or frame.empty:
+        raise ValueError("没有可显示的本地行情。")
+    if not frame.index.is_monotonic_increasing or not frame.index.is_unique or frame.index.hasnans:
+        raise ValueError("日线日期需要按交易日递增且不重复。")
+    prices = frame[["open", "high", "low", "close"]]
+    invalid = (~np.isfinite(prices).all(axis=1)
+               | (prices.high < prices.max(axis=1)) | (prices.low > prices.min(axis=1))
+               | ~np.isfinite(frame.volume) | (frame.volume < 0))
+    # 前复权缓存可能包含低于零的早期价格；只在未复权序列上要求严格正数。
+    if not adjusted:
+        invalid |= (prices <= 0).any(axis=1)
+    if invalid.any():
+        raise ValueError(f"{frame.index[invalid][0]:%Y-%m-%d} 的开高低收或成交量异常，请检查本地缓存。")
 
 
 def empty_bars() -> pd.DataFrame:

@@ -72,7 +72,7 @@ def test_navigation_empty_no_account_or_orders(isolated):
     check(app)
     assert app.session_state[keys.NAV] == "总览"
     assert not app.get("plotly_chart")
-    assert [b.label for b in app.sidebar.button][:6] == list(presets.NAV_SECTIONS)
+    assert [b.label for b in app.sidebar.button][:len(presets.NAV_SECTIONS)] == list(presets.NAV_SECTIONS)
     for page in presets.NAV_SECTIONS[1:]:
         go(app, page)
     assert not paper.DEFAULT_ACCOUNT_PATH.exists()

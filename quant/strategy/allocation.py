@@ -49,26 +49,39 @@ def risk_parity(cov: np.ndarray) -> np.ndarray:
     return x / x.sum()
 
 
+def breadth_limit(strong: int, total: int) -> float:
+    breadth = strong / total
+    return .40 if breadth <= .5 else .75 if breadth < .8 else 1.
+
+
+def vix_limit(vix: float) -> float:
+    return .30 if vix >= 35 else .60 if vix >= 25 else 1.
+
+
 def guard(drawdown: float, vix: float) -> float:
     # 回撤按正数传入。轻中度回撤随净值恢复逐档解除，最后一档停止新开仓。
     cap = (0. if drawdown >= .095 else .15 if drawdown >= .085 else
            .35 if drawdown >= .07 else .65 if drawdown >= .05 else 1.)
-    return min(cap, .30 if vix >= 35 else .60 if vix >= 25 else 1.)
+    return min(cap, vix_limit(vix))
 
 
-def premium_limit(target, held, premium, rank):
+def premium_tier(premium, rank) -> int:
     if not np.isfinite(premium) or not 0 <= rank <= 1:
         raise DataError("缺少有效的历史溢价分位。")
     if premium <= 0:
-        return target
+        return 0
     if rank >= .95 or premium >= .30:
-        return min(held, target * .5)
-    if rank >= .80 or premium >= .20:
-        return min(held, target)
-    return target
+        return 2
+    return int(rank >= .80 or premium >= .20)
 
 
-def allocate(ctx: MarketSlice, policy: Policy, ceiling: float, held: dict[str, float]):
+def premium_limit(target, held, premium, rank):
+    tier = premium_tier(premium, rank)
+    return min(held, target * (.5 if tier == 2 else 1.)) if tier else target
+
+
+def allocate(ctx: MarketSlice, policy: Policy, ceiling: float, held: dict[str, float],
+             *, before_premium: dict[str, float] | None = None):
     """仅使用截至本次收盘的行情。受限份额留作现金。"""
     prices, scores, bars = {}, {}, {}
     strong = 0
@@ -87,8 +100,7 @@ def allocate(ctx: MarketSlice, policy: Policy, ceiling: float, held: dict[str, f
             scores[code] = momentum
             bars[code] = bar
 
-    breadth = strong / len(ctx.codes)
-    ceiling = min(ceiling, .40 if breadth <= .5 else .75 if breadth < .8 else 1.)
+    ceiling = min(ceiling, breadth_limit(strong, len(ctx.codes)))
     selected = sorted(scores, key=scores.get, reverse=True)[:policy.count]
     targets = dict.fromkeys(ctx.codes, 0.)
     if not selected or ceiling == 0:
@@ -110,8 +122,22 @@ def allocate(ctx: MarketSlice, policy: Policy, ceiling: float, held: dict[str, f
         raw[us] *= .65 / raw[us].sum()
     for code, weight in zip(selected, raw):
         bar = bars[code]
+        if before_premium is not None:
+            before_premium[code] = float(weight)
         targets[code] = float(premium_limit(weight, held[code], bar.premium, bar.premium_rank))
     return targets, strong
+
+
+def review_targets(ctx, policy, held, cap, previous, review, *, before_premium=None):
+    """回测和收盘跟踪共用周度复核与周中降仓规则。None 表示本日没有调仓指令。"""
+    if not policy:
+        return dict.fromkeys(held, 0.), None
+    if review:
+        return allocate(ctx, policy, cap, held, before_premium=before_premium)
+    total = sum(held.values())
+    if cap < 1 and (cap < previous or total > cap + .005) and total > cap:
+        return {c: w * cap / total for c, w in held.items()}, None
+    return None, None
 
 
 class MultiAllocation(Strategy):
@@ -154,16 +180,9 @@ class MultiAllocation(Strategy):
         review = self.first_review or changed or self.week.due(ctx.date, ctx.prev_date, ctx.calendar)
         self.first_review = False
         held = {c: ctx.weight(c) for c in self.codes}
-        total = sum(held.values())
         previous, self.last_guard = self.last_guard, cap
-        if not self.policy:
-            targets, strong = dict.fromkeys(self.codes, 0.), None
-        elif review:
-            targets, strong = allocate(ctx, self.policy, cap, held)
-        elif cap < 1 and (cap < previous or total > cap + .005) and total > cap:
-            targets = {c: w * cap / total for c, w in held.items()}
-            strong = None
-        else:
+        targets, strong = review_targets(ctx, self.policy, held, cap, previous, review)
+        if targets is None:
             return []
         reason = "周度配置" if review else "风险降仓"
         self.decisions.append(dict(date=ctx.date, reason=reason, drawdown=dd,

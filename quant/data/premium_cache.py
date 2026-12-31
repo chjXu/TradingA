@@ -38,8 +38,12 @@ def parse_nav(text: str, code: str) -> pd.Series:
                      name="nav").sort_index()
 
 
+def fetch_nav(code: str) -> pd.Series:
+    return parse_nav(_fetch(f"https://fund.eastmoney.com/pingzhongdata/{code}.js"), code)
+
+
 def fetch_history(code: str) -> pd.DataFrame:
-    nav = parse_nav(_fetch(f"https://fund.eastmoney.com/pingzhongdata/{code}.js"), code)
+    nav = fetch_nav(code)
     rows = []
     for year in range(int(START[:4]), int(END[:4]) + 1):
         start = max(START, f"{year}-01-01")
